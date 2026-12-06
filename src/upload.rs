@@ -2,7 +2,12 @@
 //!
 //! [`UploaderV011`] is the upload path of kernel 0.11: single requests up to `single_limit`
 //! with the SHA-256 in the address, larger files in parts of `part_size`.
+//!
+//! [`UploaderV012`] is the upload path of later kernels: an upload token from
+//! `POST /v1/upload-tokens`, the file sent to the upload address with `Authorization: Upload
+//! <token>` (single request or a session in parts), answered with a pickup ticket `tk_…`.
 
+use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom};
 
 use serde_json::{Value, json};
@@ -28,6 +33,8 @@ pub enum UploadState {
     Consumed,
     Expired,
     NotFound,
+    /// The kernel cannot tell (pickup tickets cannot be queried).
+    Unknown,
 }
 
 /// Result of discarding an upload.
@@ -50,12 +57,25 @@ pub enum PutError {
     ResumeLost,
     /// The handle of a new multipart upload could not be recorded in the state.
     Record(Fail),
+    /// The kernel stored other bytes than the walk hashed: the file changed. Carries the handle the
+    /// kernel answered with, if any (it stays unassigned until it expires).
+    Changed(Option<String>),
 }
 
 impl From<ApiError> for PutError {
     fn from(e: ApiError) -> Self {
         PutError::Api(e)
     }
+}
+
+fn read_range(file: &mut dyn ReadSeek, offset: u64, len: u64) -> Result<Vec<u8>, PutError> {
+    file.seek(SeekFrom::Start(offset)).map_err(|_| PutError::Io)?;
+    let mut buf = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut buf).map_err(|_| PutError::Io)?;
+    if buf.len() as u64 != len {
+        return Err(PutError::Io);
+    }
+    Ok(buf)
 }
 
 pub trait Uploader {
@@ -96,20 +116,10 @@ impl<'a> UploaderV011<'a> {
         }
     }
 
-    fn read_range(file: &mut dyn ReadSeek, offset: u64, len: u64) -> Result<Vec<u8>, PutError> {
-        file.seek(SeekFrom::Start(offset)).map_err(|_| PutError::Io)?;
-        let mut buf = Vec::with_capacity(len as usize);
-        file.take(len).read_to_end(&mut buf).map_err(|_| PutError::Io)?;
-        if buf.len() as u64 != len {
-            return Err(PutError::Io);
-        }
-        Ok(buf)
-    }
-
     fn send_part(&self, id: &str, n: u32, file: &mut dyn ReadSeek, size: u64) -> Result<(), PutError> {
         let offset = (n as u64 - 1) * self.part_size;
         let len = self.part_size.min(size - offset);
-        let bytes = Self::read_range(file, offset, len)?;
+        let bytes = read_range(file, offset, len)?;
         let path = format!("/v1/uploads/{id}/parts/{n}");
         self.c
             .retry(|| self.c.once("PUT", &path, &[("Content-Type", "application/octet-stream")], bytes.clone(), true))?;
@@ -157,7 +167,7 @@ impl Uploader for UploaderV011<'_> {
         on_open: &mut dyn FnMut(&str) -> Result<(), Fail>,
     ) -> Result<String, PutError> {
         if size <= self.single_limit {
-            let bytes = Self::read_range(file, 0, size)?;
+            let bytes = read_range(file, 0, size)?;
             let path = format!("/v1/uploads?single=1&mediaType={}&sha256={sha256}", encode(media_type));
             let headers = [("Content-Type", "application/octet-stream"), ("Idempotency-Key", key)];
             let r = self.c.retry(|| self.c.once("POST", &path, &headers, bytes.clone(), true))?;
@@ -235,6 +245,274 @@ impl Uploader for UploaderV011<'_> {
             Err(e) if e.is("upload.consumed") || e.is("upload.expired") || e.is("upload.not_found") => Ok(Discard::Gone),
             Err(e) if matches!(e.class(), Class::Halt) => Err(e),
             Err(_) => Ok(Discard::Unsupported),
+        }
+    }
+}
+
+/// An upload token with the path of its upload address. No `Debug`: the token must not leak.
+struct UpToken {
+    token: String,
+    path: String,
+    expires: chrono::DateTime<chrono::Utc>,
+}
+
+/// The host of an `http://` or `https://` address (lower case, without port), and the rest after
+/// the authority. `None` for other schemes, user info or an empty host.
+fn split_url(url: &str) -> Option<(String, &str)> {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &url[8..]
+    } else if lower.starts_with("http://") {
+        &url[7..]
+    } else {
+        return None;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (auth, tail) = rest.split_at(end);
+    if auth.is_empty() || auth.contains('@') {
+        return None;
+    }
+    let host = match auth.strip_prefix('[') {
+        Some(r) => r.split(']').next()?,
+        None => auth.rsplit_once(':').map(|(h, _)| h).unwrap_or(auth),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), tail))
+}
+
+/// Checks the upload address the kernel named against `target.server`: `http` or `https`, the same
+/// host name, path `/upload/<tenant>`. Returns the path, which is sent to `target.server` (as the
+/// kernel's own client does); anything else is `upload.bad_address` ("everything stops"), so the
+/// token never goes to another host.
+pub fn upload_path(server: &str, url: &str) -> Result<String, ApiError> {
+    let bad = || ApiError::local("upload.bad_address");
+    let (want, _) = split_url(server).ok_or_else(bad)?;
+    let (host, tail) = split_url(url).ok_or_else(bad)?;
+    if host != want {
+        return Err(bad());
+    }
+    let tenant = tail.strip_prefix("/upload/").ok_or_else(bad)?.trim_end_matches('/');
+    if tenant.is_empty() || !tenant.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(bad());
+    }
+    Ok(format!("/upload/{tenant}"))
+}
+
+/// Renew a token that expires in less than this.
+const TOKEN_MARGIN_SECS: i64 = 300;
+
+/// The upload path with upload tokens and pickup tickets.
+pub struct UploaderV012<'a> {
+    c: &'a Client<'a>,
+    server: String,
+    param: String,
+    single_limit: u64,
+    part_size: u64,
+    token: RefCell<Option<UpToken>>,
+}
+
+impl<'a> UploaderV012<'a> {
+    /// `server` is `target.server`; `param` the name under which the module operation takes the ticket.
+    pub fn new(c: &'a Client<'a>, server: &str, param: &str, single_limit: u64, part_size: u64) -> Self {
+        UploaderV012 {
+            c,
+            server: server.to_string(),
+            param: param.to_string(),
+            single_limit,
+            part_size: part_size.max(1),
+            token: RefCell::new(None),
+        }
+    }
+
+    /// `POST /v1/upload-tokens`: `{token, url, expires, …}`.
+    fn fetch_token(&self) -> Result<UpToken, ApiError> {
+        let r = self.c.post_json("/v1/upload-tokens", &json!({}), None)?;
+        let v: Value = crate::api::parse(&r)?;
+        let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()).ok_or_else(ApiError::malformed);
+        let token = s("token")?.to_string();
+        let path = upload_path(&self.server, s("url")?)?;
+        let expires = chrono::DateTime::parse_from_rfc3339(s("expires")?)
+            .map_err(|_| ApiError::malformed())?
+            .with_timezone(&chrono::Utc);
+        Ok(UpToken { token, path, expires })
+    }
+
+    /// The current token and upload path; a new token when there is none, when it expires within
+    /// five minutes, or when `renew` is set.
+    fn current(&self, renew: bool) -> Result<(String, String), ApiError> {
+        let mut slot = self.token.borrow_mut();
+        let fresh = slot
+            .as_ref()
+            .is_some_and(|t| t.expires - self.c.clock.now() >= chrono::Duration::seconds(TOKEN_MARGIN_SECS));
+        if renew || !fresh {
+            *slot = Some(self.fetch_token()?);
+        }
+        let t = slot.as_ref().ok_or_else(ApiError::malformed)?;
+        Ok((t.token.clone(), t.path.clone()))
+    }
+
+    /// One upload request with the token (repeating transient errors); after `upload.token_expired`
+    /// once more with a new token.
+    fn call(&self, method: &'static str, sub: &str, content_type: Option<&str>, body: &[u8]) -> Result<Value, ApiError> {
+        let attempt = |renew: bool| -> Result<Value, ApiError> {
+            let (token, path) = self.current(renew)?;
+            let auth = format!("Upload {token}");
+            let mut headers: Vec<(&str, &str)> = vec![("Authorization", auth.as_str())];
+            if let Some(ct) = content_type {
+                headers.push(("Content-Type", ct));
+            }
+            let full = format!("{path}{sub}");
+            let r = self.c.retry(|| self.c.once(method, &full, &headers, body.to_vec(), false))?;
+            crate::api::parse(&r)
+        };
+        match attempt(false) {
+            Err(e) if e.is("upload.token_expired") => attempt(true),
+            r => r,
+        }
+    }
+
+    /// The ticket of a finished upload; another hash than the walk's is [`PutError::Changed`].
+    fn ticket(v: &Value, sha256: &str) -> Result<String, PutError> {
+        let ticket = v
+            .get("ticket")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .ok_or(PutError::Api(ApiError::malformed()))?;
+        match v.get("sha256").and_then(Value::as_str) {
+            Some(h) if h.eq_ignore_ascii_case(sha256) => Ok(ticket),
+            Some(_) => Err(PutError::Changed(Some(ticket))),
+            None => Err(PutError::Api(ApiError::malformed())),
+        }
+    }
+
+    fn open_session(&self, on_open: &mut dyn FnMut(&str) -> Result<(), Fail>) -> Result<String, PutError> {
+        let v = self.call("POST", "/sessions", None, &[])?;
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            .map(str::to_string)
+            .ok_or(PutError::Api(ApiError::malformed()))?;
+        on_open(&id).map_err(PutError::Record)?;
+        Ok(id)
+    }
+
+    fn send_part(&self, sid: &str, n: u32, file: &mut dyn ReadSeek, size: u64) -> Result<(), PutError> {
+        let offset = (n as u64 - 1) * self.part_size;
+        let len = self.part_size.min(size - offset);
+        let bytes = read_range(file, offset, len)?;
+        self.call("PUT", &format!("/sessions/{sid}/parts/{n}"), Some("application/octet-stream"), &bytes)?;
+        Ok(())
+    }
+
+    fn part_len(&self, n: u32, size: u64) -> u64 {
+        self.part_size.min(size - (n as u64 - 1) * self.part_size)
+    }
+}
+
+impl Uploader for UploaderV012<'_> {
+    fn param(&self) -> &str {
+        &self.param
+    }
+
+    /// No idempotency key on this path (`key` is unused): after a crash the file is sent again.
+    fn put(
+        &self,
+        file: &mut dyn ReadSeek,
+        size: u64,
+        sha256: &str,
+        media_type: &str,
+        _key: &str,
+        resume: Option<&str>,
+        on_open: &mut dyn FnMut(&str) -> Result<(), Fail>,
+    ) -> Result<String, PutError> {
+        if size <= self.single_limit {
+            let bytes = read_range(file, 0, size)?;
+            let sub = format!("?single=1&mediaType={}&sha256={sha256}", encode(media_type));
+            let v = self.call("POST", &sub, Some("application/octet-stream"), &bytes)?;
+            return Self::ticket(&v, sha256);
+        }
+        let parts = size.div_ceil(self.part_size) as u32;
+        // `GET …/sessions/{s}`: `{id, bytes, expiresAt, parts: [{part, size}]}`
+        let (sid, have) = match resume {
+            Some(s) => match self.call("GET", &format!("/sessions/{s}"), None, &[]) {
+                Ok(v) => {
+                    let list = v.get("parts").and_then(Value::as_array).ok_or(PutError::Api(ApiError::malformed()))?;
+                    let mut have = Vec::new();
+                    for p in list {
+                        let n = p.get("part").and_then(Value::as_u64).ok_or(PutError::Api(ApiError::malformed()))?;
+                        let z = p.get("size").and_then(Value::as_u64).ok_or(PutError::Api(ApiError::malformed()))?;
+                        have.push((n, z));
+                    }
+                    (s.to_string(), have)
+                }
+                Err(e) if e.is("upload.session_not_found") => (self.open_session(on_open)?, Vec::new()),
+                Err(e) => return Err(e.into()),
+            },
+            None => (self.open_session(on_open)?, Vec::new()),
+        };
+        for n in 1..=parts {
+            // a part received with another size (cut off) is sent again; it replaces the old one
+            if !have.contains(&(n as u64, self.part_len(n, size))) {
+                self.send_part(&sid, n, file, size)?;
+            }
+        }
+        let sub = format!("/sessions/{sid}/complete");
+        let body = serde_json::to_vec(&json!({ "parts": parts, "sha256": sha256, "mediaType": media_type })).unwrap_or_default();
+        let v = match self.call("POST", &sub, Some("application/json"), &body) {
+            Ok(v) => v,
+            Err(e) if e.class() == Class::UploadIncomplete => {
+                let missing: Vec<u32> = e
+                    .param("missing")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|s| s.trim().parse().ok())
+                    .collect();
+                for n in missing.into_iter().filter(|n| *n >= 1 && *n <= parts) {
+                    self.send_part(&sid, n, file, size)?;
+                }
+                self.call("POST", &sub, Some("application/json"), &body)?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Self::ticket(&v, sha256)
+    }
+
+    /// Tickets cannot be queried.
+    fn state(&self, _handle: &str) -> Result<UploadState, ApiError> {
+        Ok(UploadState::Unknown)
+    }
+
+    /// Tickets cannot be deleted; they expire by themselves.
+    fn discard(&self, _handle: &str) -> Result<Discard, ApiError> {
+        Ok(Discard::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_address() {
+        let s = "http://core.example:8090";
+        assert_eq!(upload_path(s, "http://core.example:8090/upload/t-1").unwrap(), "/upload/t-1");
+        assert_eq!(upload_path(s, "https://CORE.example/upload/t-1/").unwrap(), "/upload/t-1");
+        for bad in [
+            "http://other.example/upload/t",
+            "http://core.example.evil/upload/t",
+            "http://user@core.example/upload/t",
+            "ftp://core.example/upload/t",
+            "http://core.example/v1/upload/t",
+            "http://core.example/upload/",
+            "http://core.example/upload/t/x",
+            "http://core.example/upload/t?x=1",
+            "core.example/upload/t",
+        ] {
+            assert!(upload_path(s, bad).is_err(), "{bad}");
         }
     }
 }

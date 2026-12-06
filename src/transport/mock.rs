@@ -1,6 +1,7 @@
 //! A fake kernel for tests: it logs every request (method, path, headers, body) and answers
-//! either from scripted rules or from a small model of the kernel 0.11 endpoints the tool uses
-//! (version, me, modules, uploads, `dms:import`, `dms:render`, objects, lists, batch reads).
+//! either from scripted rules or from a small model of the kernel endpoints the tool uses
+//! (version, me, modules, uploads of kernel 0.11, upload tokens with sessions and pickup tickets of
+//! later kernels, `dms:import`, `dms:render`, objects, lists, batch reads).
 //!
 //! Error answers carry the marker words `MARKER-DESC` and `MARKER-HINT` in `description` and
 //! `hint`, and `MARKER-PARAM` in `params`, so tests can check that none of it leaks.
@@ -131,6 +132,20 @@ pub struct Fake {
     pub ends_room: HashMap<String, Response>,
     /// Ids that lists name but batch reads report as missing.
     pub ghosts: Vec<String>,
+    /// Upload address handed out with upload tokens.
+    pub upload_url: String,
+    /// `expires` of new upload tokens.
+    pub token_expires: String,
+    /// Upload tokens issued, in order.
+    pub tokens: Vec<String>,
+    /// Tokens with a lower index answer `upload.token_expired`.
+    pub tokens_expired_below: usize,
+    /// Open upload sessions: id → parts.
+    pub sessions: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
+    /// Pickup tickets: ticket → (sha256, size, taken).
+    pub tickets: BTreeMap<String, (String, usize, bool)>,
+    /// Name under which `dms:import` takes a ticket.
+    pub ticket_param: String,
 }
 
 pub struct Mock {
@@ -225,6 +240,13 @@ impl Mock {
             md: HashMap::new(),
             ends_room: HashMap::new(),
             ghosts: Vec::new(),
+            upload_url: "http://core.example:8090/upload/t-1".into(),
+            token_expires: "2026-01-31T11:00:00Z".into(),
+            tokens: Vec::new(),
+            tokens_expired_below: 0,
+            sessions: BTreeMap::new(),
+            tickets: BTreeMap::new(),
+            ticket_param: "ticket".into(),
         };
         Mock {
             fake: RefCell::new(fake),
@@ -263,6 +285,23 @@ impl Mock {
             obj.as_object_mut().map(|m| m.remove("room"));
         }
         self.fake.borrow_mut().objects.insert(id.to_string(), obj);
+    }
+
+    /// A kernel with upload tokens and pickup tickets instead of `/v1/uploads`, with `dms` in
+    /// version `dms_version` (`None`: the kernel names no version).
+    pub fn tickets(&self, dms_version: Option<&str>) {
+        let mut f = self.fake.borrow_mut();
+        f.version = "0.12.0".into();
+        f.v011 = false;
+        f.delete = false;
+        f.v012 = true;
+        if let Some(list) = f.modules.as_array_mut() {
+            for m in list {
+                if m["name"] == "dms" {
+                    m["version"] = dms_version.map(|v| json!(v)).unwrap_or(Value::Null);
+                }
+            }
+        }
     }
 
     /// Documents created by `dms:import`.
@@ -326,10 +365,10 @@ impl Transport for Mock {
 impl Fake {
     fn id(&mut self, prefix: &str) -> String {
         self.next += 1;
-        if prefix == "doc" {
-            format!("00000000-0000-4000-9000-{:012}", self.next)
-        } else {
-            format!("upl_{:04}", self.next)
+        match prefix {
+            "doc" => format!("00000000-0000-4000-9000-{:012}", self.next),
+            "upl" => format!("upl_{:04}", self.next),
+            p => format!("{p}{:04}", self.next),
         }
     }
 
@@ -370,6 +409,11 @@ impl Fake {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         match (req.method, seg.as_slice()) {
             ("GET", ["v1", "version"]) => json_response(200, json!({"version": self.version, "revision": self.revision})),
+            (_, ["upload", tenant, rest @ ..]) if self.v012 => {
+                let tenant = tenant.to_string();
+                let rest: Vec<String> = rest.iter().map(|x| x.to_string()).collect();
+                self.upload(req, &tenant, &rest, &q, &body)
+            }
             _ if !authed => error_response(401, "auth.missing", json!({})),
             ("GET", ["v1", "me"]) => json_response(
                 200,
@@ -378,9 +422,13 @@ impl Fake {
             ("GET", ["v1", "modules"]) => json_response(200, self.modules.clone()),
             ("POST", ["v1", "upload-tokens"]) => {
                 if self.v012 {
+                    self.next += 1;
+                    let token = format!("utok-{:04}", self.next);
+                    self.tokens.push(token.clone());
                     json_response(
                         200,
-                        json!({"url": "http://core.example/upload/t", "token": "probe-token", "expires": "2026-01-01T00:00:00Z"}),
+                        json!({"url": self.upload_url, "token": token, "expires": self.token_expires,
+                               "maxPartSize": 64u64 << 20, "maxSize": 16u64 << 30}),
                     )
                 } else {
                     error_response(404, "request.unknown_path", json!({}))
@@ -588,19 +636,31 @@ impl Fake {
         if source != self.source_id {
             return error_response(404, "dms.bad_source", json!({}));
         }
-        let Some(upl) = body["upload"].as_str() else {
-            return error_response(400, "dms.bad_params", json!({}));
+        // (handle, sha256, size, is a ticket)
+        let (handle, hash, size, ticket) = if self.v012 {
+            let Some(t) = body[self.ticket_param.as_str()].as_str().filter(|_| body.get("upload").is_none()) else {
+                return error_response(400, "dms.bad_params", json!({}));
+            };
+            match self.tickets.get(t) {
+                Some((h, z, false)) => (t.to_string(), h.clone(), *z, true),
+                _ => return error_response(409, "ticket.invalid", json!({})),
+            }
+        } else {
+            let Some(upl) = body["upload"].as_str() else {
+                return error_response(400, "dms.bad_params", json!({}));
+            };
+            let Some(u) = self.uploads.get(upl).cloned() else {
+                return error_response(404, "upload.not_found", json!({}));
+            };
+            match u.state.as_str() {
+                "complete" => {}
+                "consumed" => return error_response(409, "upload.consumed", json!({})),
+                "expired" => return error_response(410, "upload.expired", json!({})),
+                _ => return error_response(409, "upload.incomplete", json!({})),
+            }
+            let size = u.data.as_ref().map(|d| d.len()).unwrap_or(0);
+            (upl.to_string(), u.sha256.clone().unwrap_or_default(), size, false)
         };
-        let Some(u) = self.uploads.get(upl).cloned() else {
-            return error_response(404, "upload.not_found", json!({}));
-        };
-        match u.state.as_str() {
-            "complete" => {}
-            "consumed" => return error_response(409, "upload.consumed", json!({})),
-            "expired" => return error_response(410, "upload.expired", json!({})),
-            _ => return error_response(409, "upload.incomplete", json!({})),
-        }
-        let hash = u.sha256.clone().unwrap_or_default();
         let ch = format!("sha256:{hash}");
         let same: Vec<String> = self
             .objects
@@ -620,7 +680,7 @@ impl Fake {
         }
         let id = self.id("doc");
         let filename = body["filename"].as_str().unwrap_or("").to_string();
-        let content = json!({"sha256": hash, "size": u.data.as_ref().map(|d| d.len()).unwrap_or(0), "mediaType": body["mediaType"], "filename": filename});
+        let content = json!({"sha256": hash, "size": size, "mediaType": body["mediaType"], "filename": filename});
         let view = object_view(
             &id,
             room.as_str().unwrap_or(""),
@@ -632,12 +692,100 @@ impl Fake {
         );
         self.objects.insert(id.clone(), view);
         self.doc_source.insert(id.clone(), source.to_string());
-        if let Some(x) = self.uploads.get_mut(upl) {
+        if ticket {
+            if let Some(x) = self.tickets.get_mut(&handle) {
+                x.2 = true;
+            }
+        } else if let Some(x) = self.uploads.get_mut(&handle) {
             x.state = "consumed".into();
         }
         match same.first() {
             Some(other) => json_response(200, json!({"id": id, "duplicateOf": other})),
             None => json_response(200, json!({"id": id})),
+        }
+    }
+
+    /// A new pickup ticket for stored bytes: `{sha256, size, ticket}`.
+    fn ticket_for(&mut self, data: &[u8]) -> Response {
+        let t = self.id("tk_");
+        let h = sha(data);
+        self.tickets.insert(t.clone(), (h.clone(), data.len(), false));
+        json_response(200, json!({"sha256": h, "size": data.len(), "ticket": t}))
+    }
+
+    /// The upload endpoint `/upload/{tenant}…` with `Authorization: Upload <token>`.
+    fn upload(&mut self, req: &Request, tenant: &str, rest: &[String], q: &HashMap<String, String>, body: &Value) -> Response {
+        let auth = req
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let Some(tok) = auth.strip_prefix("Upload ") else {
+            return error_response(401, "upload.bad_token", json!({}));
+        };
+        let Some(i) = self.tokens.iter().position(|t| t == tok) else {
+            return error_response(401, "upload.bad_token", json!({}));
+        };
+        if i < self.tokens_expired_below {
+            return error_response(401, "upload.token_expired", json!({}));
+        }
+        if tenant != "t-1" {
+            return error_response(401, "upload.wrong_tenant", json!({}));
+        }
+        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        match (req.method, rest.as_slice()) {
+            ("POST", []) => {
+                if !q.get("single").is_some_and(|v| v == "1") {
+                    return error_response(400, "upload.bad_request", json!({}));
+                }
+                if q.get("sha256").is_some_and(|g| *g != sha(&req.body)) {
+                    return error_response(422, "upload.checksum_mismatch", json!({}));
+                }
+                let data = req.body.clone();
+                self.ticket_for(&data)
+            }
+            ("POST", ["sessions"]) => {
+                let id = self.id("s");
+                self.sessions.insert(id.clone(), BTreeMap::new());
+                json_response(200, json!({"id": id, "expiresAt": "2026-02-01T10:00:00Z"}))
+            }
+            ("GET", ["sessions", s]) => match self.sessions.get(*s) {
+                None => error_response(404, "upload.session_not_found", json!({})),
+                Some(p) => {
+                    let parts: Vec<Value> = p.iter().map(|(n, b)| json!({"part": n, "size": b.len()})).collect();
+                    let bytes: usize = p.values().map(Vec::len).sum();
+                    json_response(200, json!({"id": s, "bytes": bytes, "expiresAt": "2026-02-01T10:00:00Z", "parts": parts}))
+                }
+            },
+            ("PUT", ["sessions", s, "parts", n]) => {
+                let n: u32 = n.parse().unwrap_or(0);
+                match self.sessions.get_mut(*s) {
+                    None => error_response(404, "upload.session_not_found", json!({})),
+                    Some(p) => {
+                        p.insert(n, req.body.clone());
+                        json_response(200, json!({"id": s, "part": n, "size": req.body.len()}))
+                    }
+                }
+            }
+            ("POST", ["sessions", s, "complete"]) => {
+                let Some(p) = self.sessions.get(*s) else {
+                    return error_response(404, "upload.session_not_found", json!({}));
+                };
+                let top = body["parts"].as_u64().unwrap_or(0) as u32;
+                let top = top.max(p.keys().copied().max().unwrap_or(0)).max(1);
+                let missing: Vec<String> = (1..=top).filter(|n| !p.contains_key(n)).map(|n| n.to_string()).collect();
+                if !missing.is_empty() {
+                    return error_response(422, "upload.incomplete", json!({"missing": missing.join(",")}));
+                }
+                let data: Vec<u8> = p.values().flatten().copied().collect();
+                if body["sha256"].as_str().is_some_and(|g| g != sha(&data)) {
+                    return error_response(422, "upload.checksum_mismatch", json!({}));
+                }
+                self.sessions.remove(*s);
+                self.ticket_for(&data)
+            }
+            _ => error_response(404, "request.unknown_path", json!({})),
         }
     }
 

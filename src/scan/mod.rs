@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use crate::api::{Api, ApiError, Class, Client, KernelApi, KernelVersion};
+use crate::api::{Api, ApiError, Class, Client, KernelApi, KernelVersion, version_triple};
 use crate::config::{ScanConfig, load_scan};
 use crate::errors::Fail;
 use crate::log::{Clock, Event, Log, Progress, rfc3339};
@@ -153,10 +153,29 @@ fn local_checks(env: &Env, config: &Path) -> Result<Local, Fail> {
     })
 }
 
+/// The upload path the kernel offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UploadPath {
+    /// `POST /v1/uploads` (kernel 0.11).
+    V011,
+    /// Upload tokens and pickup tickets; `param` is the name under which `dms:import` takes the ticket.
+    V012 { param: String },
+}
+
+impl UploadPath {
+    fn label(&self) -> &'static str {
+        match self {
+            UploadPath::V011 => "v0.11",
+            UploadPath::V012 { .. } => "v0.12",
+        }
+    }
+}
+
 /// What the kernel checks found.
 #[derive(Clone, Debug)]
 pub(crate) struct Remote {
     pub kernel: KernelVersion,
+    pub upload: UploadPath,
     pub delete: bool,
     pub modules: BTreeMap<String, String>,
     pub source_room: String,
@@ -167,7 +186,8 @@ fn stop(e: &ApiError) -> Fail {
 }
 
 enum Probe {
-    Present,
+    /// Present; for a probe whose success means "present", with the answer.
+    Present(Option<crate::transport::Response>),
     Absent,
 }
 
@@ -175,11 +195,11 @@ fn probe(c: &Client<'_>, method: &'static str, path: &str, success_present: bool
     let body = if method == "POST" { b"{}".to_vec() } else { Vec::new() };
     let headers: &[(&str, &str)] = if method == "POST" { &[("Content-Type", "application/json")] } else { &[] };
     match c.retry(|| c.once(method, path, headers, body.clone(), true)) {
-        Ok(_) if success_present => Ok(Probe::Present),
+        Ok(r) if success_present => Ok(Probe::Present(Some(r))),
         Ok(r) => Err(Fail::halt("upload.unsupported_kernel", Some(r.status))),
         Err(e) => {
             if e.error_id.as_deref().is_some_and(|id| id.starts_with("upload.")) {
-                Ok(Probe::Present)
+                Ok(Probe::Present(None))
             } else if (e.status == Some(404) && e.is("request.unknown_path")) || e.status == Some(405) {
                 Ok(Probe::Absent)
             } else if matches!(e.status, Some(401 | 403)) || e.class() == Class::Transient {
@@ -210,13 +230,20 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     }
     // 3.-5. upload paths
     let v011 = probe(c, "GET", "/v1/uploads/upl_probe", false)?;
-    let delete = match v011 {
-        Probe::Present => matches!(probe(c, "DELETE", "/v1/uploads/upl_probe", false)?, Probe::Present),
-        Probe::Absent => {
-            // upload tickets (kernel 0.12) are not built yet: either way the tool cannot upload
-            let _ = probe(c, "POST", "/v1/upload-tokens", true)?;
-            return Err(Fail::new("upload.unsupported_kernel"));
-        }
+    let (tickets, delete) = match v011 {
+        Probe::Present(_) => (false, matches!(probe(c, "DELETE", "/v1/uploads/upl_probe", false)?, Probe::Present(_))),
+        Probe::Absent => match probe(c, "POST", "/v1/upload-tokens", true)? {
+            // the token is dropped at once; only its upload address is checked
+            Probe::Present(r) => {
+                if let Some(r) = r {
+                    let v = crate::api::parse(&r).map_err(|e| stop(&e))?;
+                    let url = v.get("url").and_then(Value::as_str).ok_or_else(|| Fail::halt("response.malformed", None))?;
+                    crate::upload::upload_path(&cfg.target.server, url).map_err(|e| stop(&e))?;
+                }
+                (true, false)
+            }
+            Probe::Absent => return Err(Fail::new("upload.unsupported_kernel")),
+        },
     };
     // modules
     let modules = api.modules().map_err(|e| stop(&e))?;
@@ -235,6 +262,13 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
             .unwrap_or_else(|| "unknown".to_string());
         versions.insert(name.to_string(), v);
     }
+    let upload = if tickets {
+        UploadPath::V012 {
+            param: ticket_param(cfg.target.ticket_param.as_deref(), versions.get("dms").map(String::as_str))?,
+        }
+    } else {
+        UploadPath::V011
+    };
     // scan source and its room
     let obj = match api.get_object(&cfg.target.source) {
         Ok(o) => o,
@@ -269,15 +303,31 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     };
     Ok(Remote {
         kernel,
+        upload,
         delete,
         modules: versions,
         source_room,
     })
 }
 
+/// The name under which `dms:import` takes a pickup ticket: `target.ticket_param` when set, else
+/// `ticket` for `dms` 0.5.0 and later; otherwise the tool does not guess (`upload.param_unknown`).
+fn ticket_param(configured: Option<&str>, dms_version: Option<&str>) -> Result<String, Fail> {
+    if let Some(p) = configured {
+        return Ok(p.to_string());
+    }
+    match dms_version.and_then(version_triple) {
+        Some(t) if t >= (0, 5, 0) => Ok("ticket".to_string()),
+        _ => Err(Fail::new("upload.param_unknown")),
+    }
+}
+
 fn print_check(log: &Log, r: &Remote) {
     log.out(&format!("kernel: {} (revision {})", r.kernel.version, r.kernel.revision));
-    log.out("upload_path: v0.11");
+    log.out(&format!("upload_path: {}", r.upload.label()));
+    if let UploadPath::V012 { param } = &r.upload {
+        log.out(&format!("ticket_param: {param}"));
+    }
     log.out(&format!("delete: {}", if r.delete { "yes" } else { "no" }));
     for (m, v) in &r.modules {
         log.out(&format!("module {m}: {v}"));
@@ -629,6 +679,11 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
     for d in &s.walk.unreadable_dirs {
         errors.push(json!({"code": "source.dir_unreadable", "path_hash": path_hash(salt, d)}));
     }
+    let mut kernel =
+        json!({"version": remote.kernel.version, "revision": remote.kernel.revision, "upload_path": remote.upload.label(), "delete": remote.delete});
+    if let UploadPath::V012 { param } = &remote.upload {
+        kernel["ticket_param"] = json!(param);
+    }
     let entries: Vec<Value> = s
         .items
         .iter()
@@ -639,7 +694,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "command": command,
         "at": rfc3339(env.clock.now()),
         "config_sha256": local.config_sha,
-        "kernel": {"version": remote.kernel.version, "revision": remote.kernel.revision, "upload_path": "v0.11", "delete": remote.delete},
+        "kernel": kernel,
         "modules": remote.modules,
         "target": {"tenant": local.cfg.target.tenant, "source": local.cfg.target.source, "source_room": remote.source_room},
         "errors": errors,
@@ -687,4 +742,20 @@ pub(crate) fn open_state(env: &Env, local: &Local) -> Result<State, Fail> {
     let state = State::open(&local.state_dir, &owner, env.salt.as_deref())?;
     crate::state::make_dir(&local.report_dir).map_err(|_| Fail::new("state.io"))?;
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_param_choice() {
+        assert_eq!(ticket_param(Some("pickup"), None).unwrap(), "pickup");
+        assert_eq!(ticket_param(Some("pickup"), Some("0.5.0")).unwrap(), "pickup");
+        assert_eq!(ticket_param(None, Some("0.5.0")).unwrap(), "ticket");
+        assert_eq!(ticket_param(None, Some("v0.6.2-3-gabc")).unwrap(), "ticket");
+        for v in [None, Some("unknown"), Some("0.4.9")] {
+            assert_eq!(ticket_param(None, v).unwrap_err().code, "upload.param_unknown");
+        }
+    }
 }

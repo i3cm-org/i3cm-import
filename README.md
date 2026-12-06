@@ -48,7 +48,9 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-The kernel API used is that of i3cm 0.11 (upload path `POST /v1/uploads`). Kernels without that
-path stop the tool with `upload.unsupported_kernel` before anything is written.
+The tool speaks two upload paths and picks the one the kernel offers: `POST /v1/uploads` (i3cm 0.11),
+or upload tokens with pickup tickets (`POST /v1/upload-tokens`, later kernels; the ticket goes to
+`dms:import` under `target.ticket_param`, default `ticket` for `dms` 0.5.0 and later). A kernel with
+neither path stops the tool with `upload.unsupported_kernel` before anything is written.
 
 License: Apache-2.0

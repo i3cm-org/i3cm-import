@@ -125,7 +125,8 @@ pub enum Class {
     InProgress,
     /// `idempotency.conflict`: the entry stays open.
     KeyConflict,
-    /// The upload is gone (`upload.expired`, `upload.not_found`, `upload.consumed`, `ticket.invalid`).
+    /// The upload is gone (`upload.expired`, `upload.not_found`, `upload.consumed`, `ticket.invalid`,
+    /// `upload.session_not_found`).
     UploadGone,
     /// `upload.incomplete`: send the missing parts.
     UploadIncomplete,
@@ -152,7 +153,7 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
             "upload.checksum_mismatch" => return Changed,
             "idempotency.in_progress" | "upload.completing" => return InProgress,
             "idempotency.conflict" => return KeyConflict,
-            "upload.expired" | "upload.not_found" | "upload.consumed" | "ticket.invalid" => return UploadGone,
+            "upload.expired" | "upload.not_found" | "upload.consumed" | "ticket.invalid" | "upload.session_not_found" => return UploadGone,
             "upload.incomplete" => return UploadIncomplete,
             "upload.bad_part" | "upload.part_conflict" | "upload.bad_checksum" | "upload.part_too_large" => return UploadBad,
             "lock.held" | "version.changed" => return WaitDoc,
@@ -166,7 +167,8 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
             | "dms.bad_source"
             | "mail.not_a_mailbox"
             | "upload.unsupported_kernel"
-            | "upload.param_unknown" => return Halt,
+            | "upload.param_unknown"
+            | "upload.bad_address" => return Halt,
             "rights.denied"
             | "dms.bad_params"
             | "mail.bad_params"
@@ -304,11 +306,16 @@ pub struct KernelVersion {
 impl KernelVersion {
     /// (major, minor, patch) of the leading `x.y.z`.
     pub fn triple(&self) -> Option<(u64, u64, u64)> {
-        let v = self.version.trim_start_matches('v');
-        let core: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
-        Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
+        version_triple(&self.version)
     }
+}
+
+/// (major, minor, patch) of the leading `x.y.z` of a version string (`v` prefix allowed).
+pub fn version_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let v = version.trim_start_matches('v');
+    let core: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
+    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
 }
 
 #[derive(Clone, Debug)]

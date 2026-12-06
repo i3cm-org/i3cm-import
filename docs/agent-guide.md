@@ -8,7 +8,7 @@ order of commands, the exit codes, every error code with explanation and remedy,
 1. `i3cm-import scan check --config FILE`: checks configuration, path overlap, token file, readable
    directories, the kernel (version, tenant, upload path, whether uploads can be deleted), the `dms`
    module and the scan source with its room. Writes nothing, creates nothing. Prints kernel version,
-   upload path, `delete: yes|no`, module versions (`unknown` when the kernel does not name them) and
+   upload path (`v0.11`, or `v0.12` with upload tickets and then also `ticket_param`), `delete: yes|no`, module versions (`unknown` when the kernel does not name them) and
    `source_room`. For continuous use, copy the printed room into `target.source_room`.
 2. `i3cm-import scan simulate --config FILE`: walks the source, hashes every file, draws a snapshot of
    the target and classifies each file (`new`, `known`, `rejected`, `duplicate_target`,
@@ -54,7 +54,8 @@ codes are listed here; the log line repeats explanation and remedy.
 | `target.source_room_unknown` | 2 | The room of the scan source cannot be determined unambiguously. | Set target.source_room. |
 | `target.mailbox_not_readable` | 2 | A mailbox cannot be read by this account or is not a mailbox. | Have the account entered as a reader of the mailbox. |
 | `upload.unsupported_kernel` | 3 | The kernel offers no upload path this version of the tool knows. | Upgrade the tool to a version that supports the kernel's upload path. |
-| `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set. | Ask the module maintainers for the parameter name and set target.ticket_param. |
+| `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set and the dms module does not name a version from 0.5.0 on. | Ask the module maintainers for the parameter name and set target.ticket_param. |
+| `upload.bad_address` | 3 | The upload address named by the kernel is not http or https, not on the host of target.server, or not an upload path of a tenant. | Check the public address setting of the kernel against target.server. |
 | `state.locked` | 2 | Another run holds the state. | Wait for the other run to end. |
 | `state.io` | 3 | The state or a report could not be read or written. | Check free space and the permissions of state_dir and report_dir. |
 | `state.mismatch` | 2 | The state belongs to another kind, tenant or target. | Use a separate state_dir per target. |
@@ -83,7 +84,14 @@ codes are listed here; the log line repeats explanation and remedy.
 - `idempotency.in_progress`, `upload.completing`: repeated with the same key; if it persists the entry
   stays open (exit 1). Run again later.
 - `idempotency.conflict`: the entry stays open (exit 1); report it.
-- `upload.checksum_mismatch`: the file changed during the run; booked as `skipped:changed`.
+- `upload.checksum_mismatch` (or a ticket answer naming another SHA-256): the file changed during
+  the run; booked as `skipped:changed`.
+- Upload tickets cannot be deleted: a ticket left unassigned (after `dms.duplicate`, a rejection or
+  a changed file) is counted as `orphan_uploads` and expires by itself. `ticket.invalid` from
+  `dms:import` is handled like a vanished upload: the target is asked again, then the file is sent
+  once more. `upload.token_expired` gets one new token; `upload.bad_token` and
+  `upload.wrong_tenant` stop at once (exit 3). `upload.too_many`, `upload.staging_full` and
+  `ticket.too_many` are repeated like busy codes.
 - `lock.held`, `version.changed` on a text: retried a few times, then `skipped:locked` /
   `skipped:conflict`; the next run tries the text again.
 - Network errors, 5xx, 408, 429 and busy codes: repeated up to five times with growing pauses, then

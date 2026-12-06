@@ -134,8 +134,14 @@ pub const CODES: &[Code] = &[
     Code {
         id: "upload.param_unknown",
         severity: Exit3,
-        explanation: "The kernel uses upload tickets, but target.ticket_param is not set.",
+        explanation: "The kernel uses upload tickets, but target.ticket_param is not set and the dms module does not name a version from 0.5.0 on.",
         remedy: "Ask the module maintainers for the parameter name and set target.ticket_param.",
+    },
+    Code {
+        id: "upload.bad_address",
+        severity: Exit3,
+        explanation: "The upload address named by the kernel is not http or https, not on the host of target.server, or not an upload path of a tenant.",
+        remedy: "Check the public address setting of the kernel against target.server.",
     },
     Code {
         id: "state.locked",

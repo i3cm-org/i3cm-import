@@ -15,7 +15,7 @@ file holds no secret. A leading `~` in a path stands for the home directory. See
 | `target.token_file` | yes | file with the token (one line), mode 600 |
 | `target.source` | yes | object id (UUID) of the scan source |
 | `target.source_room` | no | object id of the room of the scan source; `check` prints the room it found, set it for continuous use |
-| `target.ticket_param` | no | reserved for the upload path of later kernels |
+| `target.ticket_param` | no | kernels with upload tickets: name of the `dms:import` parameter that takes the ticket. Default `ticket` when the kernel names `dms` 0.5.0 or later; without it and with an older or unnamed `dms` version the tool stops with `upload.param_unknown` |
 | `source.dirs` | yes | absolute roots of the walk |
 | `source.extensions` | no | extension (without dot, any case) → media type; default `{pdf: application/pdf}`. Other files are counted per extension |
 | `source.exclude_dirs` | no | entry without `/`: directory name at any depth; with `/`: path prefix relative to the root (no leading or trailing `/`, else `config.invalid`) |

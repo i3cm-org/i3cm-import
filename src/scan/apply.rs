@@ -5,14 +5,14 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::{ApplyOpts, Env, Item, Local, Remote, Scan, Status, open_state, pull, report_base, scan, stop};
+use super::{ApplyOpts, Env, Item, Local, Remote, Scan, Status, UploadPath, open_state, pull, report_base, scan, stop};
 use crate::api::{Api, ApiError, Class, Client, KernelApi, op_key, upload_key};
 use crate::errors::Fail;
 use crate::log::{Event, rfc3339};
 use crate::source::open_read;
 use crate::state::{Entry, State};
 use crate::textindex::Lookup;
-use crate::upload::{Discard, PutError, UploadState, Uploader, UploaderV011};
+use crate::upload::{Discard, PutError, UploadState, Uploader, UploaderV011, UploaderV012};
 
 /// Why the loop ended early.
 enum Stop {
@@ -135,14 +135,25 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         return Err(Fail::new("apply.drift"));
     }
 
-    let up = UploaderV011::new(client, env.single_limit, env.part_size, remote.delete);
+    let v011;
+    let v012;
+    let up: &dyn Uploader = match &remote.upload {
+        UploadPath::V011 => {
+            v011 = UploaderV011::new(client, env.single_limit, env.part_size, remote.delete);
+            &v011
+        }
+        UploadPath::V012 { param } => {
+            v012 = UploaderV012::new(client, &local.cfg.target.server, param, env.single_limit, env.part_size);
+            &v012
+        }
+    };
     let mut run = Run {
         env,
         local,
         remote,
         state: &state,
         api: &api,
-        up: &up,
+        up,
         scan: &mut s,
         opts,
         max_files: min_limit(local.cfg.limits.max_files, opts.max_files),
@@ -255,6 +266,18 @@ impl Run<'_> {
         self.save(e)
     }
 
+    /// The file changed since the walk: the upload is discarded, the entry booked `skipped:changed`.
+    fn changed(&mut self, e: &mut Entry, err: Option<&ApiError>) -> Result<(), Stop> {
+        let local = ApiError::local("upload.checksum_mismatch");
+        self.log("WARN", "changed", e, Some(err.unwrap_or(&local)));
+        self.discard(e, "changed")?;
+        e.import_result = Some("skipped:changed".into());
+        e.done_at = Some(self.now());
+        self.save(e)?;
+        self.r.skipped_changed += 1;
+        Ok(())
+    }
+
     fn reject(&mut self, e: &mut Entry, err: &ApiError) -> Result<(), Stop> {
         self.log("WARN", "rejected", e, Some(err));
         self.discard(e, "rejected")?;
@@ -320,7 +343,8 @@ impl Run<'_> {
     fn resumable(&mut self, e: &Entry) -> Result<bool, Stop> {
         let Some(id) = e.upload_id.clone() else { return Ok(false) };
         match self.up.state(&id) {
-            Ok(UploadState::Open(_) | UploadState::Complete) => Ok(true),
+            // a session of the ticket path is checked by `put` itself
+            Ok(UploadState::Open(_) | UploadState::Complete | UploadState::Unknown) => Ok(true),
             Ok(_) => Ok(false),
             Err(err) => Err(Self::fatal(&err).unwrap_or(Stop::Fail(stop(&err)))),
         }
@@ -340,7 +364,7 @@ impl Run<'_> {
             .is_none_or(|t| self.env.clock.now() - t.with_timezone(&chrono::Utc) > chrono::Duration::hours(24));
         Ok(match st {
             UploadState::Consumed => true,
-            UploadState::Complete => !old,
+            UploadState::Complete | UploadState::Unknown => !old,
             UploadState::Open(_) | UploadState::Expired | UploadState::NotFound => false,
         })
     }
@@ -430,20 +454,18 @@ impl Run<'_> {
                         Err(PutError::ResumeLost) => {
                             self.discard(&mut e, "resume_lost")?;
                         }
+                        Err(PutError::Changed(handle)) => {
+                            if handle.is_some() {
+                                e.upload_id = handle;
+                            }
+                            return self.changed(&mut e, None);
+                        }
                         Err(PutError::Api(err)) => {
                             if let Some(s) = Self::fatal(&err) {
                                 return Err(s);
                             }
                             match err.class() {
-                                Class::Changed => {
-                                    self.log("WARN", "changed", &e, Some(&err));
-                                    self.discard(&mut e, "changed")?;
-                                    e.import_result = Some("skipped:changed".into());
-                                    e.done_at = Some(self.now());
-                                    self.save(&mut e)?;
-                                    self.r.skipped_changed += 1;
-                                    return Ok(());
-                                }
+                                Class::Changed => return self.changed(&mut e, Some(&err)),
                                 Class::InProgress | Class::KeyConflict => return self.open(&mut e, &err),
                                 Class::UploadBad | Class::UploadIncomplete | Class::UploadGone if reuploads == 0 => {
                                     reuploads += 1;
@@ -514,6 +536,10 @@ impl Run<'_> {
                         // two imports of the same content at once: the other one won
                         Err(err) if err.is("integrity.not_unique") => return self.existing(&mut e, None, before),
                         Err(err) if err.class() == Class::UploadGone => {
+                            if err.is("ticket.invalid") {
+                                // used or expired: nothing is left to expire, so it is no orphan
+                                e.upload_id = None;
+                            }
                             if let Some(id) = self.repull(&sha)? {
                                 return self.existing(&mut e, Some(id), before);
                             }

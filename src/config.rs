@@ -239,6 +239,15 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
         return Err(invalid("target.source_room"));
     }
     let ticket_param = t.str_opt("ticket_param")?;
+    // a plain field name, and none the import request already uses
+    if ticket_param.as_deref().is_some_and(|p| {
+        !p.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || p.len() > 64
+            || ["mediaType", "filename", "source"].contains(&p)
+    }) {
+        return Err(invalid("target.ticket_param"));
+    }
 
     let s = root.node("source")?.ok_or_else(|| invalid("source"))?;
     s.allow(&["dirs", "extensions", "exclude_dirs"])?;
