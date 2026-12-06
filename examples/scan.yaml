@@ -1,0 +1,38 @@
+# Example configuration for `i3cm-import scan` (all names, addresses and ids are invented).
+version: 1
+kind: scan
+target:
+  server: http://core.example:8090
+  tenant: example-tenant
+  token_file: ~/.config/i3cm-import/scan.token
+  source: 00000000-0000-4000-8000-000000000001
+  # source_room: 00000000-0000-4000-8000-000000000002
+  # ticket_param: ticket
+source:
+  dirs: [/srv/scans]
+  extensions: { pdf: application/pdf }
+  exclude_dirs: ["_overviews"]
+texts:
+  max_bytes: 4194304
+  sources:
+    - dir: /srv/texts-a
+      form: sidecar_json
+      stage: docling
+      tool: docling-serve
+      schema_version: 3
+      fields:
+        schema: /schema_version
+        sha256: /source_sha256
+        bytes: /source_bytes
+        tool_version: /service_version
+        backend: /options/pdf_backend
+        data_image: /contains_data_image
+        text_loss: /suspected_text_loss
+state_dir: ~/.local/share/i3cm-import/example-tenant/state
+report_dir: ~/.local/share/i3cm-import/example-tenant/reports
+limits:
+  max_files: 0
+  max_bytes: 0
+  max_open_uploads: 80
+  report_max_age_h: 12
+  drift_percent: 5

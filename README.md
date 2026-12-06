@@ -2,10 +2,53 @@
 
 Import tools for i3cm: bring existing holdings into i3cm rooms.
 
-- **Scan rooms:** pick up new files, skip duplicates, take over texts that already exist (OCR, Markdown) instead of recomputing them.
-- **Mail:** assign Maildir/mbox folders to a mailbox and import them, with per-mailbox duplicate detection; take over existing Markdown renditions.
-- **Inventory:** read-only, resumable SHA-256 inventory of file trees, to compare copies and find duplicates before importing.
+**Version 0.1 covers scans:** files from directory trees are uploaded into a scan source of the
+`dms` module, files the scan source already holds are skipped, and Markdown texts that already exist
+for a file (with a sidecar JSON naming the file's SHA-256) are taken over through `dms:render`
+instead of being computed again.
 
 Every import runs as `check` → `simulate` (report) → `apply`.
+
+```text
+i3cm-import scan check    --config FILE
+i3cm-import scan simulate --config FILE
+i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
+```
+
+- `check` verifies configuration, path overlap, token file, the kernel (version, tenant, upload path,
+  whether uploads can be deleted), the `dms` module and the scan source. It writes nothing.
+- `simulate` walks the source read-only, hashes every file, compares with the target and writes a
+  report (JSON and Markdown) to `report_dir`. Nothing is written to the target.
+- `apply` needs a fresh simulate report for the same configuration, then uploads new files, imports
+  them with `dms:import` and takes over usable texts with `dms:render` (`outcome: ok` only). The state
+  (SQLite in `state_dir`) makes every run resumable.
+
+Exit codes: 0 done; 1 done with rejected or open entries; 2 configuration, overlap, precondition or
+check failed (nothing written to the target); 3 stopped (the state is valid; run again).
+
+See [docs/usage.md](docs/usage.md) for the configuration and the run, [docs/agent-guide.md](docs/agent-guide.md)
+for every error code with explanation and remedy, and [examples/scan.yaml](examples/scan.yaml) for an
+example configuration.
+
+## Safety
+
+- The source is only ever read: files are opened read-only without following symbolic links, and
+  output paths that overlap a source path are refused. Run the tool under an account without write
+  access to the source, or against a read-only mount.
+- Logs and reports contain no paths or file names, only salted path hashes and file hashes; plain
+  paths are kept in the state only. The token is read from a file with mode 600 and never written
+  anywhere.
+- `http://` transmits the token unencrypted; use it only inside your own network. Redirects are
+  never followed.
+
+## Building
+
+```sh
+cargo build --release --locked
+cargo test --locked
+```
+
+The kernel API used is that of i3cm 0.11 (upload path `POST /v1/uploads`). Kernels without that
+path stop the tool with `upload.unsupported_kernel` before anything is written.
 
 License: Apache-2.0

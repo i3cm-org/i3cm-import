@@ -1,0 +1,102 @@
+# i3cm-import: guide for agents
+
+This guide is for agents (and people) who run `i3cm-import` on behalf of an operator. It describes the
+order of commands, the exit codes, every error code with explanation and remedy, and what the tool never does.
+
+## Order of commands
+
+1. `i3cm-import scan check --config FILE`: checks configuration, path overlap, token file, readable
+   directories, the kernel (version, tenant, upload path, whether uploads can be deleted), the `dms`
+   module and the scan source with its room. Writes nothing, creates nothing. Prints kernel version,
+   upload path, `delete: yes|no`, module versions (`unknown` when the kernel does not name them) and
+   `source_room`. For continuous use, copy the printed room into `target.source_room`.
+2. `i3cm-import scan simulate --config FILE`: walks the source, hashes every file, draws a snapshot of
+   the target and classifies each file (`new`, `known`, `rejected`, `duplicate_target`,
+   `duplicate_source`, `skipped:*`). Writes a report (`scan-simulate-<time>.json` and `.md`) to
+   `report_dir`. Nothing is written to the target.
+3. Read the report. Check `errors` (must be empty), `counts.skipped` and `counts.new`.
+4. `i3cm-import scan apply --config FILE [--max-files N] [--max-bytes N] [--accept-skips] [--retry-rejected]`:
+   needs a simulate report for the same configuration that is younger than `limits.report_max_age_h`,
+   without errors, and without skipped files unless `--accept-skips` is given. Start with a small
+   `--max-files`. The same report serves several apply runs; a later run continues where the previous
+   one stopped.
+
+After every kernel update run `scan check` again before the next `apply`.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Finished; no entry rejected or left open. |
+| 1 | Finished; at least one entry rejected or left open (see the report and the log). `simulate` also ends with 1 when its report lists errors. |
+| 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. |
+| 3 | The run stopped; the state is valid and the next run continues. Also for `check` when the kernel refuses the token (401, 403), offers no known upload path, or keeps failing after the retries. |
+
+## Error codes
+
+Kernel errors appear in the log by their `error_id` (or `http.<status>`, or `network`). The tool's own
+codes are listed here; the log line repeats explanation and remedy.
+
+| Code | Exit | Explanation | Remedy |
+|---|---|---|---|
+| `config.invalid` | 2 | The configuration violates the schema (the key path is named). | Correct the named key. |
+| `config.overlap` | 2 | An output path (state_dir, report_dir) and a source path overlap. | Choose state_dir and report_dir outside every source and text directory. |
+| `config.token_mode` | 2 | The token file is readable or writable by group or others. | Set the mode of the token file to 600. |
+| `config.token_missing` | 2 | The token file does not exist, cannot be read or is empty. | Create the token file (one line) or correct target.token_file. |
+| `config.map_ambiguous` | 2 | Two equally specific map lines match the same folder. | Make one of the lines more specific. |
+| `config.map_unused` | warning | A map line matches no folder. | Check the line. |
+| `source.unreadable` | 2 | A source or text directory cannot be read. | Check the path and the permissions of the account running the tool. |
+| `target.unreachable` | 2 | The server does not answer. | Check target.server and the network. |
+| `target.kernel_too_old` | 2 | The kernel is older than 0.11.0. | Upgrade the target kernel. |
+| `target.wrong_tenant` | 2 | The token belongs to another tenant than target.tenant. | Correct the token or target.tenant. |
+| `target.module_missing` | 2 | A required module is not active or lacks a required operation. | Have the module activated in the tenant. |
+| `target.source_not_readable` | 2 | The scan source cannot be read by this account or is not a dms:ScanSource. | Have the account entered as a reader of the scan source; check target.source. |
+| `target.source_room_unknown` | 2 | The room of the scan source cannot be determined unambiguously. | Set target.source_room. |
+| `target.mailbox_not_readable` | 2 | A mailbox cannot be read by this account or is not a mailbox. | Have the account entered as a reader of the mailbox. |
+| `upload.unsupported_kernel` | 3 | The kernel offers no upload path this version of the tool knows. | Upgrade the tool to a version that supports the kernel's upload path. |
+| `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set. | Ask the module maintainers for the parameter name and set target.ticket_param. |
+| `state.locked` | 2 | Another run holds the state. | Wait for the other run to end. |
+| `state.io` | 3 | The state or a report could not be read or written. | Check free space and the permissions of state_dir and report_dir. |
+| `state.mismatch` | 2 | The state belongs to another kind, tenant or target. | Use a separate state_dir per target. |
+| `apply.no_report` | 2 | There is no simulate report for this configuration. | Run simulate again. |
+| `apply.report_stale` | 2 | The latest simulate report is older than limits.report_max_age_h. | Run simulate again. |
+| `apply.report_errors` | 2 | The latest simulate report (or this run's snapshot) contains errors. | Resolve the errors, then run simulate again. |
+| `apply.skips` | 2 | The simulate report contains skipped files. | Review the skipped files, then pass --accept-skips. |
+| `apply.drift` | 2 | The source changed more than limits.drift_percent allows since the report. | Run simulate again. |
+| `apply.open_uploads` | 3 | Too many open uploads of the account (own count or refusal by the kernel). | Wait for the kernel's upload expiry (default 24 h) or use a kernel that can delete uploads. |
+| `apply.text_race` | 3 | Five times in a row a freshly created document already had a text. | Coordinate with the operator of the rendering drones, then start again. |
+| `apply.rejected_in_a_row` | 3 | Ten entries (or three access denials) in a row were rejected. | Clear up the cause from the first error_id in the log. |
+| `apply.first_run_unbounded` | 2 | First mail run into a mailbox without a limit. | Start with a small --max-mails. |
+| `keys.invalid` | 2 | A line of the key table is malformed (the line number is named). | Generate the key table again. |
+| `mail.mapping_not_approved` | 2 | The folder mapping is not approved. | Set approval after the owner's decision. |
+| `mail.mapping_changed` | 2 | The folder mapping differs from the approved one. | Have the changed mapping approved and set approval.map_sha256. |
+| `snapshot.no_room` | report error | A document of the target snapshot has no room. | Report it to the kernel maintainers; the classification cannot be trusted. |
+| `source.dir_unreadable` | report error | A directory below a source root cannot be read. | Check the permissions of the account running the tool. |
+
+## Kernel errors during apply
+
+- `dms.duplicate`, `dms.md_present`: results, not errors. A duplicate is booked as `existing`; an
+  existing text is booked as `present` and never replaced.
+- `idempotency.in_progress`, `upload.completing`: repeated with the same key; if it persists the entry
+  stays open (exit 1). Run again later.
+- `idempotency.conflict`: the entry stays open (exit 1); report it.
+- `upload.checksum_mismatch`: the file changed during the run; booked as `skipped:changed`.
+- `lock.held`, `version.changed` on a text: retried a few times, then `skipped:locked` /
+  `skipped:conflict`; the next run tries the text again.
+- Network errors, 5xx, 408, 429 and busy codes: repeated up to five times with growing pauses, then
+  exit 3.
+- 401, 403, `auth.*`, inactive modules or unknown operations: exit 3 at once.
+- Any other 4xx: the entry is rejected (`rejected` in the report with its `error_id`); rejected entries
+  are tried again only with `--retry-rejected`.
+
+## What the tool never does
+
+- It never writes to, renames or deletes anything in the source or text directories, and never follows
+  symbolic links. Run it under an account without write access to the source, or against a read-only
+  mount.
+- It never creates mailboxes, scan sources, accounts or rights, and never controls rendering drones.
+- It never ends, replaces or writes a text directly; texts are only taken over through `dms:render` with
+  `outcome: ok`, and only for documents this tool created.
+- It never prints paths, file names, tokens or kernel texts (`description`, `hint`, `params`). Logs and
+  reports name salted path hashes and file hashes; the plain path is in the state only.
+- It never applies without a fresh simulate report for the same configuration.
