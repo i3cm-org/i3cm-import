@@ -88,6 +88,19 @@ pub struct MockUpload {
     pub data: Option<Vec<u8>>,
 }
 
+/// An object as `GET /v1/objects/{id}` shows it in kernel 0.11 (`ObjectView`).
+pub fn object_view(id: &str, room: &str, type_name: &str, display: &str, attributes: Value, content: Value, texts: Value) -> Value {
+    json!({"id": id, "room": room, "deleted": false, "created_by": null, "created_at": "2026-01-01T00:00:00Z",
+           "types": [{"type": type_name, "implied": false, "displayName": display, "displayDescription": ""}],
+           "parts": [{"type": type_name, "attributes": attributes}],
+           "content": content, "texts": texts, "_version": 1})
+}
+
+fn module(name: &str, ops: &[&str]) -> Value {
+    json!({"name": name, "requires": [], "mandatory": name == "base", "developmentOnly": false, "active": true,
+           "operations": ops, "code": null, "ui": null, "i18n": []})
+}
+
 /// The model of the kernel.
 pub struct Fake {
     pub version: String,
@@ -187,19 +200,16 @@ impl Mock {
         let mut objects = BTreeMap::new();
         objects.insert(
             source.to_string(),
-            json!({"id": source, "room": room, "deleted": false,
-                   "types": [{"type": "dms:ScanSource", "implied": false, "displayName": "scanner"}],
-                   "parts": [{"type": "dms:ScanSource", "attributes": {"name": "scanner"}}],
-                   "content": null, "texts": [], "_version": 1}),
+            object_view(source, room, "dms:ScanSource", "scanner", json!({"name": "scanner"}), Value::Null, json!([])),
         );
         let fake = Fake {
             version: "0.11.0".into(),
             revision: "rev0".into(),
             tenant: tenant.into(),
             modules: json!([
-                {"name": "base", "active": true, "operations": []},
-                {"name": "dms", "active": true, "operations": ["import", "render", "createScanSource"]},
-                {"name": "mail", "active": true, "operations": ["import"]},
+                module("base", &[]),
+                module("dms", &["import", "render", "createScanSource"]),
+                module("mail", &["import"])
             ]),
             v011: true,
             delete: false,
@@ -245,13 +255,12 @@ impl Mock {
         if archive {
             attrs["archiveId"] = json!("archive-1");
         }
-        let mut obj = json!({"id": id, "deleted": false,
-            "types": [{"type": "dms:Document", "implied": false, "displayName": "doc"}],
-            "parts": [{"type": "dms:Document", "attributes": attrs}],
-            "content": {"sha256": sha256, "size": 1, "mediaType": "application/pdf", "filename": "doc.pdf"},
-            "texts": if has_md { json!(["dms:md"]) } else { json!([]) }, "_version": 1});
-        if let Some(r) = room {
-            obj["room"] = json!(r);
+        let content = json!({"sha256": sha256, "size": 1, "mediaType": "application/pdf", "filename": "doc.pdf"});
+        let texts = if has_md { json!(["dms:md"]) } else { json!([]) };
+        let mut obj = object_view(id, room.unwrap_or(""), "dms:Document", "doc", attrs, content, texts);
+        if room.is_none() {
+            // not a valid kernel answer (the room is required): for the error path
+            obj.as_object_mut().map(|m| m.remove("room"));
         }
         self.fake.borrow_mut().objects.insert(id.to_string(), obj);
     }
@@ -386,7 +395,11 @@ impl Fake {
                     } else {
                         vec![]
                     };
-                    json_response(200, json!({"id": id, "state": u.state, "sha256": u.sha256, "parts": parts}))
+                    let size = u.data.as_ref().map(|d| d.len());
+                    json_response(
+                        200,
+                        json!({"id": id, "state": u.state, "sha256": u.sha256, "size": size, "expiresAt": "2026-01-02T00:00:00Z", "parts": parts}),
+                    )
                 }
             },
             ("DELETE", ["v1", "uploads", id]) => {
@@ -431,7 +444,10 @@ impl Fake {
                             data: Some(data),
                         },
                     );
-                    json_response(200, json!({"id": id, "state": "complete", "sha256": actual, "size": size}))
+                    json_response(
+                        200,
+                        json!({"id": id, "state": "complete", "sha256": actual, "size": size, "expiresAt": "2026-01-02T00:00:00Z"}),
+                    )
                 })
             }
             ("POST", ["v1", "uploads"]) => {
@@ -592,21 +608,29 @@ impl Fake {
             .filter(|(_, o)| o["parts"][0]["attributes"]["contentHash"] == ch.as_str())
             .map(|(id, _)| id.clone())
             .collect();
-        if let Some(existing) = same.iter().find(|id| self.doc_source.get(*id).is_some_and(|s| s == source)) {
+        // documents of this source: imported by it, or placed in its room without an archive id
+        let room = self.objects[source]["room"].clone();
+        let of_source = |id: &String| {
+            self.doc_source.get(id).is_some_and(|s| s == source)
+                || (self.objects[id]["room"] == room && self.objects[id]["parts"][0]["attributes"].get("archiveId").is_none())
+        };
+        if let Some(existing) = same.iter().find(|id| of_source(id)) {
             let params = if self.hide_existing { json!({}) } else { json!({"existing": existing}) };
             return error_response(409, "dms.duplicate", params);
         }
-        let room = self.objects[source]["room"].clone();
         let id = self.id("doc");
         let filename = body["filename"].as_str().unwrap_or("").to_string();
-        self.objects.insert(
-            id.clone(),
-            json!({"id": id, "room": room, "deleted": false,
-                   "types": [{"type": "dms:Document", "implied": false, "displayName": filename}],
-                   "parts": [{"type": "dms:Document", "attributes": {"contentHash": ch, "title": filename}}],
-                   "content": {"sha256": hash, "size": u.data.as_ref().map(|d| d.len()).unwrap_or(0), "mediaType": body["mediaType"], "filename": filename},
-                   "texts": [], "_version": 1}),
+        let content = json!({"sha256": hash, "size": u.data.as_ref().map(|d| d.len()).unwrap_or(0), "mediaType": body["mediaType"], "filename": filename});
+        let view = object_view(
+            &id,
+            room.as_str().unwrap_or(""),
+            "dms:Document",
+            &filename,
+            json!({"contentHash": ch, "title": filename}),
+            content,
+            json!([]),
         );
+        self.objects.insert(id.clone(), view);
         self.doc_source.insert(id.clone(), source.to_string());
         if let Some(x) = self.uploads.get_mut(upl) {
             x.state = "consumed".into();

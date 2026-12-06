@@ -58,6 +58,11 @@ impl ApiError {
         }
     }
 
+    /// A successful answer of an unexpected form (not JSON, missing fields, cut off).
+    pub fn malformed() -> Self {
+        Self::local("response.malformed")
+    }
+
     pub fn from_response(r: &Response) -> Self {
         let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
         let error_id = v.get("error_id").and_then(Value::as_str).map(str::to_string);
@@ -272,10 +277,10 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// GET with retries, answer as JSON.
+    /// GET with retries, answer as JSON; an answer that is not JSON is `response.malformed`.
     pub fn get_json(&self, path: &str, auth: bool) -> Result<Value, ApiError> {
         let r = self.retry(|| self.once("GET", path, &[], Vec::new(), auth))?;
-        Ok(serde_json::from_slice(&r.body).unwrap_or(Value::Null))
+        parse(&r)
     }
 
     /// POST JSON with retries and an optional idempotency key.
@@ -344,10 +349,27 @@ pub struct KernelApi<'a> {
     pub c: &'a Client<'a>,
 }
 
-fn ids_of(v: &Value) -> Vec<String> {
-    v.as_array()
-        .map(|a| a.iter().filter_map(|x| x.get("id").and_then(Value::as_str).map(str::to_string)).collect())
-        .unwrap_or_default()
+/// The JSON body of a successful answer.
+pub fn parse(r: &Response) -> Result<Value, ApiError> {
+    serde_json::from_slice(&r.body).map_err(|_| ApiError::malformed())
+}
+
+/// Ids of a list answer `[{"id": …}, …]`; any other form is `response.malformed`.
+fn ids_of(v: &Value) -> Result<Vec<String>, ApiError> {
+    let a = v.as_array().ok_or_else(ApiError::malformed)?;
+    a.iter()
+        .map(|x| {
+            x.get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .ok_or_else(ApiError::malformed)
+        })
+        .collect()
+}
+
+fn str_field(v: &Value, ptr: &str) -> Result<String, ApiError> {
+    v.pointer(ptr).and_then(Value::as_str).map(str::to_string).ok_or_else(ApiError::malformed)
 }
 
 impl Api for KernelApi<'_> {
@@ -357,48 +379,48 @@ impl Api for KernelApi<'_> {
             Err(e) if e.status.is_none() => Err(ApiError { status: Some(0), ..e }),
             x => x,
         })?;
-        let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+        let v = parse(&r)?;
         Ok(KernelVersion {
-            version: v.get("version").and_then(Value::as_str).unwrap_or("").to_string(),
-            revision: v.get("revision").and_then(Value::as_str).unwrap_or("").to_string(),
+            version: str_field(&v, "/version")?,
+            revision: str_field(&v, "/revision")?,
         })
     }
 
     fn me(&self) -> Result<Me, ApiError> {
         let v = self.c.get_json("/v1/me", true)?;
         Ok(Me {
-            tenant: v.pointer("/_tenant/name").and_then(Value::as_str).unwrap_or("").to_string(),
+            tenant: str_field(&v, "/_tenant/name")?,
         })
     }
 
+    /// `GET /v1/modules` answers an array of `{name, active, operations: [name, …], …}`
+    /// (kernel 0.11.0; later kernels add `version`).
     fn modules(&self) -> Result<Vec<ModuleInfo>, ApiError> {
         let v = self.c.get_json("/v1/modules", true)?;
-        let list = v
-            .as_array()
-            .cloned()
-            .or_else(|| v.get("modules").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        Ok(list
-            .iter()
-            .map(|m| ModuleInfo {
-                name: m.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
-                active: m.get("active").and_then(Value::as_bool).unwrap_or(false),
-                operations: m
-                    .get("operations")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                    .unwrap_or_default(),
-                version: m.get("version").and_then(Value::as_str).map(str::to_string),
+        let list = v.as_array().ok_or_else(ApiError::malformed)?;
+        list.iter()
+            .map(|m| {
+                let ops = m.get("operations").and_then(Value::as_array).ok_or_else(ApiError::malformed)?;
+                Ok(ModuleInfo {
+                    name: str_field(m, "/name")?,
+                    active: m.get("active").and_then(Value::as_bool).ok_or_else(ApiError::malformed)?,
+                    operations: ops
+                        .iter()
+                        .map(|x| x.as_str().map(str::to_string).ok_or_else(ApiError::malformed))
+                        .collect::<Result<_, _>>()?,
+                    version: m.get("version").and_then(Value::as_str).map(str::to_string),
+                })
             })
-            .collect())
+            .collect()
     }
 
     fn get_object(&self, id: &str) -> Result<Value, ApiError> {
-        self.c.get_json(&format!("/v1/objects/{id}"), true)
+        let v = self.c.get_json(&format!("/v1/objects/{id}"), true)?;
+        if v.is_object() { Ok(v) } else { Err(ApiError::malformed()) }
     }
 
     fn end_ids(&self, id: &str, end: &str) -> Result<Vec<String>, ApiError> {
-        Ok(ids_of(&self.c.get_json(&format!("/v1/objects/{id}/ends/{end}"), true)?))
+        ids_of(&self.c.get_json(&format!("/v1/objects/{id}/ends/{end}"), true)?)
     }
 
     fn list_ids(&self, type_name: &str, after: Option<&str>, limit: u32) -> Result<Vec<String>, ApiError> {
@@ -406,14 +428,22 @@ impl Api for KernelApi<'_> {
         if let Some(a) = after {
             path.push_str(&format!("&after={a}"));
         }
-        Ok(ids_of(&self.c.get_json(&path, true)?))
+        ids_of(&self.c.get_json(&path, true)?)
     }
 
+    /// `{"objects": [...], "missing": [...]}`; any other form is `response.malformed`.
     fn batch(&self, ids: &[String]) -> Result<Vec<Value>, ApiError> {
         assert!(ids.len() <= 200, "batch reads take at most 200 ids");
         let r = self.c.post_json("/v1/objects/batch", &json!({ "ids": ids }), None)?;
-        let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
-        Ok(v.get("objects").and_then(Value::as_array).cloned().unwrap_or_default())
+        let v = parse(&r)?;
+        if !v.get("missing").is_some_and(Value::is_array) {
+            return Err(ApiError::malformed());
+        }
+        let objects = v.get("objects").and_then(Value::as_array).ok_or_else(ApiError::malformed)?;
+        if objects.iter().any(|o| !o.is_object()) {
+            return Err(ApiError::malformed());
+        }
+        Ok(objects.clone())
     }
 
     fn module_op(&self, module: &str, op: &str, body: &Value, key: &str) -> Result<Reply, ApiError> {
@@ -423,7 +453,10 @@ impl Api for KernelApi<'_> {
             match self.c.post_json(&path, body, Some(key)) {
                 Ok(r) => {
                     let replay = r.header("idempotent-replay").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-                    let v = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+                    let v = parse(&r)?;
+                    if !v.is_object() {
+                        return Err(ApiError::malformed());
+                    }
                     return Ok(Reply { body: v, replay });
                 }
                 Err(e) if e.is("module.timeout") && timeouts == 0 => timeouts += 1,

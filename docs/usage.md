@@ -18,7 +18,7 @@ file holds no secret. A leading `~` in a path stands for the home directory. See
 | `target.ticket_param` | no | reserved for the upload path of later kernels |
 | `source.dirs` | yes | absolute roots of the walk |
 | `source.extensions` | no | extension (without dot, any case) → media type; default `{pdf: application/pdf}`. Other files are counted per extension |
-| `source.exclude_dirs` | no | entry without `/`: directory name at any depth; with `/`: path prefix relative to the root |
+| `source.exclude_dirs` | no | entry without `/`: directory name at any depth; with `/`: path prefix relative to the root (no leading or trailing `/`, else `config.invalid`) |
 | `texts.max_bytes` | no | largest Markdown file taken over; default 4 MiB, at most 16 MiB |
 | `texts.sources` | no | text directories in order of rank |
 | `texts.sources[].dir`, `.form`, `.stage`, `.tool` | yes | flat directory with `<x>.md` and `<x>.json`; `form: sidecar_json`, `stage: docling`; `tool` is reported to `dms:render` |

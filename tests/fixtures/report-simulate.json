@@ -20,7 +20,8 @@
       "too_large": 0,
       "unreadable": 0
     },
-    "symlink": 0
+    "symlink": 0,
+    "target_unhashed": 0
   },
   "entries": [
     {
@@ -77,6 +78,7 @@
   },
   "texts": {
     "missing": 1,
+    "unindexed": 0,
     "unusable": {
       "data_image": 0,
       "empty": 0,
@@ -86,7 +88,8 @@
       "schema": 0,
       "size_mismatch": 0,
       "text_loss": 0,
-      "too_large": 0
+      "too_large": 0,
+      "unreadable": 0
     },
     "usable": [
       {

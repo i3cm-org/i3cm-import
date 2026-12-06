@@ -8,6 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use serde_json::{Value, json};
 
 use crate::api::{ApiError, Class, Client};
+use crate::errors::Fail;
 use crate::transport::encode;
 
 /// Largest single upload (request body limit of the kernel).
@@ -27,7 +28,6 @@ pub enum UploadState {
     Consumed,
     Expired,
     NotFound,
-    Unknown,
 }
 
 /// Result of discarding an upload.
@@ -48,6 +48,8 @@ pub enum PutError {
     Io,
     /// The upload to resume is neither open nor complete: discard it and start with a new key.
     ResumeLost,
+    /// The handle of a new multipart upload could not be recorded in the state.
+    Record(Fail),
 }
 
 impl From<ApiError> for PutError {
@@ -70,7 +72,7 @@ pub trait Uploader {
         media_type: &str,
         key: &str,
         resume: Option<&str>,
-        on_open: &mut dyn FnMut(&str),
+        on_open: &mut dyn FnMut(&str) -> Result<(), Fail>,
     ) -> Result<String, PutError>;
     fn state(&self, handle: &str) -> Result<UploadState, ApiError>;
     fn discard(&self, handle: &str) -> Result<Discard, ApiError>;
@@ -152,19 +154,19 @@ impl Uploader for UploaderV011<'_> {
         media_type: &str,
         key: &str,
         resume: Option<&str>,
-        on_open: &mut dyn FnMut(&str),
+        on_open: &mut dyn FnMut(&str) -> Result<(), Fail>,
     ) -> Result<String, PutError> {
         if size <= self.single_limit {
             let bytes = Self::read_range(file, 0, size)?;
             let path = format!("/v1/uploads?single=1&mediaType={}&sha256={sha256}", encode(media_type));
             let headers = [("Content-Type", "application/octet-stream"), ("Idempotency-Key", key)];
             let r = self.c.retry(|| self.c.once("POST", &path, &headers, bytes.clone(), true))?;
-            let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+            let v: Value = crate::api::parse(&r)?;
             return v
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .ok_or(PutError::Api(ApiError::network()));
+                .ok_or(PutError::Api(ApiError::malformed()));
         }
         let parts = size.div_ceil(self.part_size) as u32;
         let (id, have) = match resume {
@@ -177,13 +179,13 @@ impl Uploader for UploaderV011<'_> {
                 let r = self
                     .c
                     .post_json("/v1/uploads", &json!({ "sha256": sha256, "mediaType": media_type }), Some(key))?;
-                let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+                let v: Value = crate::api::parse(&r)?;
                 let id = v
                     .get("id")
                     .and_then(Value::as_str)
                     .map(str::to_string)
-                    .ok_or(PutError::Api(ApiError::network()))?;
-                on_open(&id);
+                    .ok_or(PutError::Api(ApiError::malformed()))?;
+                on_open(&id).map_err(PutError::Record)?;
                 (id, Vec::new())
             }
         };
@@ -196,19 +198,23 @@ impl Uploader for UploaderV011<'_> {
         Ok(id)
     }
 
+    /// `GET /v1/uploads/{id}`: `{id, state, sha256, size, expiresAt, parts: [{part, size, sha256}]}`.
     fn state(&self, handle: &str) -> Result<UploadState, ApiError> {
         match self.c.get_json(&format!("/v1/uploads/{handle}"), true) {
-            Ok(v) => Ok(match v.get("state").and_then(Value::as_str).unwrap_or("") {
-                "open" | "completing" => UploadState::Open(
-                    v.get("parts")
-                        .and_then(Value::as_array)
-                        .map(|a| a.iter().filter_map(|p| p.get("part").and_then(Value::as_u64).map(|n| n as u32)).collect())
-                        .unwrap_or_default(),
-                ),
-                "complete" => UploadState::Complete,
-                "consumed" => UploadState::Consumed,
-                "expired" => UploadState::Expired,
-                _ => UploadState::Unknown,
+            Ok(v) => Ok(match v.get("state").and_then(Value::as_str) {
+                Some("open" | "completing") => {
+                    let parts = v.get("parts").and_then(Value::as_array).ok_or_else(ApiError::malformed)?;
+                    UploadState::Open(
+                        parts
+                            .iter()
+                            .map(|p| p.get("part").and_then(Value::as_u64).map(|n| n as u32).ok_or_else(ApiError::malformed))
+                            .collect::<Result<_, _>>()?,
+                    )
+                }
+                Some("complete") => UploadState::Complete,
+                Some("consumed") => UploadState::Consumed,
+                Some("expired") => UploadState::Expired,
+                _ => return Err(ApiError::malformed()),
             }),
             Err(e) if e.is("upload.not_found") => Ok(UploadState::NotFound),
             Err(e) => Err(e),
@@ -217,7 +223,12 @@ impl Uploader for UploaderV011<'_> {
 
     fn discard(&self, handle: &str) -> Result<Discard, ApiError> {
         if !self.delete {
-            return Ok(Discard::Unsupported);
+            // only an upload that can still be assigned is an orphan
+            return match self.state(handle) {
+                Ok(UploadState::Consumed | UploadState::Expired | UploadState::NotFound) => Ok(Discard::Gone),
+                Err(e) if e.class() == Class::Halt => Err(e),
+                _ => Ok(Discard::Unsupported),
+            };
         }
         match self.c.retry(|| self.c.once("DELETE", &format!("/v1/uploads/{handle}"), &[], Vec::new(), true)) {
             Ok(_) => Ok(Discard::Deleted),

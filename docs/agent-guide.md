@@ -28,7 +28,7 @@ After every kernel update run `scan check` again before the next `apply`.
 | Code | Meaning |
 |---|---|
 | 0 | Finished; no entry rejected or left open. |
-| 1 | Finished; at least one entry rejected or left open (see the report and the log). `simulate` also ends with 1 when its report lists errors. |
+| 1 | Finished; at least one entry (or text) was rejected or left open **in this run** (see the report and the log). Entries rejected by earlier runs and not tried again do not count. `simulate` also ends with 1 when its report lists errors. |
 | 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. |
 | 3 | The run stopped; the state is valid and the next run continues. Also for `check` when the kernel refuses the token (401, 403), offers no known upload path, or keeps failing after the retries. |
 
@@ -72,11 +72,14 @@ codes are listed here; the log line repeats explanation and remedy.
 | `mail.mapping_changed` | 2 | The folder mapping differs from the approved one. | Have the changed mapping approved and set approval.map_sha256. |
 | `snapshot.no_room` | report error | A document of the target snapshot has no room. | Report it to the kernel maintainers; the classification cannot be trusted. |
 | `source.dir_unreadable` | report error | A directory below a source root cannot be read. | Check the permissions of the account running the tool. |
+| `response.malformed` | 3 | A successful kernel answer had an unexpected form (not JSON, a missing field, or cut off). | Check that the server runs a supported kernel version; report the log line to the kernel maintainers. |
+| `snapshot.malformed` | report error | A list or batch answer of the target snapshot had an unexpected form or paged inconsistently; the snapshot is incomplete. | Repeat simulate; if it stays, report it to the kernel maintainers. |
+| `snapshot.no_hash` | report error | A document in the room of the scan source has no contentHash. | Have the document clarified in the target; without the hash duplicates cannot be ruled out. |
 
 ## Kernel errors during apply
 
-- `dms.duplicate`, `dms.md_present`: results, not errors. A duplicate is booked as `existing`; an
-  existing text is booked as `present` and never replaced.
+- `dms.duplicate`, `integrity.not_unique`, `dms.md_present`: results, not errors. A duplicate is
+  booked as `existing`; an existing text is booked as `present` and never replaced.
 - `idempotency.in_progress`, `upload.completing`: repeated with the same key; if it persists the entry
   stays open (exit 1). Run again later.
 - `idempotency.conflict`: the entry stays open (exit 1); report it.
@@ -87,7 +90,13 @@ codes are listed here; the log line repeats explanation and remedy.
   exit 3.
 - 401, 403, `auth.*`, inactive modules or unknown operations: exit 3 at once.
 - Any other 4xx: the entry is rejected (`rejected` in the report with its `error_id`); rejected entries
-  are tried again only with `--retry-rejected`.
+  are tried again only with `--retry-rejected`. Ten rejections in a row, or three `rights.denied` in a
+  row, stop the run (exit 3).
+- A rejected text (`skipped:<error_id>` in the text result) is counted the same way, separately from
+  the import step, and is sent again only with `--retry-rejected`.
+- A successful answer of an unexpected form (not JSON, a missing field, cut off) stops the run
+  (`response.malformed`, exit 3); in the target snapshot it is a report error instead, which blocks
+  `apply`.
 
 ## What the tool never does
 

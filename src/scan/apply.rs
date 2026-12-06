@@ -40,6 +40,7 @@ struct Results {
     text_present: u64,
     text_none: BTreeMap<String, u64>,
     text_skipped: BTreeMap<String, u64>,
+    text_rejected: u64,
     uploads_deleted: u64,
     orphan_uploads: u64,
     bytes_uploaded: u64,
@@ -61,11 +62,20 @@ struct Run<'a> {
     rejected_row: u32,
     denied_row: u32,
     present_row: u32,
+    text_rejected_row: u32,
+    text_denied_row: u32,
+    /// `in_source` was drawn again in this run (at most once).
+    repulled: bool,
     r: Results,
 }
 
 fn bump(m: &mut BTreeMap<String, u64>, k: &str) {
     *m.entry(k.to_string()).or_insert(0) += 1;
+}
+
+/// `skipped:<error_id>` of the text step: the kernel rejected the text.
+fn text_rejected(r: &str) -> bool {
+    r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
 }
 
 fn min_limit(a: u64, b: Option<u64>) -> u64 {
@@ -79,8 +89,7 @@ fn min_limit(a: u64, b: Option<u64>) -> u64 {
 }
 
 pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &ApplyOpts) -> Result<i32, Fail> {
-    let state = open_state(env, local)?;
-    // report preconditions
+    // report preconditions (before the state is opened or created)
     let rep = crate::report::latest(&local.report_dir, "scan-simulate").ok_or_else(|| Fail::new("apply.no_report"))?;
     if rep.get("config_sha256").and_then(Value::as_str) != Some(local.config_sha.as_str()) {
         return Err(Fail::new("apply.no_report"));
@@ -106,6 +115,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         return Err(Fail::new("apply.skips"));
     }
 
+    let state = open_state(env, local)?;
     let api = KernelApi { c: client };
     let mut s = scan(env, &api, local, remote, &state)?;
     if !s.snapshot.errors.is_empty() || !s.walk.unreadable_dirs.is_empty() {
@@ -142,6 +152,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         rejected_row: 0,
         denied_row: 0,
         present_row: 0,
+        text_rejected_row: 0,
+        text_denied_row: 0,
+        repulled: false,
         r: Results::default(),
     };
     let mut stopped: Option<Stop> = run.check_uploaded().err();
@@ -169,7 +182,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     report["results"] = json!({
         "uploaded": r.uploaded, "created": r.created, "existing": r.existing, "duplicate_elsewhere": r.duplicate_elsewhere,
         "rejected": r.rejected, "open": r.open, "skipped_changed": r.skipped_changed,
-        "text": {"ok": r.text_ok, "present": r.text_present, "none": r.text_none, "skipped": r.text_skipped},
+        "text": {"ok": r.text_ok, "present": r.text_present, "none": r.text_none, "skipped": r.text_skipped, "rejected": r.text_rejected},
         "uploads_deleted": r.uploads_deleted, "orphan_uploads": r.orphan_uploads, "bytes_uploaded": r.bytes_uploaded,
         "deviation": {"new_predicted": new_report, "new_actual": new_now},
         "stopped": stopped_code,
@@ -190,7 +203,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         }
     }
     crate::report::write(&local.report_dir, "scan-apply", env.clock.now(), &report)?;
-    Ok(exit.unwrap_or(if open_n + rejected_n > 0 { 1 } else { 0 }))
+    Ok(exit.unwrap_or(if open_n + rejected_n + r.text_rejected > 0 { 1 } else { 0 }))
 }
 
 impl Run<'_> {
@@ -236,6 +249,8 @@ impl Run<'_> {
         }
         e.upload_key = None;
         e.uploaded_at = None;
+        // a new handle means a new import request: nothing was sent for it yet
+        e.import_sent_at = None;
         e.stage = "seen".into();
         self.save(e)
     }
@@ -284,14 +299,31 @@ impl Run<'_> {
         }
     }
 
-    /// §7.4 at the start: entries in stage `uploaded` whose upload is not usable are discarded.
+    /// At the start: entries in stage `uploaded` whose upload cannot be assigned any more, and
+    /// entries in stage `seen` whose multipart upload cannot be resumed, are discarded (else they
+    /// would count against the open uploads until the file is walked again).
     fn check_uploaded(&mut self) -> Result<(), Stop> {
         for mut e in self.state.all()? {
-            if e.stage == "uploaded" && !self.upload_usable(&mut e)? {
+            let keep = match e.stage.as_str() {
+                "uploaded" => self.upload_usable(&mut e)?,
+                "seen" if e.upload_id.is_some() => self.resumable(&e)?,
+                _ => true,
+            };
+            if !keep {
                 self.discard(&mut e, "stale")?;
             }
         }
         Ok(())
+    }
+
+    /// Whether the open multipart upload of an entry in stage `seen` can be resumed.
+    fn resumable(&mut self, e: &Entry) -> Result<bool, Stop> {
+        let Some(id) = e.upload_id.clone() else { return Ok(false) };
+        match self.up.state(&id) {
+            Ok(UploadState::Open(_) | UploadState::Complete) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(err) => Err(Self::fatal(&err).unwrap_or(Stop::Fail(stop(&err)))),
+        }
     }
 
     /// Whether an upload from an earlier run can still be assigned.
@@ -308,7 +340,7 @@ impl Run<'_> {
             .is_none_or(|t| self.env.clock.now() - t.with_timezone(&chrono::Utc) > chrono::Duration::hours(24));
         Ok(match st {
             UploadState::Consumed => true,
-            UploadState::Complete | UploadState::Unknown => !old,
+            UploadState::Complete => !old,
             UploadState::Open(_) | UploadState::Expired | UploadState::NotFound => false,
         })
     }
@@ -331,6 +363,8 @@ impl Run<'_> {
             }
             Status::Known if e.stage == "imported" => {}
             Status::Known if e.stage == "text" && matches!(e.text_result.as_deref(), Some("skipped:locked" | "skipped:conflict")) => {}
+            // a rejected text (`skipped:<error_id>`) is sent again on request
+            Status::Known if e.stage == "text" && self.opts.retry_rejected && e.text_result.as_deref().is_some_and(text_rejected) => {}
             _ => return Ok(()),
         }
         let found = it.found.clone();
@@ -338,6 +372,7 @@ impl Run<'_> {
         let mut uploaded_now = false;
         let mut reuploads = 0;
         let mut sent_here = false;
+        let mut fresh = false;
         loop {
             match e.stage.as_str() {
                 "seen" => {
@@ -370,7 +405,7 @@ impl Run<'_> {
                     let res = self.up.put(&mut file, size, &sha, &found.media_type, &key, resume.as_deref(), &mut |id| {
                         ec.upload_id = Some(id.to_string());
                         ec.updated_at = now.clone();
-                        let _ = st.put(&ec);
+                        st.put(&ec)
                     });
                     if ec.upload_id.is_some() && resume.is_none() {
                         e.upload_id = ec.upload_id.clone();
@@ -391,6 +426,7 @@ impl Run<'_> {
                             self.open(&mut e, &ApiError::local("source.unreadable"))?;
                             return Ok(());
                         }
+                        Err(PutError::Record(f)) => return Err(Stop::Fail(f)),
                         Err(PutError::ResumeLost) => {
                             self.discard(&mut e, "resume_lost")?;
                         }
@@ -427,13 +463,15 @@ impl Run<'_> {
                     if e.import_sent_at.is_none() {
                         e.import_sent_at = Some(self.now());
                         sent_here = true;
-                        self.save(&mut e)?;
                     }
+                    // the file name of the first request, so repeats send the same body
+                    let filename = e.filename.get_or_insert_with(|| found.filename.clone()).clone();
+                    self.save(&mut e)?;
                     let handle = e.upload_id.clone().unwrap_or_default();
                     let mut body = Map::new();
                     body.insert(self.up.param().to_string(), json!(handle));
                     body.insert("mediaType".into(), json!(found.media_type));
-                    body.insert("filename".into(), json!(found.filename));
+                    body.insert("filename".into(), json!(filename));
                     body.insert("source".into(), json!(self.local.cfg.target.source));
                     let body = Value::Object(body);
                     let key = op_key(
@@ -463,6 +501,8 @@ impl Run<'_> {
                             self.rejected_row = 0;
                             self.denied_row = 0;
                             self.log("INFO", "imported", &e, None);
+                            // only a document this request created is fresh (not a replay)
+                            fresh = !reply.replay;
                         }
                         Err(err) if err.is("dms.duplicate") => {
                             let existing = match err.param("existing") {
@@ -471,6 +511,8 @@ impl Run<'_> {
                             };
                             return self.existing(&mut e, existing, before);
                         }
+                        // two imports of the same content at once: the other one won
+                        Err(err) if err.is("integrity.not_unique") => return self.existing(&mut e, None, before),
                         Err(err) if err.class() == Class::UploadGone => {
                             if let Some(id) = self.repull(&sha)? {
                                 return self.existing(&mut e, Some(id), before);
@@ -493,19 +535,24 @@ impl Run<'_> {
                         }
                     }
                 }
-                "imported" => return self.text(&mut e, size),
-                "text" => return self.text(&mut e, size),
+                "imported" | "text" => return self.text(&mut e, size, fresh),
                 _ => return Ok(()),
             }
         }
     }
 
-    /// Draws `in_source` again and looks the hash up.
+    /// Looks the hash up in `in_source`, drawn again once per run (the whole tenant is listed).
     fn repull(&mut self, sha: &str) -> Result<Option<String>, Stop> {
-        let snap = pull(self.env, self.api, &self.remote.source_room)?;
-        let id = snap.in_source.get(sha).map(|(id, _)| id.clone());
-        self.scan.snapshot = snap;
-        Ok(id)
+        if !self.repulled {
+            let snap = pull(self.env, self.api, &self.remote.source_room)?;
+            if let Some(err) = snap.errors.first() {
+                let code = err.get("code").and_then(Value::as_str).unwrap_or("snapshot.malformed").to_string();
+                return Err(Stop::Fail(Fail::halt(&code, None)));
+            }
+            self.scan.snapshot = snap;
+            self.repulled = true;
+        }
+        Ok(self.scan.snapshot.in_source.get(sha).map(|(id, _)| id.clone()))
     }
 
     /// The document existed already (`dms.duplicate` or found after a lost upload).
@@ -525,7 +572,7 @@ impl Run<'_> {
         }
         self.save(e)?;
         let size = e.size;
-        self.text(e, size)
+        self.text(e, size, false)
     }
 
     fn finish_text(&mut self, e: &mut Entry, result: &str) -> Result<(), Stop> {
@@ -541,8 +588,9 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// The text step: only `dms:render` with `outcome: ok`, only for usable texts.
-    fn text(&mut self, e: &mut Entry, size: u64) -> Result<(), Stop> {
+    /// The text step: only `dms:render` with `outcome: ok`, only for usable texts. `fresh`: the
+    /// document was created by this run's own import request (only those count for `text_race`).
+    fn text(&mut self, e: &mut Entry, size: u64, fresh: bool) -> Result<(), Stop> {
         let Some(doc) = e.object_id.clone() else {
             return self.finish_text(e, "skipped:no_id");
         };
@@ -574,13 +622,20 @@ impl Run<'_> {
             match self.api.module_op("dms", "render", &body, &key) {
                 Ok(_) => {
                     self.present_row = 0;
+                    self.text_rejected_row = 0;
+                    self.text_denied_row = 0;
                     return self.finish_text(e, "ok");
                 }
                 Err(err) if err.is("dms.md_present") => {
                     self.finish_text(e, "present")?;
-                    self.present_row += 1;
-                    if self.present_row >= 5 {
-                        return Err(Stop::Fail(Fail::new("apply.text_race")));
+                    self.text_rejected_row = 0;
+                    self.text_denied_row = 0;
+                    // a text on a document this run has just created, at the first attempt
+                    if fresh && locks == 0 && conflicts == 0 {
+                        self.present_row += 1;
+                        if self.present_row >= 5 {
+                            return Err(Stop::Fail(Fail::new("apply.text_race")));
+                        }
                     }
                     return Ok(());
                 }
@@ -605,7 +660,21 @@ impl Run<'_> {
                         return self.open(e, &err);
                     }
                     self.log("WARN", "text_rejected", e, Some(&err));
-                    return self.finish_text(e, &format!("skipped:{}", err.code()));
+                    self.finish_text(e, &format!("skipped:{}", err.code()))?;
+                    self.r.text_rejected += 1;
+                    self.text_rejected_row += 1;
+                    if err.is("rights.denied") {
+                        self.text_denied_row += 1;
+                    } else {
+                        self.text_denied_row = 0;
+                    }
+                    if self.text_rejected_row >= 10 {
+                        return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text")));
+                    }
+                    if self.text_denied_row >= 3 {
+                        return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text rights.denied")));
+                    }
+                    return Ok(());
                 }
             }
         }

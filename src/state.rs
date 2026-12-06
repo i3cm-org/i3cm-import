@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS entry (
   error_id TEXT, http_status INTEGER,
   detail TEXT,
   updated_at TEXT NOT NULL,
-  done_at TEXT);
+  done_at TEXT,
+  filename TEXT);
 CREATE TABLE IF NOT EXISTS orphan_upload (upload_id TEXT PRIMARY KEY, at TEXT NOT NULL, reason TEXT NOT NULL);
 ";
 
@@ -57,6 +58,8 @@ pub struct Entry {
     pub updated_at: String,
     /// When the entry first reached `imported`, was rejected or skipped as changed (drift rule).
     pub done_at: Option<String>,
+    /// The file name sent with the first `dms:import` (repeats send the same body).
+    pub filename: Option<String>,
 }
 
 /// What the state must belong to.
@@ -77,6 +80,9 @@ pub struct State {
 pub fn make_dir(p: &Path) -> std::io::Result<()> {
     if !p.exists() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p)?;
+    }
+    // an existing directory open to others is closed (state and reports name paths and hashes)
+    if std::fs::metadata(p)?.permissions().mode() & 0o077 != 0 {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -96,7 +102,7 @@ fn sql_err(_: rusqlite::Error) -> Fail {
     Fail::new("state.io")
 }
 
-const COLS: &str = "key, path, path_hash, size, sha256, stage, upload_key, upload_id, uploaded_at, import_sent_at, object_id, import_result, text_result, error_id, http_status, detail, updated_at, done_at";
+const COLS: &str = "key, path, path_hash, size, sha256, stage, upload_key, upload_id, uploaded_at, import_sent_at, object_id, import_result, text_result, error_id, http_status, detail, updated_at, done_at, filename";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry {
@@ -118,6 +124,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         detail: r.get(15)?,
         updated_at: r.get(16)?,
         done_at: r.get(17)?,
+        filename: r.get(18)?,
     })
 }
 
@@ -204,7 +211,7 @@ impl State {
     pub fn put(&self, e: &Entry) -> Result<(), Fail> {
         self.db
             .execute(
-                &format!("INSERT OR REPLACE INTO entry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"),
+                &format!("INSERT OR REPLACE INTO entry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
                 params![
                     e.key,
                     e.path,
@@ -223,7 +230,8 @@ impl State {
                     e.http_status.map(|x| x as i64),
                     e.detail,
                     e.updated_at,
-                    e.done_at
+                    e.done_at,
+                    e.filename
                 ],
             )
             .map_err(sql_err)?;
@@ -266,12 +274,16 @@ impl State {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
     }
 
-    /// Entries finished since `since`: reached stage `imported` or `text`, were rejected, or were
-    /// skipped as changed.
+    /// Entries finished since `since`: reached stage `imported` or `text` or were rejected. Entries
+    /// skipped as changed are left out: the changed file is walked again under its new hash.
     pub fn done_since(&self, since: &str) -> Result<u64, Fail> {
         let n: i64 = self
             .db
-            .query_row("SELECT COUNT(*) FROM entry WHERE done_at IS NOT NULL AND done_at >= ?1", [since], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE done_at IS NOT NULL AND done_at >= ?1 AND COALESCE(import_result, '') <> 'skipped:changed'",
+                [since],
+                |r| r.get(0),
+            )
             .map_err(sql_err)?;
         Ok(n as u64)
     }

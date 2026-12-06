@@ -52,7 +52,11 @@ impl Transport for Http {
             .filter_map(|n| resp.header(&n).map(|v| (n.clone(), v.to_string())))
             .collect();
         let mut body = Vec::new();
-        resp.into_reader().take(MAX_RESPONSE).read_to_end(&mut body).map_err(|_| NetworkError)?;
+        resp.into_reader().take(MAX_RESPONSE + 1).read_to_end(&mut body).map_err(|_| NetworkError)?;
+        if body.len() as u64 > MAX_RESPONSE {
+            // never hand on a cut-off answer as if it were complete
+            return Err(NetworkError);
+        }
         Ok(Response { status, headers, body })
     }
 }

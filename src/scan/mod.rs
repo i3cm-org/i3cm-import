@@ -106,6 +106,28 @@ fn local_checks(env: &Env, config: &Path) -> Result<Local, Fail> {
         &sources,
     )?;
 
+    // the same check by device and inode (bind mounts, symlinked parents): no output directory
+    // may lie inside a source root
+    let src_ids: Vec<((u64, u64), &String)> = sources.iter().filter_map(|(k, p)| dev_ino(p).map(|d| (d, k))).collect();
+    for (ok, out) in [("state_dir", &state_dir), ("report_dir", &report_dir)] {
+        let mut p = out.as_path();
+        while !p.exists() {
+            match p.parent() {
+                Some(q) => p = q,
+                None => break,
+            }
+        }
+        let mut cur = std::fs::canonicalize(p).ok();
+        while let Some(c) = cur {
+            if let Some(d) = dev_ino(&c)
+                && let Some((_, sk)) = src_ids.iter().find(|(x, _)| *x == d)
+            {
+                return Err(Fail::new("config.overlap").at(format!("{ok} / {sk}")));
+            }
+            cur = c.parent().map(Path::to_path_buf);
+        }
+    }
+
     let meta = std::fs::metadata(&cfg.target.token_file).map_err(|_| Fail::new("config.token_missing"))?;
     if meta.permissions().mode() & 0o077 != 0 {
         return Err(Fail::new("config.token_mode"));
@@ -219,11 +241,12 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         Err(e) if matches!(e.class(), Class::Halt | Class::Transient) => return Err(stop(&e)),
         Err(_) => return Err(Fail::new("target.source_not_readable")),
     };
-    let is_source = ["types", "parts"].iter().any(|k| {
-        obj.get(*k)
-            .and_then(Value::as_array)
-            .is_some_and(|a| a.iter().any(|t| t.get("type").and_then(Value::as_str) == Some("dms:ScanSource")))
-    });
+    // `types` of an object view lists every type of the object, implied ones included
+    let types = obj
+        .get("types")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Fail::halt("response.malformed", None))?;
+    let is_source = types.iter().any(|t| t.get("type").and_then(Value::as_str) == Some("dms:ScanSource"));
     if !is_source {
         return Err(Fail::new("target.source_not_readable"));
     }
@@ -284,47 +307,100 @@ pub(crate) struct Snapshot {
     /// without `archiveId`.
     pub in_source: HashMap<String, (String, bool)>,
     pub elsewhere: HashSet<String>,
+    /// Documents outside the room of the scan source without `contentHash` (not comparable).
+    pub unhashed: u64,
     pub errors: Vec<Value>,
 }
 
+/// Ends the snapshot early: a malformed answer is an error of the run, never "nothing there".
+fn snapshot_error(snap: &mut Snapshot, e: &ApiError, context: &str) -> Result<(), Fail> {
+    if e.is("response.malformed") {
+        snap.errors.push(json!({"code": "snapshot.malformed", "context": context}));
+        Ok(())
+    } else {
+        Err(stop(e))
+    }
+}
+
 pub(crate) fn pull(env: &Env, api: &dyn Api, room: &str) -> Result<Snapshot, Fail> {
+    const PAGE: u32 = 500;
     let progress = Progress::new();
+    let mut snap = Snapshot::default();
     let mut ids: Vec<String> = Vec::new();
     let mut after: Option<String> = None;
     loop {
-        let page = api.list_ids("dms:Document", after.as_deref(), 500).map_err(|e| stop(&e))?;
+        let page = match api.list_ids("dms:Document", after.as_deref(), PAGE) {
+            Ok(p) => p,
+            Err(e) => {
+                snapshot_error(&mut snap, &e, "list")?;
+                return Ok(snap);
+            }
+        };
         let n = page.len();
-        after = page.last().cloned();
+        // keyset paging by id: each page must be ascending and start after the last id
+        let ascending = page.windows(2).all(|w| w[0] < w[1]) && page.first().is_none_or(|f| after.as_ref().is_none_or(|a| f > a));
+        if n > PAGE as usize || !ascending {
+            snap.errors.push(json!({"code": "snapshot.malformed", "context": "paging"}));
+            return Ok(snap);
+        }
+        after = page.last().cloned().or(after);
         ids.extend(page);
         progress.tick(&env.log, env.clock.now(), "snapshot", &format!("ids={}", ids.len()));
-        if n < 500 {
+        if n < PAGE as usize {
             break;
         }
     }
-    let mut snap = Snapshot::default();
     for (i, chunk) in ids.chunks(200).enumerate() {
-        let objects = api.batch(chunk).map_err(|e| stop(&e))?;
+        let objects = match api.batch(chunk) {
+            Ok(o) => o,
+            Err(e) => {
+                snapshot_error(&mut snap, &e, "batch")?;
+                return Ok(snap);
+            }
+        };
         progress.tick(&env.log, env.clock.now(), "snapshot", &format!("read={}", (i + 1) * 200));
         for o in objects {
-            let id = o.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let parts = o.get("parts").and_then(Value::as_array).cloned().unwrap_or_default();
+            let Some(id) = o.get("id").and_then(Value::as_str).map(str::to_string) else {
+                snap.errors.push(json!({"code": "snapshot.malformed", "context": "batch"}));
+                return Ok(snap);
+            };
+            let Some(parts) = o.get("parts").and_then(Value::as_array) else {
+                snap.errors.push(json!({"code": "snapshot.malformed", "context": "batch", "object": id}));
+                return Ok(snap);
+            };
             let attr = |name: &str| {
                 parts
                     .iter()
                     .find_map(|p| p.pointer(&format!("/attributes/{name}")).filter(|v| !v.is_null()).cloned())
             };
-            let Some(hash) = attr("contentHash").and_then(|v| v.as_str().map(|s| s.trim_start_matches("sha256:").to_ascii_lowercase())) else {
-                continue;
-            };
             let Some(r) = o.get("room").and_then(Value::as_str) else {
                 snap.errors.push(json!({"code": "snapshot.no_room", "object": id}));
                 continue;
             };
-            let has_md = o.get("texts").and_then(Value::as_array).is_some_and(|t| {
-                t.iter()
-                    .any(|x| x.as_str() == Some("dms:md") || x.get("type").and_then(Value::as_str) == Some("dms:md"))
-            });
-            if r == room && attr("archiveId").is_none() {
+            let in_room = r == room && attr("archiveId").is_none();
+            let hash = match attr("contentHash") {
+                None => None,
+                Some(Value::String(h)) => Some(h.trim_start_matches("sha256:").to_ascii_lowercase()),
+                Some(_) => {
+                    snap.errors.push(json!({"code": "snapshot.malformed", "context": "contentHash", "object": id}));
+                    continue;
+                }
+            };
+            let Some(hash) = hash else {
+                if in_room {
+                    snap.errors.push(json!({"code": "snapshot.no_hash", "object": id}));
+                } else {
+                    snap.unhashed += 1;
+                }
+                continue;
+            };
+            // `texts` lists the text kinds present (kernel 0.11: an array of names)
+            let Some(texts) = o.get("texts").and_then(Value::as_array) else {
+                snap.errors.push(json!({"code": "snapshot.malformed", "context": "texts", "object": id}));
+                continue;
+            };
+            let has_md = texts.iter().any(|x| x.as_str() == Some("dms:md"));
+            if in_room {
                 snap.in_source.entry(hash).or_insert((id, has_md));
             } else {
                 snap.elsewhere.insert(hash);
@@ -367,6 +443,16 @@ pub(crate) struct Item {
     pub status: Status,
     /// `usable:<i>`, `none:<reason>` or `none:missing` for new files.
     pub text: Option<String>,
+    /// The text index verdict for new files, kept so the index is consulted once per file.
+    pub text_note: Option<TextNote>,
+}
+
+/// What the text index said about a new file (without the text itself).
+#[derive(Clone, Debug)]
+pub(crate) enum TextNote {
+    Usable { source_index: usize, tool: String, tool_version: String },
+    Unusable(&'static str),
+    Missing,
 }
 
 /// The walk, hashing and classification shared by `simulate` and `apply`.
@@ -435,14 +521,25 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
             }
         };
         let mut text = None;
+        let mut text_note = None;
         if let Some(h) = &sha {
             match &status {
                 Status::New { .. } => {
-                    text = Some(match index.lookup(h, size) {
-                        Lookup::Usable(t) => format!("usable:{}", t.source_index),
-                        Lookup::Unusable(r) => format!("none:{r}"),
-                        Lookup::Missing => "none:missing".to_string(),
+                    let note = match index.lookup(h, size) {
+                        Lookup::Usable(t) => TextNote::Usable {
+                            source_index: t.source_index,
+                            tool: t.tool,
+                            tool_version: t.tool_version,
+                        },
+                        Lookup::Unusable(r) => TextNote::Unusable(r),
+                        Lookup::Missing => TextNote::Missing,
+                    };
+                    text = Some(match &note {
+                        TextNote::Usable { source_index, .. } => format!("usable:{source_index}"),
+                        TextNote::Unusable(r) => format!("none:{r}"),
+                        TextNote::Missing => "none:missing".to_string(),
                     });
+                    text_note = Some(note);
                     state.insert_seen(&Entry {
                         key: h.clone(),
                         path: f.abs.to_string_lossy().into_owned(),
@@ -473,6 +570,7 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
             path_hash: ph,
             status,
             text,
+            text_note,
         });
     }
     Ok(Scan {
@@ -491,7 +589,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "duplicate_target": 0, "duplicate_elsewhere": 0, "duplicate_source": 0,
         "skipped": {"unreadable": 0, "too_large": 0, "empty": 0},
         "symlink": s.walk.symlink, "excluded_dirs": s.walk.excluded_dirs, "name_lossy": s.walk.name_lossy,
-        "other_files": s.walk.other_files,
+        "other_files": s.walk.other_files, "target_unhashed": s.snapshot.unhashed,
     });
     let mut bytes_new = 0u64;
     let mut usable: BTreeMap<(usize, String, String), u64> = BTreeMap::new();
@@ -514,12 +612,15 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
                     inc(&mut counts, "duplicate_elsewhere");
                 }
                 bytes_new += it.size;
-                if let Some(h) = &it.sha {
-                    match s.index.lookup(h, it.size) {
-                        Lookup::Usable(t) => *usable.entry((t.source_index, t.tool, t.tool_version)).or_insert(0) += 1,
-                        Lookup::Unusable(r) => *unusable.entry(r).or_insert(0) += 1,
-                        Lookup::Missing => missing += 1,
-                    }
+                match &it.text_note {
+                    Some(TextNote::Usable {
+                        source_index,
+                        tool,
+                        tool_version,
+                    }) => *usable.entry((*source_index, tool.clone(), tool_version.clone())).or_insert(0) += 1,
+                    Some(TextNote::Unusable(r)) => *unusable.entry(r).or_insert(0) += 1,
+                    Some(TextNote::Missing) => missing += 1,
+                    None => {}
                 }
             }
         }
@@ -547,6 +648,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
             "usable": usable.into_iter().map(|((i, tool, tv), n)| json!({"source_index": i, "tool": tool, "tool_version": tv, "count": n})).collect::<Vec<_>>(),
             "unusable": unusable,
             "missing": missing,
+            "unindexed": s.index.unindexed,
         },
         "text_candidates": {"replace": s.text_candidates.0, "missing": s.text_candidates.1},
         "bytes_new": bytes_new,

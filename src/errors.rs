@@ -239,6 +239,24 @@ pub const CODES: &[Code] = &[
         explanation: "A directory below a source root cannot be read.",
         remedy: "Check the permissions of the account running the tool.",
     },
+    Code {
+        id: "response.malformed",
+        severity: Exit3,
+        explanation: "A successful kernel answer had an unexpected form (not JSON, a missing field, or cut off).",
+        remedy: "Check that the server runs a supported kernel version; report the log line to the kernel maintainers.",
+    },
+    Code {
+        id: "snapshot.malformed",
+        severity: ReportError,
+        explanation: "A list or batch answer of the target snapshot had an unexpected form or paged inconsistently; the snapshot is incomplete.",
+        remedy: "Repeat simulate; if it stays, report it to the kernel maintainers.",
+    },
+    Code {
+        id: "snapshot.no_hash",
+        severity: ReportError,
+        explanation: "A document in the room of the scan source has no contentHash.",
+        remedy: "Have the document clarified in the target; without the hash duplicates cannot be ruled out.",
+    },
 ];
 
 /// The table entry of an own code.

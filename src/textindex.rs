@@ -14,8 +14,8 @@ use crate::source::open_read;
 /// Largest sidecar JSON read.
 const MAX_JSON: u64 = 4 * 1024 * 1024;
 
-/// Reasons a text is not usable, in the order they are checked.
-pub const REASONS: [&str; 9] = [
+/// Reasons a text is not usable (the report lists them in this order).
+pub const REASONS: [&str; 10] = [
     "schema",
     "no_origin",
     "size_mismatch",
@@ -25,6 +25,7 @@ pub const REASONS: [&str; 9] = [
     "not_utf8",
     "empty",
     "image_ref",
+    "unreadable",
 ];
 
 /// A usable text.
@@ -179,14 +180,14 @@ impl TextIndex {
         if ptr(&f.data_image) == Some(&Value::Bool(true)) {
             return Err("data_image");
         }
-        let len = std::fs::symlink_metadata(&c.md).map(|m| m.len()).map_err(|_| "too_large")?;
+        let len = std::fs::symlink_metadata(&c.md).map(|m| m.len()).map_err(|_| "unreadable")?;
         if len > self.texts.max_bytes {
             return Err("too_large");
         }
         let mut bytes = Vec::new();
         open_read(&c.md)
             .and_then(|f| f.take(self.texts.max_bytes + 1).read_to_end(&mut bytes))
-            .map_err(|_| "too_large")?;
+            .map_err(|_| "unreadable")?;
         if bytes.len() as u64 > self.texts.max_bytes {
             return Err("too_large");
         }

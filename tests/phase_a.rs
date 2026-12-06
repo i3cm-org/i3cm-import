@@ -501,11 +501,11 @@ fn case_13_crash_between_upload_and_import() {
         let e = h.entry(&a);
         assert_ne!(e.upload_id.as_deref(), Some(id.as_str()));
         assert_eq!(e.stage, "text");
+        // the kernel cannot delete: an upload that can still be assigned is recorded as orphan,
+        // an expired or unknown one is not
         let orphans = h.state().orphans().unwrap();
-        assert!(
-            orphans.iter().any(|(u, ..)| *u == id),
-            "{name}: discarded upload recorded (kernel cannot delete)"
-        );
+        let recorded = orphans.iter().any(|(u, ..)| *u == id);
+        assert_eq!(recorded, matches!(name, "open" | "old"), "{name}: orphan recorded");
     }
 }
 
@@ -1285,7 +1285,8 @@ fn case_34_only_ok() {
             Action::Respond(err(422, "dms.stage_mismatch")),
         ],
     ));
-    assert_eq!(h.apply(), 0);
+    // the rejected text counts for the exit code
+    assert_eq!(h.apply(), 1);
     assert!(h.renders().len() >= 4);
     h.assert_render_ok_only();
 }
@@ -1685,4 +1686,516 @@ fn case_75_redirect_not_followed() {
     assert_eq!(h.mock.count("GET", "/v1/me"), 1, "not followed, not repeated");
     assert!(!h.log().iter().any(|l| l.path.contains("elsewhere")));
     assert_eq!(classify(None, Some(302)), Class::Halt);
+}
+
+// ---------------------------------------------------------------- review follow-ups
+
+fn busy() -> Action {
+    Action::Respond(err(503, "tenant.busy"))
+}
+
+fn files_with_text(h: &H, n: usize, tag: &str) {
+    for i in 0..n {
+        h.file_with_text(&format!("{tag}{i}.pdf"), &pdf(&format!("{tag}{i}")), &format!("# T{i}\n"));
+    }
+}
+
+#[test]
+fn case_14_crash_during_multipart_upload() {
+    // crash after the second of three parts: the next run resumes the same upload with part 3
+    let mut h = H::new();
+    h.single_limit = 10;
+    h.part_size = 16;
+    let a: Vec<u8> = (0..40u8).collect();
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("PUT", "/v1/uploads/", vec![Action::Forward, Action::ForwardThenPanic]));
+    h.apply_crash();
+    let e = h.entry(&a);
+    assert_eq!(e.stage, "seen");
+    let id = e.upload_id.clone().expect("handle recorded as soon as the upload was opened");
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert!(h.uploads_started().is_empty(), "no new upload");
+    let puts: Vec<String> = h.log().iter().filter(|l| l.method == "PUT").map(|l| l.path.clone()).collect();
+    assert_eq!(puts, vec![format!("/v1/uploads/{id}/parts/3")]);
+    assert_eq!(h.entry(&a).stage, "text");
+    assert_eq!(h.mock.created_docs().len(), 1);
+
+    // crash after the kernel opened the upload but before the handle came back: the same key
+    // gets the same handle
+    let mut h = H::new();
+    h.single_limit = 10;
+    h.part_size = 16;
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("POST", "/v1/uploads", vec![Action::ForwardThenPanic]));
+    h.apply_crash();
+    let key = h.entry(&a).upload_key.clone().unwrap();
+    assert!(h.entry(&a).upload_id.is_none());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let ups = h.uploads_started();
+    assert_eq!(ups.len(), 2);
+    assert!(ups.iter().all(|u| u.header("idempotency-key") == Some(key.as_str())));
+    assert_eq!(h.mock.fake.borrow().uploads.len(), 1);
+}
+
+#[test]
+fn case_26_retry_with_the_same_key() {
+    let mut h = H::new();
+    h.single_limit = 64;
+    h.part_size = 64;
+    let a = pdf("a");
+    let b: Vec<u8> = (0..100u8).collect();
+    h.file_with_text("a.pdf", &a, "# A\n");
+    h.file("b.pdf", &b);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("POST", "/v1/uploads?single=1", vec![busy()]));
+    h.mock.rule(Rule::new("PUT", "/v1/uploads/", vec![busy()]));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![busy()]));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/render", vec![busy()]));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let log = h.log();
+    let keys = |pred: &dyn Fn(&&i3cm_import::transport::mock::Logged) -> bool| -> Vec<String> {
+        log.iter().filter(pred).map(|l| l.header("idempotency-key").unwrap_or("").to_string()).collect()
+    };
+    for (what, k) in [
+        ("single upload", keys(&|l| l.is("POST", "/v1/uploads?single=1"))),
+        ("import", keys(&|l| l.is("POST", "/v1/modules/dms/ops/import")).into_iter().take(2).collect()),
+        ("render", keys(&|l| l.is("POST", "/v1/modules/dms/ops/render"))),
+    ] {
+        assert_eq!(k.len(), 2, "{what}: repeated once");
+        assert!(!k[0].is_empty() && k[0] == k[1], "{what}: same key");
+    }
+    let part1: Vec<&str> = log.iter().filter(|l| l.method == "PUT").map(|l| l.path.as_str()).take(2).collect();
+    assert_eq!(part1.len(), 2);
+    assert_eq!(part1[0], part1[1], "the same part again");
+    assert_eq!(h.mock.created_docs().len(), 2);
+}
+
+#[test]
+fn case_35_405_writes_nothing() {
+    let h = H::new();
+    h.mock.rule(Rule::new(
+        "GET",
+        "/v1/uploads/upl_probe",
+        vec![Action::Respond(Response {
+            status: 405,
+            headers: vec![],
+            body: vec![],
+        })],
+    ));
+    assert_eq!(h.check(), 3);
+    for l in h.log() {
+        assert!(
+            l.method == "GET" || l.path.contains("upl_probe") || l.path == "/v1/upload-tokens",
+            "only probes may write: {} {}",
+            l.method,
+            l.path
+        );
+    }
+}
+
+#[test]
+fn case_70_many_changed_files_are_no_rejections() {
+    let h = H::new();
+    for i in 0..12 {
+        h.file(&format!("f{i}.pdf"), &pdf(&format!("f{i}")));
+    }
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/uploads?single=1",
+        (0..12).map(|_| Action::Respond(err(422, "upload.checksum_mismatch"))).collect(),
+    ));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert!(!h.err.text().contains("apply.rejected_in_a_row"));
+    let r = h.latest("scan-apply");
+    assert_eq!(r["results"]["skipped_changed"], 12);
+    // the second run with the same report: the changed entries are not counted twice for drift
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.mock.created_docs().len(), 12);
+}
+
+/// A minimal HTTP server on the loopback interface: answers each connection with `answer` and
+/// records the request lines.
+fn loopback(answers: Vec<Vec<u8>>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for a in answers {
+            let Ok((mut c, _)) = l.accept() else { return };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            s2.lock().unwrap().push(line.trim().to_string());
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                    break;
+                }
+            }
+            c.write_all(&a).unwrap();
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn case_75_http_does_not_follow_redirects() {
+    use i3cm_import::transport::Transport;
+    use i3cm_import::transport::http::Http;
+    let (base, seen) = loopback(vec![
+        b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec(),
+    ]);
+    let http = Http::new(&base);
+    let req = Request {
+        method: "GET",
+        path: "/v1/me".into(),
+        headers: vec![("Authorization".into(), "Bearer x".into())],
+        body: vec![],
+    };
+    let r = http.send(&req).expect("an answer");
+    assert_eq!(r.status, 302);
+    assert_eq!(r.header("location"), Some("/elsewhere"));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(*seen.lock().unwrap(), vec!["GET /v1/me HTTP/1.1".to_string()], "not followed");
+}
+
+#[test]
+fn case_75_http_cut_off_answer_is_no_answer() {
+    use i3cm_import::transport::Transport;
+    use i3cm_import::transport::http::Http;
+    let (base, _) = loopback(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"id\":".to_vec()]);
+    let req = Request {
+        method: "GET",
+        path: "/v1/version".into(),
+        headers: vec![],
+        body: vec![],
+    };
+    assert!(Http::new(&base).send(&req).is_err());
+}
+
+#[test]
+fn text_rejections_in_a_row_stop_the_run() {
+    let h = H::new();
+    files_with_text(&h, 12, "r");
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        (0..12).map(|_| Action::Respond(err(422, "dms.stage_mismatch"))).collect(),
+    ));
+    assert_eq!(h.apply(), 3);
+    assert!(h.err.text().contains("apply.rejected_in_a_row"));
+    assert_eq!(h.renders().len(), 10);
+
+    let h = H::new();
+    files_with_text(&h, 5, "d");
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        (0..5).map(|_| Action::Respond(err(403, "rights.denied"))).collect(),
+    ));
+    // 403 rights.denied on a single object is a rejection, three in a row stop
+    let code = h.apply();
+    assert_eq!(code, 3, "{}", h.err.text());
+    assert!(h.renders().len() <= 3);
+}
+
+#[test]
+fn rejected_text_is_retried_only_on_request() {
+    let h = H::new();
+    let a = pdf("a");
+    h.file_with_text("a.pdf", &a, "# A\n");
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        vec![Action::Respond(err(422, "dms.stage_mismatch"))],
+    ));
+    assert_eq!(h.apply(), 1);
+    assert_eq!(h.entry(&a).text_result.as_deref(), Some("skipped:dms.stage_mismatch"));
+    assert_eq!(h.latest("scan-apply")["results"]["text"]["rejected"], 1);
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0);
+    assert!(h.renders().is_empty());
+    assert_eq!(
+        h.apply_with(ApplyOpts {
+            retry_rejected: true,
+            ..Default::default()
+        }),
+        0
+    );
+    assert_eq!(h.renders().len(), 1);
+    assert_eq!(h.entry(&a).text_result.as_deref(), Some("ok"));
+}
+
+fn replayed_import(f: &mut Fake, req: &Request) -> Option<Response> {
+    let mut r = f.handle(req);
+    r.headers.push(("Idempotent-Replay".into(), "true".into()));
+    Some(r)
+}
+
+#[test]
+fn text_race_counts_only_fresh_documents() {
+    let h = H::new();
+    files_with_text(&h, 6, "p");
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/import",
+        (0..6).map(|_| Action::Hook(replayed_import)).collect(),
+    ));
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        (0..6).map(|_| Action::Respond(err(409, "dms.md_present"))).collect(),
+    ));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.latest("scan-apply")["results"]["text"]["present"], 6);
+}
+
+#[test]
+fn malformed_answers_are_errors() {
+    // a list answer of another form: report error, apply refuses
+    let h = H::new();
+    h.file("a.pdf", &pdf("a"));
+    h.mock.rule(Rule::new(
+        "GET",
+        "/v1/types/dms:Document/objects",
+        vec![Action::Respond(json_response(200, json!({"items": []})))],
+    ));
+    assert_eq!(h.simulate(), 1);
+    let r = h.latest("scan-simulate");
+    assert_eq!(r["errors"][0]["code"], "snapshot.malformed");
+    assert_eq!(h.apply(), 2);
+    assert!(h.err.text().contains("apply.report_errors"));
+
+    // ids out of order: paging cannot be trusted
+    let h = H::new();
+    h.mock.rule(Rule::new(
+        "GET",
+        "/v1/types/dms:Document/objects",
+        vec![Action::Respond(json_response(200, json!([{"id": "b"}, {"id": "a"}])))],
+    ));
+    assert_eq!(h.simulate(), 1);
+    assert_eq!(h.latest("scan-simulate")["errors"][0]["context"], "paging");
+
+    // a batch answer without `missing`
+    let h = H::new();
+    h.mock.add_doc("00000000-0000-4000-9000-00000000d001", Some(ROOM), &sha(b"x"), false, false);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/objects/batch",
+        vec![Action::Respond(json_response(200, json!({"objects": []})))],
+    ));
+    assert_eq!(h.simulate(), 1);
+    assert_eq!(h.latest("scan-simulate")["errors"][0]["code"], "snapshot.malformed");
+
+    // a version answer that is not JSON; a module listing without operations
+    let h = H::new();
+    h.mock.rule(Rule::new(
+        "GET",
+        "/v1/version",
+        vec![Action::Respond(Response {
+            status: 200,
+            headers: vec![],
+            body: b"<html>".to_vec(),
+        })],
+    ));
+    assert_eq!(h.check(), 3);
+    assert!(h.err.text().contains("response.malformed"));
+    let h = H::new();
+    h.mock.fake.borrow_mut().modules = json!([{"name": "dms", "active": true}]);
+    assert_eq!(h.check(), 3);
+    assert!(h.err.text().contains("response.malformed"));
+
+    // an upload answer without id: the run stops, nothing is imported
+    let h = H::new();
+    h.file("a.pdf", &pdf("a"));
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/uploads?single=1",
+        vec![Action::Respond(json_response(200, json!({"state": "complete"})))],
+    ));
+    assert_eq!(h.apply(), 3);
+    assert!(h.err.text().contains("response.malformed"));
+    assert!(h.imports().is_empty());
+}
+
+#[test]
+fn documents_without_hash() {
+    use i3cm_import::transport::mock::object_view;
+    let h = H::new();
+    let doc = |id: &str, room: &str| object_view(id, room, "dms:Document", "doc", json!({"title": "x"}), Value::Null, json!([]));
+    let other_room = "00000000-0000-4000-9000-0000000000ee";
+    h.mock.fake.borrow_mut().objects.insert(
+        "00000000-0000-4000-9000-00000000e001".into(),
+        doc("00000000-0000-4000-9000-00000000e001", other_room),
+    );
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.latest("scan-simulate")["counts"]["target_unhashed"], 1);
+    h.mock
+        .fake
+        .borrow_mut()
+        .objects
+        .insert("00000000-0000-4000-9000-00000000e002".into(), doc("00000000-0000-4000-9000-00000000e002", ROOM));
+    assert_eq!(h.simulate(), 1);
+    assert_eq!(h.latest("scan-simulate")["errors"][0]["code"], "snapshot.no_hash");
+}
+
+#[test]
+fn duplicate_without_existing_draws_the_snapshot_once() {
+    let h = H::new();
+    h.file("a.pdf", &pdf("a"));
+    h.file("b.pdf", &pdf("b"));
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/import",
+        vec![Action::Respond(err(409, "dms.duplicate")), Action::Respond(err(409, "dms.duplicate"))],
+    ));
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.mock.count("GET", "/v1/types/dms:Document/objects"), 2, "the scan and one more");
+}
+
+#[test]
+fn integrity_not_unique_is_an_outcome() {
+    let h = H::new();
+    let a = pdf("a");
+    h.file_with_text("a.pdf", &a, "# A\n");
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/import",
+        vec![Action::Respond(err(409, "integrity.not_unique"))],
+    ));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let e = h.entry(&a);
+    assert_eq!(e.import_result.as_deref(), Some("existing"));
+    assert_eq!(e.stage, "text");
+    assert!(e.object_id.is_none() && e.upload_id.is_none());
+    assert_eq!(e.text_result.as_deref(), Some("skipped:no_id"));
+    assert_eq!(h.latest("scan-apply")["results"]["rejected"], json!({}));
+}
+
+#[test]
+fn fake_reports_duplicates_of_documents_placed_in_the_room() {
+    // a document placed in the room of the source after the snapshot (not imported by the tool)
+    fn place(f: &mut Fake, req: &Request) -> Option<Response> {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        let hash = f.uploads[body["upload"].as_str().unwrap()].sha256.clone().unwrap();
+        let room = f.objects[&f.source_id]["room"].as_str().unwrap().to_string();
+        let id = "00000000-0000-4000-9000-00000000f001";
+        let v = i3cm_import::transport::mock::object_view(
+            id,
+            &room,
+            "dms:Document",
+            "doc",
+            json!({"contentHash": format!("sha256:{hash}")}),
+            Value::Null,
+            json!([]),
+        );
+        f.objects.insert(id.into(), v);
+        None
+    }
+    let h = H::new();
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Hook(place)]));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let e = h.entry(&a);
+    assert_eq!(e.import_result.as_deref(), Some("existing"));
+    assert_eq!(e.object_id.as_deref(), Some("00000000-0000-4000-9000-00000000f001"));
+    assert!(h.mock.created_docs().is_empty());
+}
+
+#[test]
+fn import_repeats_send_the_first_file_name() {
+    let h = H::new();
+    let a = pdf("a");
+    let p = h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Panic]));
+    h.apply_crash();
+    std::fs::rename(&p, h.src.join("renamed.pdf")).unwrap();
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.imports()[0].json()["filename"], "a.pdf");
+    assert_eq!(h.entry(&a).filename.as_deref(), Some("a.pdf"));
+}
+
+#[test]
+fn stale_open_upload_is_discarded_at_the_start() {
+    let mut h = H::new();
+    h.single_limit = 10;
+    h.part_size = 16;
+    let a: Vec<u8> = (0..40u8).collect();
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("PUT", "/v1/uploads/", vec![Action::ForwardThenPanic]));
+    h.apply_crash();
+    let id = h.entry(&a).upload_id.clone().unwrap();
+    h.mock.fake.borrow_mut().uploads.get_mut(&id).unwrap().state = "expired".into();
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let log = h.log();
+    let checked = log.iter().position(|l| l.is("GET", &format!("/v1/uploads/{id}"))).unwrap();
+    let opened = log.iter().position(|l| l.method == "POST" && l.path == "/v1/uploads").unwrap();
+    assert!(checked < opened, "checked before the entries are worked on");
+    assert_ne!(h.entry(&a).upload_id.as_deref(), Some(id.as_str()));
+    assert!(h.state().orphans().unwrap().is_empty(), "an expired upload is no orphan");
+}
+
+#[test]
+fn exclude_dirs_with_slashes_at_the_ends_are_invalid() {
+    let h = H::new();
+    h.write_config(&h.config("").replace(r#"exclude_dirs: ["_overviews"]"#, r#"exclude_dirs: ["_overviews/"]"#));
+    assert_eq!(h.check(), 2);
+    assert!(h.err.text().contains("config.invalid"));
+    h.write_config(&h.config("").replace(r#"exclude_dirs: ["_overviews"]"#, r#"exclude_dirs: ["a/b"]"#));
+    assert_eq!(h.check(), 0, "{}", h.err.text());
+}
+
+#[test]
+fn output_directories_are_closed_to_others() {
+    let h = H::new();
+    for d in [&h.state_dir, &h.report_dir] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(h.simulate(), 0);
+    for d in [&h.state_dir, &h.report_dir] {
+        assert_eq!(std::fs::metadata(d).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+}
+
+#[test]
+fn text_index_reports_unindexed_and_unreadable() {
+    let h = H::new();
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    // a pair whose JSON is not readable
+    std::fs::write(h.texts.join("bad.md"), "# x\n").unwrap();
+    std::fs::write(h.texts.join("bad.json"), "{").unwrap();
+    // a sidecar whose .md cannot be read
+    h.text("t-a", b"# A\n", &H::sidecar(&a));
+    std::fs::set_permissions(h.texts.join("t-a.md"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(h.simulate(), 0);
+    let r = h.latest("scan-simulate");
+    assert_eq!(r["texts"]["unindexed"], 1);
+    assert_eq!(r["texts"]["unusable"]["too_large"], 0);
+    // (an account that reads everything cannot test this)
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(r["texts"]["unusable"]["unreadable"], 1);
+    }
 }

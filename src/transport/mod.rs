@@ -5,7 +5,7 @@ pub mod http;
 pub mod mock;
 
 /// A request: method, path with query (starting with `/`), headers, body.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Request {
     pub method: &'static str,
     pub path: String,
@@ -14,11 +14,28 @@ pub struct Request {
 }
 
 /// A response with any status (redirects are never followed).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// Method, path, header names and body size only: header values carry the token, bodies may carry
+/// file contents or kernel texts.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        write!(f, "Request({} {}, headers {:?}, {} bytes)", self.method, self.path, names, self.body.len())
+    }
+}
+
+/// Status, header names and body size only.
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        write!(f, "Response({}, headers {:?}, {} bytes)", self.status, names, self.body.len())
+    }
 }
 
 impl Response {
@@ -47,4 +64,27 @@ pub fn encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_hides_header_values_and_bodies() {
+        let r = Request {
+            method: "GET",
+            path: "/v1/me".into(),
+            headers: vec![("Authorization".into(), "Bearer secret-token".into())],
+            body: b"file contents".to_vec(),
+        };
+        let d = format!("{r:?}");
+        assert!(d.contains("Authorization") && !d.contains("secret-token") && !d.contains("file contents"));
+        let resp = Response {
+            status: 400,
+            headers: vec![],
+            body: b"{\"description\": \"kernel text\"}".to_vec(),
+        };
+        assert!(!format!("{resp:?}").contains("kernel text"));
+    }
 }

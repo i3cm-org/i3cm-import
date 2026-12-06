@@ -282,10 +282,11 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
     if let Some(v) = s.get("exclude_dirs") {
         let seq = v.as_sequence().ok_or_else(|| invalid("source.exclude_dirs"))?;
         for (i, e) in seq.iter().enumerate() {
+            // a name, or a relative path of names: no leading or trailing `/`, no empty, `.` or `..`
+            // segment (such an entry could never match)
             let e = e
                 .as_str()
-                .map(|x| x.trim_matches('/'))
-                .filter(|x| !x.is_empty())
+                .filter(|x| x.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
                 .ok_or_else(|| invalid(&format!("source.exclude_dirs[{i}]")))?;
             exclude_dirs.push(e.to_string());
         }
