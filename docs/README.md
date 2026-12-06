@@ -1,0 +1,50 @@
+# Documentation
+
+`i3cm-import` brings existing holdings into the rooms of an i3cm tenant. Version 0.1 handles
+scans: files from directory trees go into a scan source of the `dms` module, and Markdown texts
+that already exist for a file are taken over instead of being computed again. Every import runs as
+`check` → `simulate` (report) → `apply`.
+
+Where to start, by what you want to do:
+
+| You want to | Read |
+|---|---|
+| Run a first import | [usage.md](usage.md), then [operator/configuration.md](operator/configuration.md) |
+| Run the tool on behalf of an operator (agents) | [agent-guide.md](agent-guide.md): order of commands, exit codes, every error code with remedy |
+| Configure it | [operator/configuration.md](operator/configuration.md): every key of `import.yaml` |
+| Run it repeatedly, read reports, upgrade the target kernel | [operator/running.md](operator/running.md) |
+| Prepare the tenant: account, profiles, token, scan source | [tenant-admin/setup.md](tenant-admin/setup.md) |
+| Understand how the parts fit together | [architecture.md](architecture.md), then [decisions/](decisions/README.md) for why |
+| Know exactly what the tool calls on the kernel | [developer/kernel-interface.md](developer/kernel-interface.md) |
+| Look up an error code or a kernel `error_id` | [developer/errors.md](developer/errors.md), [agent-guide.md](agent-guide.md#error-codes) |
+| Change the code and run the tests | [developer/testing.md](developer/testing.md) |
+
+## Status
+
+| Part | Status |
+|---|---|
+| Scans into a scan source, kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads, crash and resume | built |
+| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | built |
+| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | in progress: built and tested against the fake kernel; not yet verified against a live kernel with upload tokens |
+| `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | planned; the commands do not exist yet |
+| `mail apply`: import mails into mailboxes through `mail:import` | planned; needs an approved folder → mailbox mapping |
+| Texts for mail attachments and for documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
+
+The error table already holds the codes of the planned mail commands (`config.map_*`, `keys.invalid`,
+`mail.*`, `target.mailbox_not_readable`, `apply.first_run_unbounded`); no code path of 0.1 raises them.
+
+## The documents
+
+- [usage.md](usage.md): a first run, texts, the state.
+- [agent-guide.md](agent-guide.md): the guide for agents and people who run the tool; it lists every
+  own error code (a test keeps it in step with the code).
+- [architecture.md](architecture.md): modules, data flow, the life of an entry, crash and resume,
+  detection of the upload path, source protection, what the tool never does.
+- [operator/configuration.md](operator/configuration.md), [operator/running.md](operator/running.md)
+- [tenant-admin/setup.md](tenant-admin/setup.md)
+- [developer/kernel-interface.md](developer/kernel-interface.md),
+  [developer/errors.md](developer/errors.md), [developer/testing.md](developer/testing.md)
+- [decisions/](decisions/README.md): architecture decision records.
+
+The kernel's own documentation (API, profiles, tokens, limits) lives in the kernel repository; this
+documentation names the kernel routes the tool uses but does not repeat the kernel's reference.

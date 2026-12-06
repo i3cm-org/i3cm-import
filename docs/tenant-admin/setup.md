@@ -1,0 +1,88 @@
+# Setting up a tenant for i3cm-import
+
+What a tenant administrator prepares before an operator can run `i3cm-import scan`. The tool creates
+nothing of this itself: no scan source, no account, no right, no token. Profiles, accounts and tokens
+are described in full in the kernel's tenant administrator guide and in the documentation of the
+`dms` module; this page names what the tool needs and why.
+
+## Overview
+
+| What | Why |
+|---|---|
+| Module `dms` active, with the operations `import` and `render` | the tool creates documents with `dms:import` and reports existing texts with `dms:render`; `check` stops with `target.module_missing` otherwise |
+| A scan source (`dms:ScanSource`) and its room | the target of the import; its object id goes to `target.source` |
+| One account for the import, with the profiles below | everything the tool does in the tenant runs under this account |
+| The account in `readers` of the scan source | so that it can read the scan source and its documents |
+| A token for the account, in a file | the tool reads it from `target.token_file` |
+
+`dms` is a mandatory module and active in every tenant; on kernels with upload tickets the tenant
+needs a `dms` version that takes pickup tickets (0.5.0 or later, or the parameter name given to the
+operator for `target.ticket_param`).
+
+## Scan source
+
+Create the scan source with the `dms` operation `createScanSource` (profile `dms:sourceAdmin`); it also
+creates the source's room. Give the operator:
+
+- the **object id** of the scan source (for `target.source`);
+- the **id of its room** (for `target.source_room`; `check` also prints the room it finds).
+
+The tool predicts duplicates per room: a file is skipped as `duplicate_target` when a document with
+the same content lies in the room of the scan source and is not part of an unpacked archive. Keep
+documents of other origins out of that room, or the tool may skip a file that the scan source does not
+hold yet. If the scan source moves to another room, update `target.source_room`.
+
+## Account and profiles
+
+Use an account of its own for the import, for example a drone account (`POST /v1/drones` with its
+profiles answers a token once) or an agent account with a token. Give it these `dms` profiles:
+
+| Profile | What the tool needs it for |
+|---|---|
+| `dms:importer` | create documents in the scan sources (`dms:import`); it reads nothing |
+| `dms:sourceReader` | read the scan sources that name the account in `readers`, and their documents (the check of `target.source`, the snapshot of the source room) |
+| `dms:renderer` | read documents in every room: the snapshot compares the walk with all documents of the tenant (`duplicate_elsewhere`, documents outside the source room); report texts through `dms:render` |
+
+Then enter the account (or a group it belongs to) in **`readers`** of the scan source. Without it,
+`check` ends with `target.source_not_readable`.
+
+`dms:renderer` sees the documents of every room, also attachments in the rooms of other modules: give
+it only to the tenant's own import account. Without it the snapshot is limited to what the account can
+read, so duplicates elsewhere in the tenant are not predicted (the kernel still refuses duplicates in
+the same scan source), and the module may refuse the texts (`rights.denied`, counted as rejected
+texts).
+
+The tool never sends a lock with `dms:render`; if a rendering drone works on the same document at the
+same moment, the tool books `skipped:locked` or `skipped:conflict` and tries again in a later run.
+Five texts in a row that a drone wrote first on documents the tool had just created stop the run
+(`apply.text_race`): coordinate the drones and the import.
+
+## Token
+
+Issue a token for the account and hand it to the operator as a file:
+
+- one line, the token only;
+- mode 600 (`check` refuses a file readable or writable by group or others: `config.token_mode`);
+- outside the source directories and outside any repository.
+
+The tool reads the token, sends it only to `target.server` (never to another host, redirects are not
+followed) and never writes it anywhere. On kernels with upload tokens it also asks the kernel for
+short-lived upload tokens with this token; they stay in memory.
+
+A token that lapses or is revoked makes every command end with exit 3 (`auth.*`, 401); issue a new one
+and replace the file.
+
+## Limits that concern the account
+
+- **Open uploads:** the kernel allows 100 open uploads per account; the tool keeps below
+  `limits.max_open_uploads` (default 80). Unassigned uploads expire after the kernel's upload time to
+  live (default 24 hours). Run no other uploading program under the same account.
+- **Kernels with upload tickets:** one upload token runs at most 8 uploads at once, and the uploaded
+  but not yet attached bytes and tickets per account are bounded (default 8 GiB). Unused tickets
+  expire by themselves.
+
+## Mailboxes (planned)
+
+The planned mail commands will need a separate account with the `mail` module's import profile and an
+entry in `readers` of every target mailbox, and a folder → mailbox mapping approved by the owner of the
+mail before anything is imported. They are not part of version 0.1.

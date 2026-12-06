@@ -1,0 +1,275 @@
+# Architecture
+
+`i3cm-import` is a single synchronous command line program in Rust. It reads a directory tree,
+compares it with what the target tenant already holds and brings what is missing into the tenant
+through the operations of the `dms` module. It never talks to a database and never writes to the
+source; everything it does in the target goes through the kernel's HTTP API under the rights of one
+account.
+
+```mermaid
+flowchart LR
+  subgraph Host["Host running i3cm-import"]
+    Src[("Source directories<br/>(read only)")]
+    Txt[("Text directories<br/>&lt;x&gt;.md + &lt;x&gt;.json<br/>(read only)")]
+    Cfg["import.yaml<br/>token file (600)"]
+    Tool["i3cm-import"]
+    State[("state_dir<br/>state.sqlite, lock")]
+    Rep[("report_dir<br/>JSON + Markdown")]
+  end
+  subgraph Kernel["i3cm kernel"]
+    API["/v1 API"]
+    Up["upload path<br/>/v1/uploads (0.11)<br/>/upload/&lt;tenant&gt; (tickets)"]
+    DMS["module dms<br/>import, render"]
+  end
+  Src --> Tool
+  Txt --> Tool
+  Cfg --> Tool
+  Tool <--> State
+  Tool --> Rep
+  Tool -->|"read: version, me, modules,<br/>objects, lists, batch"| API
+  Tool -->|"file bytes"| Up
+  Tool -->|"dms:import, dms:render"| DMS
+```
+
+## Modules
+
+| Module | Responsibility |
+|---|---|
+| `main.rs` | Command line (`clap`): `scan check`, `scan simulate`, `scan apply` and the apply flags; maps the result to the exit code. |
+| `config` | Reads and checks `import.yaml`: fixed keys, unknown keys are errors, defaults resolved, `~` expanded. Computes `config_sha256` over a canonical form (run limits excluded). Errors name the key path, never a value. |
+| `paths` | Path resolution (`realpath`, also for paths that do not exist yet), the overlap guard between output and source paths, salted path hashes. |
+| `source` | The read-only walk: `lstat` per entry, symbolic links never followed, files opened only through one function (`O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC`, `O_NOATIME` where permitted); SHA-256 of each file. |
+| `textindex` | Index of existing texts by file hash: flat directories with `<x>.md` and a sidecar `<x>.json` that names the SHA-256 and size of the file the text was made from. Decides whether a text is usable. |
+| `state` | The local state: SQLite in `state_dir` (WAL, `synchronous=FULL`), an exclusive `flock` per state, owner check (kind, tenant, target), the salt for path hashes. |
+| `transport` | One HTTP request, one response. `http` is the real transport (`ureq` with rustls, redirects off, answers over 64 MiB refused); `mock` is a scripted fake kernel for the tests. |
+| `api` | The kernel API over a transport: reads, module operations, the classification of kernel errors, retries, idempotency keys. No upload call lives here. |
+| `upload` | All upload calls, behind the trait `Uploader`, with two implementations: `UploaderV011` (`POST /v1/uploads`, kernel 0.11) and `UploaderV012` (upload tokens and pickup tickets, later kernels). Also checks the upload address the kernel names. |
+| `errors` | The tool's own error codes, each with a fixed exit code, explanation and remedy. |
+| `scan` | The commands: local checks, kernel checks (with detection of the upload path), the target snapshot, the walk-hash-classify step shared by `simulate` and `apply`, the report. `scan::apply` holds the per-entry state machine. |
+| `report` | Writes reports as JSON and Markdown (files 600 in a directory 700); finds the latest simulate report. |
+| `log` | The event log on stderr (one line per event, never paths, file names, tokens or kernel texts), command output on stdout, progress lines, the clock (a mock clock in tests). |
+
+The uploaders share one interface:
+
+```rust
+trait Uploader {
+    fn param(&self) -> &str;                  // "upload" or the ticket parameter of dms:import
+    fn put(&self, file, size, sha256, media_type, key, resume, on_open) -> Result<String, PutError>;
+    fn state(&self, handle) -> Result<UploadState, ApiError>;   // Unknown for tickets
+    fn discard(&self, handle) -> Result<Discard, ApiError>;     // Unsupported for tickets
+}
+```
+
+`put` returns the handle that `dms:import` takes: an upload id (`upl_…`) on kernel 0.11, a pickup
+ticket (`tk_…`) on kernels with upload tokens. `on_open` is called as soon as a multipart upload or
+session exists, so that its id is in the state before the first part is sent.
+
+## Data flow: check → simulate → apply
+
+Every command starts with the same two steps, before anything is written anywhere:
+
+1. **Local checks:** configuration, the overlap guard, the token file (exists, mode without group or
+   other bits, not empty), every source and text directory readable.
+2. **Kernel checks:** `GET /v1/version` (at least 0.11.0), `GET /v1/me` (tenant equals
+   `target.tenant`), detection of the upload path, `GET /v1/modules` (`dms` active with the
+   operations `import` and `render`), the scan source (readable, of type `dms:ScanSource`) and its
+   room.
+
+Then:
+
+- **`check`** prints what it found (kernel version, upload path, ticket parameter, whether uploads can
+  be deleted, the versions of `dms` and `mail`, the room of the scan source) and ends. It opens no
+  state and creates no file.
+- **`simulate`** opens the state, walks the source, hashes every file, draws a snapshot of the
+  target, classifies each file and writes a report. It records new files in the state (stage
+  `seen`) but writes nothing to the target.
+- **`apply`** first checks the latest simulate report (same `config_sha256`, younger than
+  `limits.report_max_age_h`, no errors, no skipped files unless `--accept-skips`). Then it walks,
+  hashes and draws the snapshot **again**, checks the drift against the report, and works through
+  the entries one by one in walk order: upload, `dms:import`, `dms:render`. At the end it writes an
+  apply report.
+
+### Classification
+
+Each walked file with a configured extension gets one status:
+
+| Status | Meaning | Apply does |
+|---|---|---|
+| `skipped:unreadable`, `skipped:empty`, `skipped:too_large` | cannot be read, 0 bytes, or over 16 GiB | nothing; blocks `apply` unless `--accept-skips` |
+| `duplicate_source` | the same content was already seen earlier in this walk | nothing |
+| `known` | the state has the entry in stage `imported` or `text` | resumes the text step if it was left open |
+| `rejected` | an earlier run had the import rejected | nothing, unless `--retry-rejected` |
+| `duplicate_target` | a document with this `contentHash` lies in the room of the scan source | nothing (no upload) |
+| `new` / `new:duplicate_elsewhere` | not in the room of the scan source (but perhaps elsewhere in the tenant) | upload, import, text |
+
+Files with other extensions are only counted per extension; symbolic links, excluded directories
+and file names that are not UTF-8 are counted too.
+
+The **snapshot** lists the ids of every readable `dms:Document` (pages of 500 by id), reads them in
+batches of 200 and keeps, per document, its room, its `contentHash` and whether it already has the
+text `dms:md`. Documents in the room of the scan source without an `archiveId` form the set "in the
+source"; all others form "elsewhere". A document without a room, a document in the source room
+without a hash, or an answer of an unexpected form is a report error, which blocks `apply`: an
+incomplete snapshot is never read as "nothing there". The prediction only saves uploads; the kernel
+decides duplicates (see [decisions/0003](decisions/0003-kernel-decides-duplicates.md)).
+
+## The life of an entry
+
+An entry is keyed by the file's SHA-256 and lives in the table `entry` of the state. Each step is
+written to the state **before** the next call goes to the kernel.
+
+```mermaid
+stateDiagram-v2
+  [*] --> seen: walk finds a new file
+  seen --> seen: upload_key written,\nmultipart id recorded on open
+  seen --> uploaded: upload complete\n(upload_id, uploaded_at)
+  uploaded --> uploaded: import_sent_at written,\nthen dms:import
+  uploaded --> imported: created / duplicate_elsewhere /\nexisting (dms.duplicate)
+  imported --> text: dms:render ok / present /\nnone:reason / skipped:reason
+  uploaded --> seen: upload gone or stale:\ndiscard, upload again
+  seen --> seen: rejected (import_result=rejected)\nor skipped:changed
+  text --> text: skipped:locked / skipped:conflict\nretried by the next run
+  text --> [*]
+```
+
+| Field | Written when |
+|---|---|
+| `upload_key` | before the first upload request (kernel 0.11 idempotency key) |
+| `upload_id` | as soon as the kernel names a multipart upload or session; again with the final handle |
+| `uploaded_at`, stage `uploaded` | after the upload completed |
+| `import_sent_at`, `filename` | before `dms:import` is sent; repeats send the same file name, so the body under the same key stays the same |
+| `object_id`, `import_result`, `done_at`, stage `imported` | after the answer of `dms:import` |
+| `text_result`, stage `text` | after the text step |
+| `error_id`, `http_status`, `detail` | after a rejection or an entry left open; `detail` is the kernel's full answer and is kept in the state only |
+
+**Import results:** `created`; `duplicate_elsewhere` (created, and the answer names a document
+with the same content elsewhere in the tenant); `existing` (`dms.duplicate` or `integrity.not_unique`:
+the document already exists; the upload is discarded); `rejected` (with its `error_id`);
+`skipped:changed` (the file changed during the run; the changed file is walked again under its new
+hash by a later run).
+
+**Text results:** `ok`; `present` (`dms.md_present`: the document already has a text, which is never
+replaced); `none:<reason>` (no usable text, see [usage.md](usage.md#texts)); `skipped:locked` and
+`skipped:conflict` (`lock.held`, `version.changed`; retried by the next run); `skipped:no_id`
+(the document id is unknown); `skipped:not_ours` (the document existed before this tool sent an
+import for this file: texts go only to documents the tool created); `skipped:<error_id>` (the kernel
+rejected the text; sent again only with `--retry-rejected`).
+
+**Entries left open** (`idempotency.in_progress` after its repeats, `upload.completing`,
+`idempotency.conflict`, an unreadable source file) keep their stage and `error_id`; the next run
+tries them again. They count towards exit code 1.
+
+**Orphans.** An upload that will not be assigned (after `dms.duplicate`, a rejection, a changed file,
+a vanished or stale upload) is discarded: deleted when the kernel allows `DELETE /v1/uploads/{id}`,
+otherwise recorded in the table `orphan_upload` with time and reason and counted as `orphan_uploads`
+in the report. Orphans expire in the kernel by themselves (default 24 hours). Pickup tickets can
+never be deleted; an unused ticket is always an orphan.
+
+**Open uploads.** Before each new upload the tool counts its own open uploads (entries with an
+upload id in stage `seen` or `uploaded`, plus orphans younger than 24 hours). At
+`limits.max_open_uploads` (default 80) the run stops with `apply.open_uploads` before the kernel would
+refuse. The count is a lower bound: the kernel counts every upload of the account.
+
+## Crash, resume and idempotency
+
+A run may end at any point (crash, kill, network loss, exit 3); the next run continues from the
+state. The rules that make this safe:
+
+- **The state is written first.** Every stage change is committed to SQLite before the next kernel
+  call. A crash therefore leaves the entry at the last step that is known to have been started.
+- **Upload (kernel 0.11):** the key `i3cm-import/up/<sha256>/<16 random hex>` is written before the
+  first request. A repeat after a crash sends the same key and the same bytes and gets the same
+  upload id back from the kernel (24 hours). A multipart upload records its id at once; on resume,
+  `GET /v1/uploads/{id}` tells which parts the kernel has; only the missing ones are sent, then
+  `complete` (key `<upload key>/c`).
+- **Upload (tickets):** this path has no idempotency key. A single upload interrupted by a crash is
+  sent again (a ticket the tool never saw expires by itself). A session younger than a day is
+  resumed from the parts the kernel lists (a part with the wrong size is sent again); after
+  `upload.session_not_found` a new session is opened; a resumed session that ends in
+  `upload.checksum_mismatch` is redone once in a fresh session with every part.
+- **Module operations:** the key is
+  `i3cm-import/op/` + hex(sha256(`scan` \n tenant \n scan source \n file hash \n stage \n handle \n variant)),
+  with stage `import` or `render`, the upload handle for `import` and empty for `render`. The handle is
+  part of the key because the kernel compares the body under a key. A repeat returns the stored
+  answer (`Idempotent-Replay: true`) and is treated like the first answer. The kernel stores only
+  successful answers, so a rejected request can be sent again under the same key.
+- **Lost import answer:** an entry whose `import_sent_at` is set stays in work even if its hash now
+  lies in the source room (it would otherwise look like `duplicate_target`). The import is sent again
+  under the same key; if the upload is gone in the meantime, the snapshot is drawn once more and the
+  document found there is booked as `existing`, with the text step (the document may be ours).
+- **Stale uploads at the start of `apply`:** entries in stage `uploaded` whose upload is no longer
+  assignable (open, expired, not found, or older than 24 hours), and entries in stage `seen` whose
+  multipart upload cannot be resumed, are discarded first, so they do not count against the open
+  uploads.
+- **The last guard is the kernel:** whatever the state says, `dms` refuses a second document with the
+  same content in the same scan source (`dms.duplicate`), and the tool books that as a result.
+
+A second run started while one is running ends at once with `state.locked` (exit 2): the state is
+held with an exclusive `flock`.
+
+## Detection of the upload path
+
+The kernel 0.11 path and the ticket path are detected by probes, after `GET /v1/me` and before any
+write:
+
+1. `GET /v1/uploads/upl_probe`: an answer whose `error_id` starts with `upload.` (expected
+   `upload.not_found`) means the 0.11 path is there.
+2. Only if it is there: `DELETE /v1/uploads/upl_probe`: an `upload.*` answer means uploads can be
+   deleted (`delete: yes`); otherwise unassigned uploads become orphans.
+3. Only if the 0.11 path is absent: `POST /v1/upload-tokens`. Success means the ticket path is there;
+   the token in the answer is dropped at once, its upload address is checked.
+
+| Probe answer | Meaning |
+|---|---|
+| `upload.*` error (probes 1, 2), success (probe 3) | present |
+| 404 `request.unknown_path`, or 405 | absent |
+| 401, 403 | stop (exit 3) |
+| network error, 5xx, 408, 429 | repeated, then stop (exit 3) |
+| anything else | stop with `upload.unsupported_kernel` |
+
+| 0.11 path | ticket path | Result |
+|---|---|---|
+| present | (not probed) | `UploaderV011`, `upload_path: v0.11` |
+| absent | present | `UploaderV012`, `upload_path: v0.12`; needs the ticket parameter (below) |
+| absent | absent | `upload.unsupported_kernel` (exit 3); nothing written |
+
+On the ticket path `dms:import` takes the ticket under a parameter whose name the tool does not
+guess: `target.ticket_param` when set, else `ticket` when the kernel names `dms` 0.5.0 or later in
+`GET /v1/modules`; otherwise `upload.param_unknown` (exit 3). The upload address in the token answer
+must use `http` or `https`, the host of `target.server` and the path `/upload/<tenant>`, else
+`upload.bad_address` (exit 3): the upload token is never sent to another host.
+
+Detection runs at the start of every command. There is no fallback between the paths during a run:
+an error on the chosen path is handled on that path or stops the run (see
+[decisions/0006](decisions/0006-upload-paths-detected-no-fallback.md)).
+
+## Source protection
+
+- Source and text files are opened only through one function, read-only, with `O_NOFOLLOW`; the walk
+  uses `lstat` and never follows symbolic links (they are counted).
+- **Overlap guard**, before every command: `state_dir` and `report_dir` may not lie in, contain or
+  equal any source or text directory, compared on resolved paths and again by device and inode of
+  every ancestor (bind mounts, symlinked parents). During the walk, entering a directory with the
+  device and inode of an output directory stops the run with `config.overlap`.
+- The tool has no mode that writes to the source. The operator should still run it under an account
+  without write access to the source, or against a read-only mount.
+- Plain paths appear only in the state (column `path`). Logs and reports name salted path hashes
+  (first 16 hex characters of `sha256(salt || path)`; one random salt per state) and file hashes.
+- `state_dir` and `report_dir` are created with mode 700 (an existing one is set to 700); state and
+  report files have mode 600.
+
+## What the tool never does
+
+- It never writes, renames or deletes anything in the source or text directories.
+- It never creates scan sources, mailboxes, accounts, rights or tokens, and never controls rendering
+  drones.
+- It never ends, replaces or writes a text directly: texts go only through `dms:render` with
+  `outcome: ok`, only to documents this tool created, and an existing text is left as it is.
+- It never runs `apply` without a fresh simulate report for the same configuration.
+- It never follows redirects, never sends the account token to an address other than
+  `target.server`, and never sends an upload token to another host.
+- It never prints paths, file names, tokens or kernel texts (`description`, `hint`, `params`).
+- It never guesses: an unknown kernel, module, upload path, ticket parameter or answer form stops the
+  run instead of falling back to a default.
+- It never computes texts, never reads the content back from the kernel, and keeps no hash cache
+  between runs: every run hashes every file again.

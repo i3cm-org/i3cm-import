@@ -1,0 +1,209 @@
+# Kernel interface
+
+Every kernel route and module operation `i3cm-import` calls, with the fields it sends and reads and
+the error ids it handles. The authoritative reference for the routes is the kernel's API
+documentation; this page records what the tool depends on, so that a kernel change can be checked
+against it.
+
+All paths are relative to `target.server`. Unless noted, requests carry
+`Authorization: Bearer <token>` (the token from `target.token_file`). Redirects are never followed.
+A successful answer that is not JSON, lacks a field the tool reads, or is cut off is
+`response.malformed` (exit 3); in the target snapshot it is the report error `snapshot.malformed`
+instead.
+
+Status: the kernel 0.11 routes are the basis of the built scan import. The routes of the ticket path
+(`/v1/upload-tokens`, `/upload/<tenant>…`) are built against the kernel's development line and the
+fake kernel of the tests; they are **not yet verified against a live kernel**.
+
+## Kernel checks
+
+### `GET /v1/version` (no token)
+
+Reads `version` and `revision` (strings). The leading `x.y.z` of `version` (a `v` prefix is allowed)
+must be at least `0.11.0`, else `target.kernel_too_old`. No answer at all is `target.unreachable`;
+5xx is repeated like any transient error.
+
+### `GET /v1/me`
+
+Reads `_tenant.name` and compares it with `target.tenant` (`target.wrong_tenant` on a difference).
+401 or 403 stop the run (exit 3).
+
+### Upload path probes
+
+| Request | Purpose |
+|---|---|
+| `GET /v1/uploads/upl_probe` | 0.11 path present when the error id starts with `upload.` |
+| `DELETE /v1/uploads/upl_probe` | only when the 0.11 path is present: deleting uploads supported when the error id starts with `upload.` |
+| `POST /v1/upload-tokens` with `{}` | only when the 0.11 path is absent: ticket path present on success; the token is dropped, its `url` is checked |
+
+404 `request.unknown_path` and 405 mean "absent". See [architecture.md](../architecture.md#detection-of-the-upload-path)
+for the full table.
+
+### `GET /v1/modules`
+
+Reads an array of `{name, active, operations: [string], version?}`. Requires `dms` with
+`active: true` and the operations `import` and `render` (`target.module_missing` otherwise).
+`version` is optional (kernel 0.11 does not name it); the versions of `dms` and `mail` are printed by
+`check` and written to reports as `unknown` when absent. On the ticket path the `dms` version decides
+the default ticket parameter (`ticket` from `dms` 0.5.0 on).
+
+### `GET /v1/objects/{source}`
+
+The scan source (`target.source`). Reads `types` (an array of `{type, …}`, which must contain
+`dms:ScanSource`) and `room`. An error answer that is not "everything stops" or transient is
+`target.source_not_readable`. Without `target.source_room`, `room` must be present
+(`target.source_room_unknown`).
+
+### `GET /v1/objects/{source}/ends/room`
+
+Cross-check of the room, only when `target.source_room` is not set: an array of `{id, …}`. If its
+first id differs from `room` above, `target.source_room_unknown`. An empty or unreadable end is
+ignored (except "everything stops").
+
+## Target snapshot (simulate and apply)
+
+### `GET /v1/types/dms:Document/objects?limit=500[&after=<id>]`
+
+Reads an array of `{id, …}`. Paging is by id: each page must be ascending and start after the last id
+of the previous page, at most 500 entries; a shorter page ends the listing. Anything else is the
+report error `snapshot.malformed`.
+
+### `POST /v1/objects/batch` with `{"ids": [...]}`
+
+At most 200 ids per request. Reads `{objects: [...], missing: [...]}`; ids in `missing` are left out.
+From each object:
+
+| Field | Use |
+|---|---|
+| `id` | document id |
+| `room` | compared with the room of the scan source; missing → report error `snapshot.no_room` |
+| `parts[].attributes.contentHash` | `sha256:<hex>` (prefix optional, case ignored); missing in the source room → `snapshot.no_hash`, elsewhere counted as `target_unhashed` |
+| `parts[].attributes.archiveId` | present → the document is a part of an unpacked archive and counts as "elsewhere" |
+| `texts` | array of text kinds; `dms:md` present → the document has a text |
+
+The snapshot is drawn at the start of `simulate` and `apply`, and at most once more during an
+`apply` run (after `dms.duplicate` without `existing`, or after a vanished upload).
+
+## Uploads, kernel 0.11 (`UploaderV011`)
+
+Handles are upload ids; `dms:import` takes them under `upload`.
+
+| Request | Sent | Read |
+|---|---|---|
+| `POST /v1/uploads?single=1&mediaType=<mt>&sha256=<hex>` | file bytes (`application/octet-stream`), `Idempotency-Key: <upload key>`; for files up to 64 MiB | `id` |
+| `POST /v1/uploads` | `{"sha256", "mediaType"}`, `Idempotency-Key: <upload key>`; for larger files | `id` |
+| `PUT /v1/uploads/{id}/parts/{n}` | part `n` (8 MiB parts, numbered from 1) | — |
+| `POST /v1/uploads/{id}/complete` | `{"parts": <count>}`, `Idempotency-Key: <upload key>/c` | — |
+| `GET /v1/uploads/{id}` | — | `state` (`open`, `completing`, `complete`, `consumed`, `expired`), `parts[].part` |
+| `DELETE /v1/uploads/{id}` | only when the delete probe succeeded | — |
+
+The file name is never part of the address. Handled error ids: `upload.incomplete` (its
+`params.missing` names the parts; they are sent once, then `complete` again),
+`upload.checksum_mismatch` (the file changed: `skipped:changed`), `upload.not_found`,
+`upload.expired`, `upload.consumed` (gone; on `DELETE` they mean "already gone"),
+`upload.bad_part`, `upload.part_conflict`, `upload.bad_checksum`, `upload.part_too_large` (broken:
+discarded and uploaded once more), `upload.completing` (repeated), `upload.too_many_open` (stop with
+`apply.open_uploads`).
+
+## Uploads with upload tokens and pickup tickets (`UploaderV012`, in progress)
+
+Handles are pickup tickets (`tk_…`); `dms:import` takes them under the ticket parameter.
+
+### `POST /v1/upload-tokens` with `{}`
+
+Reads `token`, `url`, `expires` (RFC 3339), `maxSize` (optional; `maxPartSize` is not used). The
+token is renewed when it expires within five minutes (a token fetched within the last minute is kept
+while valid), after `upload.token_expired`, and once after `upload.too_many`. `url` must be
+`http(s)://<host of target.server>[:port]/upload/<tenant>`; the tool sends the upload requests to
+`target.server` with that path, never to another host (`upload.bad_address` otherwise). A file larger
+than `maxSize` is rejected locally as `upload.too_large` before any byte is sent.
+
+### `/upload/{tenant}…` with `Authorization: Upload <token>` (no bearer token)
+
+| Request | Sent | Read |
+|---|---|---|
+| `POST /upload/{tenant}?single=1&mediaType=<mt>&sha256=<hex>` | file bytes; for files up to 64 MiB | `ticket`, `sha256` |
+| `POST /upload/{tenant}/sessions` | — | `id` |
+| `GET /upload/{tenant}/sessions/{id}` | — (resume) | `parts[].part`, `parts[].size` |
+| `PUT /upload/{tenant}/sessions/{id}/parts/{n}` | part `n` (8 MiB parts) | — |
+| `POST /upload/{tenant}/sessions/{id}/complete` | `{"parts", "sha256", "mediaType"}` | `ticket`, `sha256` |
+
+A `sha256` in the answer that differs from the walk's hash means the file changed
+(`skipped:changed`; the ticket expires by itself). There is no idempotency key on this path; tickets
+cannot be queried or deleted (`state` is always "unknown", `discard` always "unsupported").
+
+Handled error ids: `upload.token_expired` (one new token), `upload.too_many` (one new token, then
+repeated like a busy code), `upload.bad_token` and `upload.wrong_tenant` (stop, exit 3),
+`upload.session_not_found` (a new session; after a lost `complete` answer the log line
+`complete_lost` marks a ticket the tool never saw), `upload.incomplete` (missing parts sent once),
+`upload.checksum_mismatch`, `upload.staging_full` and `ticket.too_many` (repeated once after a pause,
+then `apply.open_uploads`).
+
+## Module operations
+
+`POST /v1/modules/{module}/ops/{op}` with a JSON body and `Idempotency-Key` (see
+[architecture.md](../architecture.md#crash-resume-and-idempotency)). An answer with
+`Idempotent-Replay: true` counts like the first answer. `module.timeout` is repeated once at once,
+then the entry is rejected.
+
+### `dms:import`
+
+Body:
+
+```json
+{"upload": "<upl_…>", "mediaType": "application/pdf", "filename": "<file name>", "source": "<scan source id>"}
+```
+
+On the ticket path the handle goes under the ticket parameter instead of `upload`
+(`{"ticket": "<tk_…>", …}` by default). `filename` is the name without directory (lossy if not
+UTF-8), stored in the state at the first request and reused for every repeat.
+
+| Answer | Result |
+|---|---|
+| `{id}` | `created` |
+| `{id, duplicateOf}` (not null) | `duplicate_elsewhere` (created; same content elsewhere in the tenant) |
+| `dms.duplicate` | `existing`; `params.existing` names the document, else the snapshot is drawn again |
+| `integrity.not_unique` | `existing` (two imports of the same content at once) |
+| `upload.not_found`, `upload.expired`, `upload.consumed`, `ticket.invalid` | the upload is gone: look in a fresh snapshot, else upload once more, else reject |
+| `dms.bad_source` | stop (exit 3) |
+| `dms.bad_params`, `dms.no_content`, `dms.too_many_duplicates`, `upload.too_large`, `module.content_too_large`, `rights.denied`, other 4xx | the entry is rejected |
+
+### `dms:render`
+
+Sent only for a usable text, only to a document this tool created, only with `outcome: ok`:
+
+```json
+{"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<tool>", "toolVersion": "<version>",
+ "chars": 1234, "md": "<Markdown>", "mdplain": "<plain text>", "note": "imported; pdf_backend=<backend>"}
+```
+
+`chars` is the number of Unicode characters of `md`; `mdplain` is computed with the kernel's own
+`i3cm-text` crate (pinned revision); `note` is `imported`, with `; pdf_backend=<value>` when the
+sidecar names a backend. The tool sends no lock header.
+
+| Answer | Result |
+|---|---|
+| success (any JSON object) | `ok` |
+| `dms.md_present` | `present` (never replaced); five in a row on documents just created → `apply.text_race` |
+| `lock.held` | pause 20 s, at most three tries, then `skipped:locked` |
+| `version.changed` | at most two tries, then `skipped:conflict` |
+| `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | `skipped:<error_id>` (text rejected) |
+
+Note for later `dms` versions: the module plans to compute `mdplain` itself and to stop accepting it
+in `render`. The tool still sends `mdplain`; against such a version texts would be rejected until the
+tool follows.
+
+## Error classes and retries
+
+The `error_id` is read first, then the HTTP status ([errors.md](errors.md#kernel-errors) has the
+full table):
+
+- Network errors, 5xx, 408, 429, `order.retry`, `tenant.busy`, `tenant.syncing`, `upload.too_many`:
+  repeated up to five times with pauses of 2, 4, 8, 16, 32 s (a `Retry-After` up to 60 s takes
+  precedence), then the run stops (exit 3).
+- `idempotency.in_progress`, `upload.completing`: repeated up to five times with pauses of 5, 15, 30,
+  60, 120 s with the same key, then the entry stays open.
+- 401, 403, `auth.*`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`: stop at
+  once (exit 3).
+
+HTTP timeouts: connect 20 s, read and write 600 s each.

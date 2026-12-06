@@ -2,6 +2,12 @@
 
 This guide is for agents (and people) who run `i3cm-import` on behalf of an operator. It describes the
 order of commands, the exit codes, every error code with explanation and remedy, and what the tool never does.
+The configuration keys are in [operator/configuration.md](operator/configuration.md), reports and the
+state in [operator/running.md](operator/running.md), the error codes grouped by occasion and the
+classification of kernel errors in [developer/errors.md](developer/errors.md).
+
+Kernels with upload tickets (0.12 and later) are supported in this version but not yet verified
+against a live kernel; run `scan check` and a small `apply --max-files` first.
 
 ## Order of commands
 
@@ -27,7 +33,7 @@ After every kernel update run `scan check` again before the next `apply`.
 
 | Code | Meaning |
 |---|---|
-| 0 | Finished; no entry rejected or left open. |
+| 0 | Finished; no entry rejected or left open. Also when a run limit (`--max-files`, `--max-bytes`, `limits.*`) ended the run; the report names it under `results.stopped`. |
 | 1 | Finished; at least one entry (or text) was rejected or left open **in this run** (see the report and the log). Entries rejected by earlier runs and not tried again do not count. `simulate` also ends with 1 when its report lists errors. |
 | 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. |
 | 3 | The run stopped; the state is valid and the next run continues. Also for `check` when the kernel refuses the token (401, 403), offers no known upload path, or keeps failing after the retries. |
@@ -36,6 +42,11 @@ After every kernel update run `scan check` again before the next `apply`.
 
 Kernel errors appear in the log by their `error_id` (or `http.<status>`, or `network`). The tool's own
 codes are listed here; the log line repeats explanation and remedy.
+
+The codes `config.map_ambiguous`, `config.map_unused`, `target.mailbox_not_readable`,
+`apply.first_run_unbounded`, `keys.invalid`, `mail.mapping_not_approved` and `mail.mapping_changed`
+belong to the planned mail commands; version 0.1 never raises them. A report error (`snapshot.*`)
+that occurs while `apply` draws the snapshot a second time stops the run with exit 3.
 
 | Code | Exit | Explanation | Remedy |
 |---|---|---|---|

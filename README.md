@@ -26,7 +26,7 @@ i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--m
 Exit codes: 0 done; 1 done with rejected or open entries; 2 configuration, overlap, precondition or
 check failed (nothing written to the target); 3 stopped (the state is valid; run again).
 
-See [docs/usage.md](docs/usage.md) for the configuration and the run, [docs/agent-guide.md](docs/agent-guide.md)
+The documentation starts at [docs/README.md](docs/README.md). See [docs/usage.md](docs/usage.md) for a first run, [docs/agent-guide.md](docs/agent-guide.md)
 for every error code with explanation and remedy, and [examples/scan.yaml](examples/scan.yaml) for an
 example configuration.
 
@@ -45,12 +45,15 @@ example configuration.
 
 ```sh
 cargo build --release --locked
-cargo test --locked
+cargo test --locked --workspace --all-features
 ```
 
 The tool speaks two upload paths and picks the one the kernel offers: `POST /v1/uploads` (i3cm 0.11),
 or upload tokens with pickup tickets (`POST /v1/upload-tokens`, later kernels; the ticket goes to
 `dms:import` under `target.ticket_param`, default `ticket` for `dms` 0.5.0 and later). A kernel with
-neither path stops the tool with `upload.unsupported_kernel` before anything is written.
+neither path stops the tool with `upload.unsupported_kernel` before anything is written. The ticket
+path is tested against the fake kernel but not yet verified against a live kernel.
+
+Mail import (`mail check`, `mail simulate`, `mail apply`) is planned and not part of 0.1.
 
 License: Apache-2.0

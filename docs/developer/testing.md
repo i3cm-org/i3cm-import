@@ -1,0 +1,83 @@
+# Testing
+
+The tests need no network, no root and no real data. They run the real commands (`scan check`,
+`scan simulate`, `scan apply`) against a synthetic source tree in a temporary directory and a fake
+kernel, with a mock clock so that no test actually waits.
+
+## Running
+
+```sh
+cargo test --locked --workspace --all-features
+```
+
+What CI runs on every push and pull request (`.github/workflows/ci.yml`, through the organisation's
+shared Rust workflow):
+
+```sh
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo build --locked --workspace --all-features
+cargo test --locked --workspace --all-features
+```
+
+Formatting follows `rustfmt.toml`. Clippy warnings fail the build.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `src/**` (`#[cfg(test)]`) | unit tests: UUID and server forms, `~` expansion, component-wise path containment, path hashes, read-only opening refuses symbolic links, SHA-256, `data:` URI detection, version parsing, key lengths, upload address check, ticket parameter choice, debug forms hide header values and bodies |
+| `tests/common/mod.rs` | the harness `H`: a temporary home with source tree, text directory, token file (mode 600), configuration, state and report directories; the fake kernel; a mock clock; helpers to run commands and read state, reports, stdout and stderr |
+| `tests/phase_a.rs` | acceptance cases of the scan import on the kernel 0.11 upload path |
+| `tests/phase_a2.rs` | acceptance cases of the upload path with upload tokens and pickup tickets |
+| `tests/fixtures/report-simulate.json` | the expected simulate report of case 32 (normalised: time stamp, configuration hash and path hashes replaced); set `I3CM_UPDATE_GOLDEN=1` to rewrite it after an intended change |
+
+## The fake kernel
+
+`src/transport/mock.rs` implements `Transport` with a small model of the kernel endpoints the tool
+uses: version, me, modules, uploads of kernel 0.11 (single, multipart, state, delete), upload tokens
+with sessions and pickup tickets, `dms:import` (duplicates per scan source, `duplicateOf`),
+`dms:render` (`dms.md_present`, `dms.md_inline_image`, …), objects, ends, lists and batch reads, and
+the kernel's idempotency (stored answers with `Idempotent-Replay`, `idempotency.conflict`).
+
+It logs every request (method, path, headers, body). Tests add scripted rules that match method,
+path prefix and optionally a body fragment and then answer with a fixed response, drop the
+connection, let the model run, let the model run and then drop the connection or "crash" (panic,
+caught by the test), or change the model through a hook. Error answers carry the marker words
+`MARKER-DESC`, `MARKER-HINT` and `MARKER-PARAM` in `description`, `hint` and `params`, so tests can
+check that no kernel text leaks into logs or reports.
+
+## Acceptance cases
+
+Test functions are named after numbered cases (`case_NN_…`); a number may have several functions.
+Unnumbered functions cover findings of code reviews.
+
+| Cases | Topic |
+|---|---|
+| 01–05 | configuration schema and `config_sha256`; token file mode; overlap guard (paths, symlinked parents, device and inode); the source is unchanged after every command; the walk (extensions, excluded directories, symbolic links, special files) |
+| 07–09 | text sources in rank order; every reason a text is unusable; missing texts |
+| 10–11 | no known upload path writes nothing; single and multipart uploads |
+| 12 | the happy path: simulate, apply, report, state |
+| 13–15, 18 | crashes between upload and import, during a (multipart) upload, after the import answer was stored, between import and text |
+| 16–17, 22 | `dms.duplicate` with and without `existing`; `duplicateOf` |
+| 19–21 | `dms.md_present`, `lock.held`, `version.changed` in the text step |
+| 24–26 | idempotency errors; rejected entries and `--retry-rejected`; the error classes; retries with the same key |
+| 27–29 | apply preconditions (report missing, stale, with errors, with skips, drift); predicted duplicates; run limits and a second run |
+| 31–33 | state lock and owner; reports without personal data (no paths, names, tokens, kernel texts); `scan check` output |
+| 34–39 | only `outcome: ok`; upload path probes (405 writes nothing); a kernel without `DELETE`; vanishing uploads; the snapshot; the room of the scan source |
+| 70–75 | changed files (`upload.checksum_mismatch`, many changed files are no rejections); the text race; text candidates; non-UTF-8 names; every error code documented in `docs/agent-guide.md`; redirects are not followed and cut-off answers are no answers (real HTTP transport against a loopback listener) |
+| 80–87 | ticket path: detection, single upload, sessions, the ticket parameter, tokens (renewal, expiry, `upload.too_many`), `ticket.invalid`, no delete and orphans, wrong token or tenant |
+
+Not part of the test suite: runs against a live kernel. Behaviour that depends on a real kernel
+(for example the ticket path) is described as "in progress" in the documentation until it has been
+checked against one.
+
+## Rules for new tests
+
+- Use invented data only: the harness generates small PDF-like files; ids, tenant and server names
+  are placeholders (`example-tenant`, `core.example`).
+- Never sleep: use the mock clock (`MockClock` records every pause).
+- Case 4 refuses to run as root (root could write to the read-only test tree).
+- A new own error code needs an entry in `src/errors.rs` and a row in `docs/agent-guide.md` with the
+  same explanation; `case_74_error_codes` checks both.
+- Check leaks with the marker words and the fixed test token whenever a test produces a log line or
+  a report.
