@@ -10,6 +10,9 @@ i3cm-import mail check    --config FILE
 i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]] [--only ACCOUNT]
 i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
                           [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
+i3cm-import mail texts simulate --config FILE [--keys FILE] [--only ACCOUNT]
+i3cm-import mail texts apply    --config FILE [--keys FILE] [--only ACCOUNT] [--retry-rejected]
+                                [--max-docs N] [--max-bytes N]
 ```
 
 `simulate` and `apply` of both families also take `--rehash` (see [Hash cache](#hash-cache)). The
@@ -394,7 +397,98 @@ Keep the key table as private as the state: it holds plain paths. It may not lie
 
 The mail commands keep their own state (kind `mail`, target `<server>#mail`); use a `state_dir` of
 its own. An entry is one original for one mailbox (`<sha256>|<mailbox>`); the same mail for two
-mailboxes is two entries.
+mailboxes is two entries. `mail texts` adds one entry per attachment document
+(`text|<sha256>|<document id>`) in the same state; these entries never count for the drift rule or
+the first-run bound of `mail apply`.
+
+## Texts for mail attachments
+
+The `mail` module stores every attachment of a mail as a document of its own. When the mirror holds,
+beside each mail, the attachment files and a text a document converter already made for each of
+them, `mail texts` attaches those texts to the attachment documents that have none, so that no
+renderer has to compute them again
+([decisions/0028](../decisions/0028-texts-for-mail-attachments.md)). It needs `texts.attachments`
+in the configuration ([configuration.md](configuration.md#texts-for-mail-attachments)); it uploads
+nothing and imports no mail.
+
+### Steps
+
+1. `mail texts simulate [--keys FILE] [--only ACCOUNT]`: walks the mapped folders as `mail simulate`
+   does, finds the target mail of each mail directory, lists its attachment directory, hashes the
+   attachment files (through the hash cache), reads the response files, reads the attachment
+   documents of the mail from the target and pairs them. It writes the report
+   `mail-texts-simulate-<time>.json`/`.md` and nothing to the target.
+2. Read the report: `errors` must be empty; look at `pairing`, `texts.would_write` and the reasons.
+3. `mail texts apply --max-docs 20` for the first run (until the first text was stored a bound is
+   required: `apply.first_run_unbounded`), then `mail texts apply`. `apply` needs the approval of the
+   mapping and a simulate report of the same configuration and the same `--only` that is younger than
+   `limits.report_max_age_h` and has no errors (as for `mail apply`; there is no drift rule).
+
+| Flag | Effect |
+|---|---|
+| `--keys FILE` | the key table of the mail commands; needed to find mails another importer brought into the target |
+| `--only ACCOUNT` | as for the mail commands; `apply --only A` takes only a report made with `--only A` |
+| `--max-docs N` | send at most N texts in this run |
+| `--max-bytes N` | send at most N bytes of Markdown in this run |
+| `--retry-rejected` | send texts the kernel rejected again |
+| `--rehash` | as for the other commands |
+
+On the ticket path `mail texts` needs no `target.ticket_param`.
+
+### Which mail, which document, which text
+
+- **Mail:** a mail directory whose mail this tool imported (or found as existing) is matched through
+  the state. Any other mail is found by its key in the room of its mailbox, with the key table and the
+  mail snapshot as for the duplicate prediction. Without `--keys` such mails count as `unmatched`. A
+  second mail directory that leads to the same target mail is counted as `same_target` and skipped.
+- **Document:** the attachments of the target mail are read
+  (`GET /v1/objects/{mail}/ends/attachments`, batch reads). A local file and a document are paired
+  only when the SHA-256 of the file equals the document's `contentHash` (`sha256:<hex>`). Names are
+  never compared. Files without a document count as `unpaired_local`, documents without a file as
+  `unpaired_target` (for example attachments of nested mails, or parts the module unpacked later).
+  When the same bytes occur twice, each document gets the text of the first file with a usable
+  response.
+- **Text:** the response beside the file, if usable (see the reasons in
+  [configuration.md](configuration.md#texts-for-mail-attachments)).
+- **Write:** only to documents without `dms:md`, only when a stage family fits the document's media
+  type (else `stage_unsupported`), only through `dms:render` with `outcome: ok`, `note: imported` and
+  the configured `tool`/`tool_version`. The request form follows the `dms` version: `mdplain` for
+  `dms` 0.4.x (also a kernel 0.11 that names no version), `contentHash` of the document for `dms`
+  0.5.x; any other version stops the command with `texts.render_contract_unknown` before anything is
+  read.
+
+| Answer of `dms:render` | Result |
+|---|---|
+| success | `ok`; with a `done` mark `done` (nothing stored, not repeated) |
+| `dms.md_present` | `present` (never replaced); five in a row → `apply.text_race` |
+| `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (retried by the next run) |
+| `version.changed` | at most two tries, then `skipped:conflict` (retried by the next run) |
+| `idempotency.in_progress` (after its repeats), `idempotency.conflict` | left open, retried by the next run |
+| `dms.content_changed`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | rejected (`skipped:<error_id>`); sent again only with `--retry-rejected`; ten rejections or three `rights.denied` in a row → `apply.rejected_in_a_row` |
+| network, 5xx, 401/403 without `rights.denied` | stop as for the other commands |
+
+The idempotency key of a text is
+`op_key("mail-texts", tenant, document id, sha256, "render", "", "")`.
+
+### Report of `mail texts`
+
+Counts only; no paths, file names, folder or account names (with `--only` the account appears as a
+salted hash as in the mail reports):
+
+| Part | Counts |
+|---|---|
+| `render_form` | `dms-0.4` or `dms-0.5` |
+| `mails` | `walked`, `skipped`, `identical`, `matched_state`, `matched_key`, `unmatched`, `same_target`, `target_unreadable`, `no_attachment_dir`, `attachment_dir_unreadable` |
+| `attachments` | `local` (attachment files of every walked mail), `of_unmatched_mails`, `checked` (of matched mails), `unreadable`, `with_response`, `no_response`, `usable`, `unusable` (per reason), `ignored` (per configured suffix), `other_entries` |
+| `target_attachments` | `read`, `missing` (listed but not readable), `unhashed` |
+| `pairing` | `paired` (documents), `unpaired_local`, `unpaired_target` |
+| `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `bytes_md` |
+| `by_extension` | per file type (lower-case extension, `(none)`, `(other)`): `local`, `paired`, `would_write` |
+| `hashing` | `originals` and `attachments`: `read`, `cached` |
+| `results` (`apply`) | `ok`, `present`, `done`, `locked`, `conflict`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `stopped` |
+
+Response files are evaluated and attachment files hashed only for mails whose target mail was found;
+`attachments.local` and `by_extension.*.local` count the files of all walked mails.
 
 ## Upgrading the tool
 

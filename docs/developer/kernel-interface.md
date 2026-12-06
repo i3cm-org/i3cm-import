@@ -14,9 +14,10 @@ instead.
 Status: the kernel 0.11 routes and the routes of the ticket path (`/v1/upload-tokens`,
 `/upload/<tenant>…`) are built and tested against the fake kernel of the tests; **neither has been
 run against a live kernel yet**. The ticket path was built against the kernel's development line.
-`dms:render` is built for the contract of `dms` 0.4.x; the contract of `dms` 0.5.0 is described
-below, the adaptation to it is planned, not built (see
-[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)).
+`dms:render` of the scan text step is built for the contract of `dms` 0.4.x; the contract of `dms`
+0.5.0 is described below, the adaptation of the scan step to it is planned, not built (see
+[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). `mail texts` chooses the
+form by the `dms` version and speaks both (see [`mail texts`](#mail-texts)).
 
 ## Kernel checks
 
@@ -262,6 +263,50 @@ postpone `apply` until a tool version that follows
 the scans without text sources: an entry without a text source is finished with `none:missing`; a
 later run with a usable text attaches it when this tool created the document and the document has no
 text ([decisions/0027](../decisions/0027-late-texts-for-own-documents.md)). See [../operator/running.md](../operator/running.md#upgrading-the-target-kernel).
+
+## `mail texts`
+
+Before anything is read: `GET /v1/modules` must list `dms` active with `render`
+(`target.module_missing` at `dms`). The request form of `dms:render` is chosen by the version `dms`
+names: `0.4.x` → with `mdplain`, without `contentHash`; `0.5.x` → without `mdplain`, with
+`contentHash`; no version on a kernel `0.11.x` → as `0.4.x`; anything else →
+`texts.render_contract_unknown` (exit 2). `mail texts` uploads nothing, so the ticket path needs no
+`target.ticket_param`.
+
+### `GET /v1/objects/{mail}/ends/attachments?limit=200&offset=<n>`
+
+The attachments of a mail (`mail:MailAttachment.mail`, other end `attachments`), paged by `offset`
+until a page has fewer than 200 entries (at most 10 000; more, or a page longer than asked, is
+`response.malformed`). Reads an array of `{id, …}`. A mail that cannot be read (`rights.denied`,
+`object.not_found`, other 4xx) is counted as `mails.target_unreadable`; an answer of unexpected form
+is the report error `snapshot.malformed` in `simulate` and stops `apply` with it (exit 3).
+
+### `POST /v1/objects/batch` (attachments)
+
+The ids above in batches of 200. From each object:
+
+| Field | Use |
+|---|---|
+| `id` | document id |
+| `parts[].attributes.contentHash` | `sha256:<hex>` (case ignored) → the hash compared with the local file; another prefix → `target_attachments.unhashed`; missing → `content.sha256` is used |
+| `content.mediaType` | the stage family (parameters and case ignored) |
+| `texts` | `dms:md` present → `texts.already_text`, nothing is sent |
+
+Ids in `missing` are counted as `target_attachments.missing`.
+
+### `dms:render` for an attachment
+
+```json
+{"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<texts.attachments.tool>",
+ "toolVersion": "<texts.attachments.tool_version, when set>", "chars": 1234, "md": "<Markdown>",
+ "note": "imported", "mdplain": "<plain text, dms 0.4.x only>", "contentHash": "sha256:<hex, dms 0.5.x only>"}
+```
+
+`contentHash` is the SHA-256 of the local file, which equals the document's `contentHash` (that is how
+the pair was made). Idempotency key: `op_key("mail-texts", tenant, document id, sha256, "render", "", "")`.
+The answers and results are listed in
+[../operator/running.md](../operator/running.md#which-mail-which-document-which-text); a success with
+`done` is booked as `done`, `dms.content_changed` as a rejected text.
 
 ## Error classes and retries
 

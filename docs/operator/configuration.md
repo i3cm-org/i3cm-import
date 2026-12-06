@@ -137,6 +137,55 @@ The general rules above apply. `config_sha256` is computed the same way, **witho
 | `limits.max_bytes` | integer | no | `0` (none) | upper bound of bytes uploaded by one run; `--max-bytes` likewise |
 | `limits.max_original_bytes` | integer | no | `16777216` (16 MiB) | 1 to 16 MiB: larger originals are `skipped:too_large` |
 | `limits.max_open_uploads`, `limits.report_max_age_h`, `limits.drift_percent` | integer | no | `80`, `12`, `5` | as for `scan` |
+| `texts.attachments` | mapping | for `mail texts` | none | where the texts already made for attachments lie and how to read them; see [Texts for mail attachments](#texts-for-mail-attachments). Part of `config_sha256` only when present |
+
+### Texts for mail attachments
+
+`mail texts` ([running.md](running.md#texts-for-mail-attachments)) reads, in every mail directory,
+the directory `texts.attachments.dir`. Each regular file there is an attachment, the response of an
+attachment (`<name><response_suffix>` beside a file `<name>`), or an ignored derived file (a name
+ending in one of `ignore_suffixes`); directories and symbolic links are counted and never followed.
+A response is a JSON document; the pointers say where the Markdown and the outcome lie in it.
+
+| Key | Type | Required | Default | Validation |
+|---|---|---|---|---|
+| `texts.attachments.dir` | string | no | `attachments` | plain file name; not `source.original` or `source.metadata` |
+| `texts.attachments.response_suffix` | string | no | `.json` | end of a response file's name, at most 64 bytes, no `/` |
+| `texts.attachments.md_pointer` | pointer | yes | — | JSON pointer to the Markdown (a string) |
+| `texts.attachments.status_pointer` | pointer | no | none | JSON pointer to the outcome; when set, a response is usable only when the value there is the string `ok_status` |
+| `texts.attachments.ok_status` | string | with `status_pointer` | — | the value of success; required exactly when `status_pointer` is set |
+| `texts.attachments.errors_pointer` | pointer | no | none | JSON pointer to the errors of the conversion; a response is usable only when nothing is there, or an empty list or string |
+| `texts.attachments.tool` | string | yes | — | sent as `tool` with `dms:render`; at most 200 bytes |
+| `texts.attachments.tool_version` | string | no | none | sent as `toolVersion` when set; at most 200 bytes |
+| `texts.attachments.ignore_suffixes` | list of strings | no | `[]` | ends of names of other derived files; counted per suffix, never read; not equal to `response_suffix` |
+| `texts.attachments.stages` | mapping | no | `{}` | media type (lower case, without parameters) → stage family of `dms:render`: `docling`, `ocr`, `convert`, `text`, or `none` (no text for that type). Without an entry, PDF and the Office Open XML formats (`.docx`, `.xlsx`, `.pptx` types) go to `docling` and every other type is counted as `stage_unsupported` |
+| `texts.attachments.max_response_bytes` | integer | no | `4194304` (4 MiB) | 1 to 16 MiB: larger response files are `too_large` |
+
+A response is usable when it is JSON, the status and errors pointers (when set) say success, and the
+Markdown is not empty (also after reduction to plain text), holds no `data:` address and no image
+reference (`![`). Otherwise its reason is counted: `unreadable`, `too_large`, `not_json`, `status`,
+`errors`, `empty`, `data_image`, `image_ref`; an attachment without a response counts as
+`no_response`.
+
+Example for the JSON answer of docling-serve (`{document: {md_content, …}, status, errors, …}`), with
+the response stored as `<name>.md` beside each attachment and two other derived files:
+
+```yaml
+texts:
+  attachments:
+    dir: attachments
+    response_suffix: ".md"
+    md_pointer: /document/md_content
+    status_pointer: /status
+    ok_status: success
+    errors_pointer: /errors
+    tool: docling-serve
+    ignore_suffixes: ["-import.md", ".error.md"]
+```
+
+Texts a document converter made for images are sent only with an explicit `stages` entry, for
+example `stages: { image/jpeg: ocr }`; the `dms` module takes images only in the OCR family, so such
+an entry records the text under that family.
 
 ### Map lines
 

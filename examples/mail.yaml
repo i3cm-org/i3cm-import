@@ -50,3 +50,24 @@ limits:
   max_open_uploads: 80
   report_max_age_h: 12
   drift_percent: 5
+# optional, for `mail texts`: Markdown already made for the attachments of each mail directory.
+# Per attachment `<name>` in `<mail directory>/<dir>/` a response file `<name><response_suffix>`
+# holds the JSON answer of a document converter; the pointers say where the Markdown and the
+# outcome lie in it. The values below fit the answer form of docling-serve.
+texts:
+  attachments:
+    dir: attachments
+    response_suffix: ".md"
+    md_pointer: /document/md_content
+    status_pointer: /status
+    ok_status: success
+    errors_pointer: /errors
+    tool: docling-serve
+    # tool_version: "1.0.0"
+    # other derived files beside the attachments: counted, never read
+    ignore_suffixes: ["-import.md", ".error.md"]
+    # media type → stage family of dms:render (docling, ocr, convert, text, none); PDF and the
+    # Office Open XML formats go to docling without an entry. Texts made by docling for images
+    # are sent only with an explicit entry such as:
+    # stages: { image/jpeg: ocr, image/png: ocr }
+    max_response_bytes: 4194304

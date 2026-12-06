@@ -154,6 +154,10 @@ pub struct Fake {
     pub mail_sha: BTreeMap<String, String>,
     /// Archive PDFs stored through `mail:storeArchivePdf`: mail id → archive PDF id.
     pub archive_pdfs: BTreeMap<String, String>,
+    /// Ids at named reference ends other than `room`: (object id, end) → ids, in order.
+    pub ends: HashMap<(String, String), Vec<String>>,
+    /// `dms:render` follows the contract of `dms` 0.5 (no `mdplain`, `contentHash` required).
+    pub render_v05: bool,
 }
 
 /// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
@@ -267,6 +271,8 @@ impl Mock {
             ticket_data: BTreeMap::new(),
             mail_sha: BTreeMap::new(),
             archive_pdfs: BTreeMap::new(),
+            ends: HashMap::new(),
+            render_v05: false,
         };
         Mock {
             fake: RefCell::new(fake),
@@ -346,6 +352,21 @@ impl Mock {
         };
         let obj = object_view(id, room, "mail:Mail", "mail", attrs, Value::Null, json!([]));
         self.fake.borrow_mut().objects.insert(id.to_string(), obj);
+    }
+
+    /// Adds an attachment (`mail:MailAttachment`, a `dms:Document`) of `mail` living in `room`, with
+    /// the content hash `sha256:<sha256>` and the media type.
+    pub fn add_attachment(&self, mail: &str, id: &str, room: &str, sha256: &str, media_type: &str, has_md: bool) {
+        let attrs = json!({"contentHash": format!("sha256:{sha256}"), "title": "attachment", "mail": mail, "inline": false});
+        let content = json!({"sha256": sha256, "size": 1, "mediaType": media_type, "filename": "attachment"});
+        let texts = if has_md { json!(["dms:md"]) } else { json!([]) };
+        let mut obj = object_view(id, room, "mail:MailAttachment", "attachment", attrs, content, texts);
+        if let Some(t) = obj["types"].as_array_mut() {
+            t.push(json!({"type": "dms:Document", "implied": true, "displayName": "attachment", "displayDescription": ""}));
+        }
+        let mut f = self.fake.borrow_mut();
+        f.objects.insert(id.to_string(), obj);
+        f.ends.entry((mail.to_string(), "attachments".to_string())).or_default().push(id.to_string());
     }
 
     /// Mails created by `mail:import`, in order.
@@ -644,6 +665,23 @@ impl Fake {
                     Some(room) => json_response(200, json!([{"id": room, "displayName": "room", "types": ["base:Room"]}])),
                     None => json_response(200, json!([])),
                 }
+            }
+            ("GET", ["v1", "objects", id, "ends", end]) => {
+                let Some(all) = self.ends.get(&(id.to_string(), end.to_string())) else {
+                    return match self.objects.get(*id) {
+                        Some(_) => json_response(200, json!([])),
+                        None => error_response(404, "object.not_found", json!({})),
+                    };
+                };
+                let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
+                let offset: usize = q.get("offset").and_then(|l| l.parse().ok()).unwrap_or(0);
+                let page: Vec<Value> = all
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|i| json!({"id": i, "displayName": "attachment", "types": ["mail:MailAttachment"]}))
+                    .collect();
+                json_response(200, Value::Array(page))
             }
             ("GET", ["v1", "types", t, "objects"]) => {
                 let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100);
@@ -1005,7 +1043,22 @@ impl Fake {
             return error_response(400, "dms.bad_params", json!({}));
         }
         let md = body["md"].as_str().unwrap_or("");
-        let mdplain = body["mdplain"].as_str().unwrap_or("");
+        let mdplain = if self.render_v05 {
+            // dms 0.5: derives mdplain itself and checks the content hash of the document as read
+            if body.get("mdplain").is_some() {
+                return error_response(400, "dms.bad_params", json!({}));
+            }
+            let have = obj["parts"]
+                .as_array()
+                .and_then(|ps| ps.iter().find_map(|p| p.pointer("/attributes/contentHash").and_then(Value::as_str)))
+                .unwrap_or("");
+            if body["contentHash"].as_str() != Some(have) {
+                return error_response(409, "dms.content_changed", json!({}));
+            }
+            md.to_string()
+        } else {
+            body["mdplain"].as_str().unwrap_or("").to_string()
+        };
         if md.is_empty() || mdplain.is_empty() {
             return error_response(422, "dms.render_ok_without_texts", json!({}));
         }
@@ -1013,7 +1066,7 @@ impl Fake {
             return error_response(422, "dms.md_inline_image", json!({}));
         }
         obj["texts"] = json!(["dms:md"]);
-        self.md.insert(id.clone(), (md.to_string(), mdplain.to_string()));
+        self.md.insert(id.clone(), (md.to_string(), mdplain));
         json_response(200, json!({"id": id, "tries": 1}))
     }
 }

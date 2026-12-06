@@ -312,6 +312,19 @@ impl State {
         Ok(n as u64)
     }
 
+    /// Number of entries whose key starts with `prefix` and whose text was stored (`ok`, `done`).
+    pub fn texts_stored(&self, prefix: &str) -> Result<u64, Fail> {
+        let n: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE substr(key, 1, length(?1)) = ?1 AND text_result IN ('ok', 'done')",
+                [prefix],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        Ok(n as u64)
+    }
+
     /// Writes all fields of an entry.
     pub fn put(&self, e: &Entry) -> Result<(), Fail> {
         self.db

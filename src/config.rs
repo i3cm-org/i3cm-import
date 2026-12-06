@@ -642,6 +642,67 @@ pub struct MailTarget {
     pub ticket_param: Option<String>,
 }
 
+/// Default for `texts.attachments.max_response_bytes`.
+pub const RESPONSE_MAX_DEFAULT: u64 = 4 * 1024 * 1024;
+
+/// The stage families `dms:render` knows; `none` in `stages` switches a media type off.
+pub const STAGE_NAMES: [&str; 5] = ["docling", "ocr", "convert", "text", "none"];
+
+/// `texts.attachments` of a mail configuration: where the texts already made for the attachments
+/// of a mail directory lie and how to read them (`mail texts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentTexts {
+    /// Name of the directory inside a mail directory that holds the attachment files.
+    pub dir: String,
+    /// End of the name of a response file: `<attachment name><suffix>`.
+    pub response_suffix: String,
+    /// JSON pointers into a response file.
+    pub md_pointer: String,
+    pub status_pointer: Option<String>,
+    /// The value at `status_pointer` that means success.
+    pub ok_status: Option<String>,
+    pub errors_pointer: Option<String>,
+    /// `tool` and `toolVersion` of the render request.
+    pub tool: String,
+    pub tool_version: Option<String>,
+    /// Ends of file names in the attachment directory that are neither attachments nor responses
+    /// (other derived files); counted, never read.
+    pub ignore_suffixes: Vec<String>,
+    /// Media type (lower case, without parameters) → stage, added to or replacing the built-in
+    /// table; `none` switches a media type off.
+    pub stages: BTreeMap<String, String>,
+    pub max_response_bytes: u64,
+}
+
+impl AttachmentTexts {
+    /// The stage for a media type: the configured table first, then the built-in one (`docling` for
+    /// PDF and the Office Open XML formats); `None`: no stage fits.
+    pub fn stage_for(&self, media_type: &str) -> Option<&str> {
+        const BUILT_IN: [&str; 4] = [
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ];
+        let mt = media_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        match self.stages.get(&mt) {
+            Some(s) if s == "none" => None,
+            Some(s) => Some(s.as_str()),
+            None if BUILT_IN.contains(&mt.as_str()) => Some("docling"),
+            None => None,
+        }
+    }
+
+    fn canonical(&self) -> Json {
+        json!({
+            "dir": self.dir, "response_suffix": self.response_suffix, "md_pointer": self.md_pointer,
+            "status_pointer": self.status_pointer, "ok_status": self.ok_status, "errors_pointer": self.errors_pointer,
+            "tool": self.tool, "tool_version": self.tool_version, "ignore_suffixes": self.ignore_suffixes,
+            "stages": self.stages, "max_response_bytes": self.max_response_bytes,
+        })
+    }
+}
+
 /// A checked mail configuration with defaults resolved.
 #[derive(Clone, Debug)]
 pub struct MailConfig {
@@ -653,6 +714,100 @@ pub struct MailConfig {
     pub state_dir: PathBuf,
     pub report_dir: PathBuf,
     pub limits: MailLimits,
+    /// `texts.attachments`, for `mail texts`.
+    pub texts: Option<AttachmentTexts>,
+}
+
+/// Reads `texts.attachments`.
+fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<AttachmentTexts, Fail> {
+    n.allow(&[
+        "dir",
+        "response_suffix",
+        "md_pointer",
+        "status_pointer",
+        "ok_status",
+        "errors_pointer",
+        "tool",
+        "tool_version",
+        "ignore_suffixes",
+        "stages",
+        "max_response_bytes",
+    ])?;
+    let dir = n.str_opt("dir")?.unwrap_or_else(|| "attachments".to_string());
+    if !plain_name(&dir) || dir == original || dir == metadata {
+        return Err(invalid(&n.key("dir")));
+    }
+    let suffix_ok = |s: &str| !s.is_empty() && s.len() <= 64 && !s.contains('/') && !s.chars().any(char::is_control);
+    let response_suffix = n.str_opt("response_suffix")?.unwrap_or_else(|| ".json".to_string());
+    if !suffix_ok(&response_suffix) {
+        return Err(invalid(&n.key("response_suffix")));
+    }
+    let ptr_opt = |k: &str| -> Result<Option<String>, Fail> {
+        match n.str_opt(k)? {
+            Some(p) if !is_pointer(&p) => Err(invalid(&n.key(k))),
+            x => Ok(x),
+        }
+    };
+    let md_pointer = ptr_opt("md_pointer")?.ok_or_else(|| invalid(&n.key("md_pointer")))?;
+    let status_pointer = ptr_opt("status_pointer")?;
+    let ok_status = n.str_opt("ok_status")?;
+    if status_pointer.is_some() != ok_status.is_some() {
+        return Err(invalid(&n.key(if status_pointer.is_some() { "ok_status" } else { "status_pointer" })));
+    }
+    let errors_pointer = ptr_opt("errors_pointer")?;
+    let text_ok = |s: &str| s.len() <= 200 && !s.chars().any(char::is_control);
+    let tool = n.str_req("tool")?;
+    if !text_ok(&tool) {
+        return Err(invalid(&n.key("tool")));
+    }
+    let tool_version = n.str_opt("tool_version")?;
+    if tool_version.as_deref().is_some_and(|v| !text_ok(v)) {
+        return Err(invalid(&n.key("tool_version")));
+    }
+    let mut ignore_suffixes = Vec::new();
+    if let Some(v) = n.get("ignore_suffixes") {
+        let seq = v.as_sequence().ok_or_else(|| invalid(&n.key("ignore_suffixes")))?;
+        for (i, e) in seq.iter().enumerate() {
+            let s = e
+                .as_str()
+                .filter(|s| suffix_ok(s) && *s != response_suffix)
+                .ok_or_else(|| invalid(&format!("{}[{i}]", n.key("ignore_suffixes"))))?;
+            ignore_suffixes.push(s.to_string());
+        }
+    }
+    let mut stages = BTreeMap::new();
+    if let Some(m) = n.node("stages")? {
+        for (k, v) in m.map {
+            let (Some(k), Some(v)) = (k.as_str(), v.as_str()) else {
+                return Err(invalid(&m.key("(entry)")));
+            };
+            let mt = k.trim().to_ascii_lowercase();
+            let valid_mt = mt.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('/'))
+                && mt.chars().all(|c| c.is_ascii_alphanumeric() || "/.+-_".contains(c));
+            if !valid_mt || !STAGE_NAMES.contains(&v) {
+                return Err(invalid(&m.key(k)));
+            }
+            stages.insert(mt, v.to_string());
+        }
+    }
+    let max_response_bytes = match n.u64_opt("max_response_bytes")? {
+        None => RESPONSE_MAX_DEFAULT,
+        Some(x) if x == 0 || x > TEXT_MAX_LIMIT => return Err(invalid(&n.key("max_response_bytes"))),
+        Some(x) => x,
+    };
+    Ok(AttachmentTexts {
+        dir,
+        response_suffix,
+        md_pointer,
+        status_pointer,
+        ok_status,
+        errors_pointer,
+        tool,
+        tool_version,
+        ignore_suffixes,
+        stages,
+        max_response_bytes,
+    })
 }
 
 /// A plain file name: not empty, no `/`, not `.` or `..`.
@@ -681,6 +836,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
         "state_dir",
         "report_dir",
         "limits",
+        "texts",
     ])?;
     match root.req("version")? {
         Value::Number(n) if n.as_u64() == Some(1) => {}
@@ -921,6 +1077,17 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
         }
     }
 
+    let texts = match root.node("texts")? {
+        None => None,
+        Some(t) => {
+            t.allow(&["attachments"])?;
+            match t.node("attachments")? {
+                Some(a) => Some(attachment_texts(&a, &original, &metadata)?),
+                None => None,
+            }
+        }
+    };
+
     Ok(MailConfig {
         target: MailTarget {
             server,
@@ -943,6 +1110,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
         state_dir,
         report_dir,
         limits,
+        texts,
     })
 }
 
@@ -975,7 +1143,7 @@ impl MailConfig {
     /// (`limits.max_mails`, `limits.max_bytes`) and without `approval`; keys are sorted.
     pub fn canonical(&self) -> Json {
         let t = &self.target;
-        json!({
+        let mut v = json!({
             "version": 1,
             "kind": "mail",
             "target": {"server": t.server, "tenant": t.tenant, "token_file": t.token_file.to_string_lossy(), "ticket_param": t.ticket_param},
@@ -997,7 +1165,12 @@ impl MailConfig {
                 "report_max_age_h": self.limits.report_max_age_h,
                 "drift_percent": self.limits.drift_percent,
             },
-        })
+        });
+        // only when set, so that configurations without it keep their `config_sha256`
+        if let Some(a) = &self.texts {
+            v["texts"] = json!({"attachments": a.canonical()});
+        }
+        v
     }
 
     /// `config_sha256`: SHA-256 over [`MailConfig::canonical`].

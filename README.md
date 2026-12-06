@@ -13,7 +13,9 @@ adaptation to `dms` 0.5 is planned, not built (see below).
 **Mails:** mails from mirror trees are imported into mailboxes of the `mail` module through
 `mail:import`, after the owner of the mail approved a folder → mailbox mapping. Duplicates are
 predicted from a key table made by an external tool (or left to the kernel), and existing archive
-PDFs of the mails can be carried over instead of being rendered again.
+PDFs of the mails can be carried over instead of being rendered again. Texts a document converter
+already made for the attachments of a mail are attached to the attachment documents that have none
+(`mail texts`), paired only by content hash.
 
 Every import runs as `check` → `simulate` (report) → `apply`.
 
@@ -25,6 +27,9 @@ i3cm-import mail check    --config FILE
 i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]] [--only ACCOUNT]
 i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
                           [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
+i3cm-import mail texts simulate --config FILE [--keys FILE] [--only ACCOUNT]
+i3cm-import mail texts apply    --config FILE [--keys FILE] [--only ACCOUNT] [--retry-rejected]
+                                [--max-docs N] [--max-bytes N]
 ```
 
 `simulate` and `apply` take `--rehash` to ignore the hash cache of the state for one run.
@@ -83,10 +88,11 @@ step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant e
 `apply` until the tool is adapted, or import the scans without text sources; a later run with text
 sources (after the adaptation) attaches texts to the documents this tool created, as long as they
 have no text ([docs/decisions/0027](docs/decisions/0027-late-texts-for-own-documents.md)). See
-[docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md).
+[docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md). `mail texts`
+already chooses the request form by the `dms` version (0.4.x and 0.5.x).
 
 The mail commands are described in [docs/operator/running.md](docs/operator/running.md#mail-import);
-their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026).
+their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026, 0028).
 
 `publish = false` in `Cargo.toml`: the crate is distributed as a program from this repository, not
 through crates.io (it also depends on a git revision, which crates.io does not accept).

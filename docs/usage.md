@@ -70,3 +70,18 @@ line per account (`{ source: "current/alice/*", mailbox: <id> }`), more specific
 
 Imported mails are frozen under kernel 0.12 and cannot be removed. Details:
 [operator/running.md](operator/running.md#mail-import).
+
+## Texts for mail attachments
+
+When the mirror holds the attachment files of each mail with a text a document converter already
+made for them, add `texts.attachments` to the mail configuration (see
+[operator/configuration.md](operator/configuration.md#texts-for-mail-attachments); the example in
+[../examples/mail.yaml](../examples/mail.yaml) fits the JSON answer of docling-serve). Then:
+
+1. `mail texts simulate` (with `--keys FILE` when mails were imported by another importer); read the
+   report `mail-texts-simulate-<time>.md`: `errors` empty, `pairing`, `texts.would_write`.
+2. `mail texts apply --max-docs 20`, then `mail texts apply`.
+
+Files and documents are paired only by the SHA-256 of the bytes; only attachment documents without a
+text get one, and images only with a configured `stages` entry. Details:
+[operator/running.md](operator/running.md#texts-for-mail-attachments).

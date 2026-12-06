@@ -1,6 +1,8 @@
-//! Commands for mails from mirror trees: `check`, `simulate`, `apply`.
+//! Commands for mails from mirror trees: `check`, `simulate`, `apply`, and `texts` (Markdown
+//! already made for mail attachments).
 
 mod apply;
+mod texts;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -61,11 +63,28 @@ pub struct ApplyOpts {
     pub only: Option<String>,
 }
 
+/// Options of `mail texts simulate` and `mail texts apply` (the run options apply only to `apply`).
+#[derive(Clone, Debug, Default)]
+pub struct TextsOpts {
+    pub keys: Option<PathBuf>,
+    /// Only the mails of this account (the first level below a mirror root).
+    pub only: Option<String>,
+    pub retry_rejected: bool,
+    /// Send at most N texts in this run.
+    pub max_docs: Option<u64>,
+    /// Send at most N bytes of Markdown in this run.
+    pub max_bytes: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Command {
     Check,
     Simulate(SimulateOpts),
     Apply(ApplyOpts),
+    /// `mail texts simulate`.
+    TextsSimulate(TextsOpts),
+    /// `mail texts apply`.
+    TextsApply(TextsOpts),
 }
 
 /// Runs a mail command; returns the exit code.
@@ -243,7 +262,9 @@ pub(crate) struct Remote {
     pub rooms: BTreeMap<String, String>,
 }
 
-fn remote_checks(c: &Client<'_>, cfg: &MailConfig) -> Result<Remote, Fail> {
+/// `need_upload`: the command uploads (`mail:import`); on the ticket path its parameter name must be
+/// configured then. `mail texts` uploads nothing.
+fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<Remote, Fail> {
     let api = KernelApi { c };
     let found = kernel_checks(c, &cfg.target.server, &cfg.target.tenant)?;
     if !found.has("mail", &["import"]) {
@@ -254,6 +275,7 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig) -> Result<Remote, Fail> {
     let upload = if found.tickets {
         match &cfg.target.ticket_param {
             Some(p) => UploadPath::V012 { param: p.clone() },
+            None if !need_upload => UploadPath::V012 { param: "none".to_string() },
             None => return Err(Fail::new("upload.param_unknown")),
         }
     } else {
@@ -284,17 +306,30 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
         Command::Check => (None, None),
         Command::Simulate(o) => (o.keys.as_deref(), o.only.as_deref()),
         Command::Apply(o) => (o.keys.as_deref(), o.only.as_deref()),
+        Command::TextsSimulate(o) | Command::TextsApply(o) => (o.keys.as_deref(), o.only.as_deref()),
     };
     let local = local_checks(env, config, keys, only)?;
-    if let Command::Apply(o) = cmd {
-        if o.archive_only && local.cfg.source.archive_pdf.is_none() {
-            return Err(Fail::new("config.invalid").at("source.archive_pdf"));
+    match cmd {
+        Command::Apply(o) => {
+            if o.archive_only && local.cfg.source.archive_pdf.is_none() {
+                return Err(Fail::new("config.invalid").at("source.archive_pdf"));
+            }
+            approval(&local)?;
         }
-        approval(&local)?;
+        Command::TextsSimulate(_) | Command::TextsApply(_) => {
+            if local.cfg.texts.is_none() {
+                return Err(Fail::new("config.invalid").at("texts.attachments"));
+            }
+            if matches!(cmd, Command::TextsApply(_)) {
+                approval(&local)?;
+            }
+        }
+        _ => {}
     }
+    let texts = matches!(cmd, Command::TextsSimulate(_) | Command::TextsApply(_));
     let transport = (env.connect)(&local.cfg.target.server);
     let client = Client::new(&*transport, local.token.clone(), &*env.clock, &env.log);
-    let remote = remote_checks(&client, &local.cfg)?;
+    let remote = remote_checks(&client, &local.cfg, !texts)?;
     match cmd {
         Command::Check => {
             print_check(&env.log, &local, &remote);
@@ -302,6 +337,8 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
         }
         Command::Simulate(o) => simulate(env, &client, &local, &remote, o),
         Command::Apply(o) => apply::apply(env, &client, &local, &remote, o),
+        Command::TextsSimulate(o) => texts::run(env, &client, &local, &remote, o, false),
+        Command::TextsApply(o) => texts::run(env, &client, &local, &remote, o, true),
     }
 }
 
@@ -694,7 +731,9 @@ pub(crate) struct ArchiveTally {
     pub too_large: u64,
 }
 
-/// `with_dups`: also record duplicates in the state (apply with `--upload-all`).
+/// `with_dups`: also record duplicates in the state (apply with `--upload-all`). `record`: record
+/// new mails in the state at all (`mail texts` records none).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn classify(
     env: &Env,
     api: &dyn Api,
@@ -703,6 +742,7 @@ pub(crate) fn classify(
     state: &State,
     keys: Option<&Keys>,
     with_dups: bool,
+    record: bool,
 ) -> Result<Classified, Fail> {
     let cfg = &local.cfg;
     let guard = local.guard();
@@ -844,11 +884,12 @@ pub(crate) fn classify(
                 }
             }
             let status = status.unwrap_or(Status::Skipped("unreadable"));
-            let record = match &status {
-                Status::New { .. } => true,
-                Status::DuplicateSource | Status::DuplicateMailbox => with_dups,
-                _ => false,
-            };
+            let record = record
+                && match &status {
+                    Status::New { .. } => true,
+                    Status::DuplicateSource | Status::DuplicateMailbox => with_dups,
+                    _ => false,
+                };
             if record && let Some(h) = &sha {
                 state.insert_seen(&Entry {
                     key: format!("{h}|{mailbox}"),
@@ -1152,7 +1193,7 @@ fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts
     let keys = load_keys(local)?;
     let state = open_state(env, local)?;
     let api = KernelApi { c: client };
-    let c = classify(env, &api, local, remote, &state, keys.as_ref(), false)?;
+    let c = classify(env, &api, local, remote, &state, keys.as_ref(), false, true)?;
     let report = report_base(
         env,
         "mail simulate",

@@ -31,7 +31,8 @@ Where to start, by what you want to do:
 | `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | built and tested against the fake kernel; not yet run against a live kernel |
 | `mail apply`: import mails into mailboxes through `mail:import`, after an approved folder → mailbox mapping; carry archive PDFs over through `mail:storeArchivePdf` | built and tested against the fake kernel; not yet run against a live kernel |
 | Hash cache in the state (scan and mail) | built ([decisions/0025](decisions/0025-hash-cache-in-the-state.md)) |
-| Texts for mail attachments and for documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
+| `mail texts simulate` and `mail texts apply`: texts already made for mail attachments, attached to the attachment documents without a text, paired by content hash ([decisions/0028](decisions/0028-texts-for-mail-attachments.md)) | built and tested against the fake kernel; not yet run against a live kernel |
+| Texts for other documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
 
 **Neither upload path has been run against a live kernel yet.** Everything marked "built" is
 verified by the test suite against a fake kernel only; runs against live kernels (0.11 and a kernel

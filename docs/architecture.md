@@ -31,6 +31,7 @@ flowchart LR
   Tool -->|"file bytes"| Up
   Tool -->|"dms:import, dms:render"| DMS
   Tool -->|"mail:import, mail:storeArchivePdf"| MAIL
+  Tool -->|"dms:render (mail texts)"| DMS
 ```
 
 The source of the mail commands is one or more mirror trees
@@ -41,7 +42,7 @@ optionally an archive PDF) and, for duplicate prediction, a key table made by an
 
 | Module | Responsibility |
 |---|---|
-| `main.rs` | Command line (`clap`): `scan check|simulate|apply`, `mail check|simulate|apply` and their flags; maps the result to the exit code. |
+| `main.rs` | Command line (`clap`): `scan check|simulate|apply`, `mail check|simulate|apply`, `mail texts simulate|apply` and their flags; maps the result to the exit code. |
 | `config` | Reads and checks `import.yaml`: fixed keys, unknown keys are errors, defaults resolved, `~` expanded. Computes `config_sha256` over a canonical form (run limits excluded). Errors name the key path, never a value. |
 | `paths` | Path resolution (`realpath`, also for paths that do not exist yet), the overlap guard between output and source paths, salted path hashes. |
 | `source` | The read-only walk: `lstat` per entry, symbolic links never followed, files opened only through one function (`O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC`, `O_NOATIME` where permitted); SHA-256 of each file and the identity and times used by the hash cache. |
@@ -56,7 +57,8 @@ optionally an archive PDF) and, for duplicate prediction, a key table made by an
 | `mirror` | Listing of mirror trees (two levels: account, folder) and the walk of a folder to its mail directories; opens no file. |
 | `mailmap` | Which `map` line applies to a folder (fewest `*` wins; ties are errors) and what follows from it (mapped, skip, excluded, unmapped). |
 | `keys` | Reads the key table; the normalised form of duplicate keys. |
-| `mail` | The mail commands: local and kernel checks, the mailbox checks, the mail snapshot, metadata (flags, received time), classification, the count report and the mapping table. `mail::apply` holds the approval, the per-mail import and the archive step. |
+| `mail` | The mail commands: local and kernel checks, the mailbox checks, the mail snapshot, metadata (flags, received time), classification, the count report and the mapping table. `mail::apply` holds the approval, the per-mail import and the archive step; `mail::texts` the text step for attachments (listing of the attachment directory, response files, pairing by hash, `dms:render`). |
+| `render` | The form of a `dms:render` request by the `dms` version (0.4.x with `mdplain`, 0.5.x with `contentHash`); used by `mail texts`. |
 | `scan` | The commands: local checks, kernel checks (with detection of the upload path), the target snapshot, the walk-hash-classify step shared by `simulate` and `apply`, the report. `scan::apply` holds the per-entry state machine. |
 | `report` | Writes reports as JSON and Markdown (files 600 in a directory 700); finds the latest simulate report. |
 | `log` | The event log on stderr (one line per event, never paths, file names, tokens or kernel texts), command output on stdout, progress lines, the clock (a mock clock in tests). |
@@ -340,4 +342,11 @@ the state, the report writer and the per-entry upload step (`engine::Core`). Wha
 
 Trash, junk, drafts and spam stay an open question
 ([0016](decisions/0016-folder-exclusions-and-spam.md)); the switches are built and off by default.
-Texts for attachments remain a later step ([0018](decisions/0018-texts-for-attachments-later-step.md)).
+Texts for attachments are a separate command pair, `mail texts simulate|apply`
+([0028](decisions/0028-texts-for-mail-attachments.md)): it reuses the walk and classification of the
+mail commands (without recording anything for the import), finds the target mail through the state or
+the key table, reads the mail's attachment documents (reference end `attachments`, batch reads), pairs
+local attachment files with documents only by SHA-256 = `contentHash`, and sends the Markdown of a
+usable response file through `dms:render` (`outcome: ok`) to documents without a text. Its state
+entries (`text|<sha256>|<document id>`) live in the mail state and never count for the rules of
+`mail apply`.

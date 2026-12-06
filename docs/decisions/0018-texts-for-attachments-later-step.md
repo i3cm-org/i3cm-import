@@ -1,6 +1,7 @@
 # 0018 — Texts for mail attachments and for documents already in the target, and replacing texts, are a separate later step
 
-- Status: proposed (planned for a later version)
+- Status: proposed; the step for mail attachments is built by [0028](0028-texts-for-mail-attachments.md)
+  (texts for other documents already in the target and replacing texts stay open)
 - Date: 2026-12-06
 
 ## Context

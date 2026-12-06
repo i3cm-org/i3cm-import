@@ -55,6 +55,15 @@ All notable changes to this project are documented in this file. The format foll
   bound follow the restricted set, and `apply --only` takes only a report made with the same
   `--only`.
 
+- `mail texts simulate` and `mail texts apply`: Markdown a document converter already made for the
+  attachments of a mail directory is attached to the attachment documents of the mail through
+  `dms:render`, only to documents without a text, paired only by SHA-256 = `contentHash`; mails come
+  from the state of the mail import or, with `--keys`, from the key table; `texts.attachments`
+  configures the attachment directory, the response suffix, JSON pointers for Markdown, status and
+  errors, ignored derived files and stage families per media type; `--only`, `--max-docs`,
+  `--max-bytes`, `--retry-rejected`; the request form follows the `dms` version (0.4.x and 0.5.x;
+  `texts.render_contract_unknown` otherwise) (decision 0028).
+
 ### Fixed
 
 - Text sources whose sidecars are named `<stem>.docling.json` beside `<stem>.md` found no text at
@@ -67,6 +76,10 @@ All notable changes to this project are documented in this file. The format foll
   kernel only.
 - The text step speaks the `dms:render` contract of `dms` 0.4.x (it sends `mdplain`, no
   `contentHash`). With `dms` 0.5.0 every text is refused with `dms.bad_params`; the adaptation is
-  planned. The text step of the ticket path is therefore not yet adapted to `dms` 0.5.
+  planned. The text step of the ticket path is therefore not yet adapted to `dms` 0.5. (`mail texts`
+  already speaks both forms.)
+- `mail texts`: images get a text only with a configured `stages` entry (the `dms` module takes
+  images only in the OCR family); attachments of nested mails and parts unpacked later by the module
+  have no file in the mirror and stay unpaired.
 - The mail commands are tested against the fake kernel only, like the upload paths.
 - `source.no_date: mtime` is built, but whether to use it is an open question (decision 0017).

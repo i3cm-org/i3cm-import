@@ -1,6 +1,7 @@
 # 0024 — The render contract follows the dms version
 
-- Status: proposed (adaptation to dms 0.5 planned, not built)
+- Status: proposed (built for `mail texts`, see [0028](0028-texts-for-mail-attachments.md); the scan
+  text step still speaks 0.4.x)
 - Date: 2026-12-06
 
 ## Context

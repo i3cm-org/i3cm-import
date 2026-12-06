@@ -44,7 +44,9 @@ Formatting follows `rustfmt.toml`. Clippy warnings fail the build.
 `src/transport/mock.rs` implements `Transport` with a small model of the kernel endpoints the tool
 uses: version, me, modules, uploads of kernel 0.11 (single, multipart, state, delete), upload tokens
 with sessions and pickup tickets, `dms:import` (duplicates per scan source, `duplicateOf`),
-`dms:render` (`dms.md_present`, `dms.md_inline_image`, …), mailboxes, `mail:import` (duplicate keys
+`dms:render` (`dms.md_present`, `dms.md_inline_image`, …; with `render_v05` the contract of `dms`
+0.5: no `mdplain`, `contentHash` checked, `dms.content_changed`), mailboxes, mail attachments with
+the reference end `attachments` (paged by `limit`/`offset`), `mail:import` (duplicate keys
 per room computed by `fake_mail_key`, `duplicateOf`, `mail.no_date`, warnings), `mail:storeArchivePdf`
 (`mail.not_waiting`, `mail.content_changed`, `mail.not_a_pdf`, `mail.kernel_too_old` before 0.11.1),
 objects, ends, lists and batch reads, and
@@ -63,7 +65,13 @@ Test functions are named after numbered cases (`case_NN_…`); a number may have
 Unnumbered functions cover findings of code reviews and later additions: the hash cache (scan and
 mail), the ticket path for mails, archive PDFs (follow the mails, backfill with `--archive-only`, a too
 old kernel, a missing profile), sidecar suffixes and sidecars without Markdown, and texts attached
-later to documents imported without one.
+later to documents imported without one. `tests/phase_d.rs` covers `mail texts`: pairing by hash only
+(a target document named like a local file but with other bytes stays unpaired), every reason a
+response is unusable, ignored derived files, mails found through the state and through the key table,
+read-only `simulate`, reports without names, the first-run bound and resuming, both `dms:render`
+forms (`dms` 0.4 and 0.5, the latter checked by the fake kernel), a configured image stage, an
+unknown `dms` version, rejected texts and `--retry-rejected`, `dms.md_present`, `--only`, the hash
+cache for attachments and three access denials in a row.
 
 | Cases | Topic |
 |---|---|

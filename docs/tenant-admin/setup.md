@@ -111,7 +111,13 @@ The mail commands need:
   that may write the mails) and a kernel from 0.11.1 on
   ([decisions/0026](../decisions/0026-archive-pdfs-carried-over.md));
 - on kernels with upload tickets: the name under which `mail:import` takes a ticket, for
-  `target.ticket_param`.
+  `target.ticket_param`;
+- for `mail texts` (texts for attachments,
+  [decisions/0028](../decisions/0028-texts-for-mail-attachments.md)): the `dms` module with `render`,
+  the right to read the mails and their attachments in the mailboxes' rooms, and a profile that may
+  report texts through `dms:render` on those attachment documents (under `dms` 0.5 on frozen
+  documents: the profile the module names for deriving texts; module behaviour, not verified by this
+  repository). An access denial counts as a rejected text; three in a row stop the run.
 
 Under kernel 0.12 imported mails are frozen and cannot be removed
 ([decisions/0015](../decisions/0015-mails-frozen-on-import.md)).

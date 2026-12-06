@@ -114,7 +114,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
 
     let keys = load_keys(local)?;
     let api = KernelApi { c: client };
-    let c = classify(env, &api, local, remote, &state, keys.as_ref(), opts.upload_all)?;
+    let c = classify(env, &api, local, remote, &state, keys.as_ref(), opts.upload_all, true)?;
     if c.snapshot.as_ref().is_some_and(|s| !s.errors.is_empty()) || !c.unreadable_dirs.is_empty() {
         return Err(Fail::new("apply.report_errors").at("snapshot"));
     }

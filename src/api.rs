@@ -370,6 +370,8 @@ pub trait Api {
     fn modules(&self) -> Result<Vec<ModuleInfo>, ApiError>;
     fn get_object(&self, id: &str) -> Result<Value, ApiError>;
     fn end_ids(&self, id: &str, end: &str) -> Result<Vec<String>, ApiError>;
+    /// Every id at a reference end, paged by `limit`/`offset` (at most 10 000).
+    fn end_ids_all(&self, id: &str, end: &str) -> Result<Vec<String>, ApiError>;
     fn list_ids(&self, type_name: &str, after: Option<&str>, limit: u32) -> Result<Vec<String>, ApiError>;
     /// At most 200 ids; ids in `missing` of the answer are left out.
     fn batch(&self, ids: &[String]) -> Result<Vec<Value>, ApiError>;
@@ -453,6 +455,29 @@ impl Api for KernelApi<'_> {
 
     fn end_ids(&self, id: &str, end: &str) -> Result<Vec<String>, ApiError> {
         ids_of(&self.c.get_json(&format!("/v1/objects/{id}/ends/{end}"), true)?)
+    }
+
+    fn end_ids_all(&self, id: &str, end: &str) -> Result<Vec<String>, ApiError> {
+        const PAGE: usize = 200;
+        let mut all = Vec::new();
+        loop {
+            let page = ids_of(
+                &self
+                    .c
+                    .get_json(&format!("/v1/objects/{id}/ends/{end}?limit={PAGE}&offset={}", all.len()), true)?,
+            )?;
+            let n = page.len();
+            if n > PAGE {
+                return Err(ApiError::malformed());
+            }
+            all.extend(page);
+            if n < PAGE {
+                return Ok(all);
+            }
+            if all.len() >= 10_000 {
+                return Err(ApiError::malformed());
+            }
+        }
     }
 
     fn list_ids(&self, type_name: &str, after: Option<&str>, limit: u32) -> Result<Vec<String>, ApiError> {

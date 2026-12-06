@@ -31,13 +31,14 @@ documents rely on are marked there with a line starting "Open question:".
 | [0015](0015-mails-frozen-on-import.md) | Mails are frozen on import under kernel 0.12; the import is irreversible | proposed (planned) |
 | [0016](0016-folder-exclusions-and-spam.md) | Trash, junk and drafts folders; spam is kept and hidden, mechanism undecided | open question (switches built) |
 | [0017](0017-mail-metadata-flags-and-dates.md) | Mail flags only from boolean true; received time only from configured pointers; mails without a date skipped | proposed (built); date policy open question |
-| [0018](0018-texts-for-attachments-later-step.md) | Texts for mail attachments and for documents already in the target, and replacing texts, are a separate later step | proposed (planned) |
+| [0018](0018-texts-for-attachments-later-step.md) | Texts for mail attachments and for documents already in the target, and replacing texts, are a separate later step | proposed; the step for mail attachments is built by 0028 |
 | [0019](0019-no-hash-cache-no-inventory.md) | No hash cache and no access to any holdings inventory; every run hashes the source again | superseded by 0025 (point 2, no inventory, stays) |
 | [0020](0020-fields-as-json-pointers.md) | Sidecar and metadata fields are JSON pointers in the configuration | accepted (built) |
 | [0021](0021-own-bound-on-open-uploads.md) | An own bound on open uploads in addition to the kernel's limits | accepted (built) |
 | [0022](0022-report-freshness-and-drift.md) | Report freshness and the drift rule between simulate and apply | accepted (built) |
 | [0023](0023-renderers-keep-running.md) | Text renderers keep running; five texts present on fresh documents stop the run | accepted (built) |
-| [0024](0024-render-contract-follows-dms-version.md) | The render contract follows the dms version | proposed (adaptation to dms 0.5 planned) |
+| [0024](0024-render-contract-follows-dms-version.md) | The render contract follows the dms version | proposed (built for `mail texts`; the scan text step still speaks 0.4.x) |
 | [0025](0025-hash-cache-in-the-state.md) | A hash cache in the state, keyed by size, times, device and inode; `--rehash` | accepted (built) |
 | [0026](0026-archive-pdfs-carried-over.md) | Archive PDFs of mails are carried over unchanged after the import; never replaced | accepted (built) |
 | [0027](0027-late-texts-for-own-documents.md) | A text that becomes usable later is attached to documents this tool created; sidecars without Markdown are counted | accepted (built) |
+| [0028](0028-texts-for-mail-attachments.md) | Existing texts are attached to mail attachments that have none, paired by content hash | accepted (built) |

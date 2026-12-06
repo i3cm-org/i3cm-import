@@ -15,6 +15,7 @@ pub mod mail;
 pub mod mailmap;
 pub mod mirror;
 pub mod paths;
+pub mod render;
 pub mod report;
 pub mod scan;
 pub mod source;

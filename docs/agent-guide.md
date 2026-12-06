@@ -54,6 +54,14 @@ After every kernel update run `scan check` again before the next `apply`.
 5. With `source.archive_pdf`, archive PDFs follow their mails; `mail apply --archive-only` carries
    them over to mails imported earlier (for example after `results.archive.stopped` named
    `mail.kernel_too_old` or `mail.not_archiver` and the cause was fixed).
+6. With `texts.attachments` in the configuration: `i3cm-import mail texts simulate --config FILE
+   [--keys FILE] [--only ACCOUNT]` pairs the attachment files of each mail directory with the
+   attachment documents of its mail (only by SHA-256 = `contentHash`) and writes
+   `mail-texts-simulate-<time>`; nothing is written to the target. Then `mail texts apply --max-docs 20`
+   (the first run needs a bound), then without the bound. It needs the approval of the mapping and a
+   fresh report of the same configuration and `--only`; it never replaces a text and sends images only
+   with a configured `stages` entry. With a `dms` version other than 0.4.x or 0.5.x it stops with
+   `texts.render_contract_unknown`.
 
 ## Exit codes
 
@@ -71,7 +79,7 @@ codes are listed here; the log line repeats explanation and remedy.
 
 The codes `config.map_ambiguous`, `config.map_unused`, `target.mailbox_not_readable`,
 `apply.first_run_unbounded`, `keys.invalid`, `mail.mapping_not_approved` and `mail.mapping_changed`
-belong to the mail commands. A report error (`snapshot.*`)
+belong to the mail commands; `texts.render_contract_unknown` to `mail texts`. A report error (`snapshot.*`)
 that occurs while `apply` draws the snapshot a second time stops the run with exit 3.
 
 | Code | Exit | Explanation | Remedy |
@@ -114,6 +122,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `response.malformed` | 3 | A successful kernel answer had an unexpected form (not JSON, a missing field, or cut off). | Check that the server runs a supported kernel version; report the log line to the kernel maintainers. |
 | `snapshot.malformed` | report error | A list or batch answer of the target snapshot had an unexpected form or paged inconsistently; the snapshot is incomplete. | Repeat simulate; if it stays, report it to the kernel maintainers. |
 | `snapshot.no_hash` | report error | A document in the room of the scan source has no contentHash. | Have the document clarified in the target; without the hash duplicates cannot be ruled out. |
+| `texts.render_contract_unknown` | 2 | The dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x). | Check the dms version with mail check; use a tool version that knows the contract. |
 
 ## Kernel errors during apply
 

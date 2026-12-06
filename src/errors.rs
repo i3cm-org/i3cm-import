@@ -272,6 +272,12 @@ pub const CODES: &[Code] = &[
         explanation: "A document in the room of the scan source has no contentHash.",
         remedy: "Have the document clarified in the target; without the hash duplicates cannot be ruled out.",
     },
+    Code {
+        id: "texts.render_contract_unknown",
+        severity: Exit2,
+        explanation: "The dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x).",
+        remedy: "Check the dms version with mail check; use a tool version that knows the contract.",
+    },
 ];
 
 /// The table entry of an own code.

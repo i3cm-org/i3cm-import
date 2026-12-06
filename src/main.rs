@@ -121,6 +121,43 @@ enum MailCmd {
         #[arg(long, conflicts_with = "upload_all")]
         archive_only: bool,
     },
+    /// Texts already made for mail attachments, attached to the attachment documents.
+    #[command(subcommand)]
+    Texts(TextsCmd),
+}
+
+#[derive(Args)]
+struct TextsCommon {
+    #[command(flatten)]
+    config: ConfigArg,
+    #[command(flatten)]
+    rehash: Rehash,
+    /// Key table, as for mail simulate: finds mails that another importer brought into the target.
+    #[arg(long, value_name = "FILE")]
+    keys: Option<PathBuf>,
+    /// Only this account (the first directory level below a mirror), in every mirror.
+    #[arg(long, value_name = "ACCOUNT")]
+    only: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum TextsCmd {
+    /// Pair attachment files with attachment documents and count; writes nothing to the target.
+    Simulate(TextsCommon),
+    /// Send the texts to the attachment documents that have none (needs a fresh simulate report).
+    Apply {
+        #[command(flatten)]
+        common: TextsCommon,
+        /// Send rejected texts again.
+        #[arg(long)]
+        retry_rejected: bool,
+        /// Send at most N texts in this run (the first run needs a bound).
+        #[arg(long, value_name = "N")]
+        max_docs: Option<u64>,
+        /// Send at most N bytes of Markdown in this run.
+        #[arg(long, value_name = "N")]
+        max_bytes: Option<u64>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -160,6 +197,35 @@ fn main() -> ExitCode {
         What::Mail(cmd) => {
             let (cmd, config) = match cmd {
                 MailCmd::Check(c) => (mail::Command::Check, c.config),
+                MailCmd::Texts(TextsCmd::Simulate(c)) => {
+                    env.rehash = c.rehash.rehash;
+                    (
+                        mail::Command::TextsSimulate(mail::TextsOpts {
+                            keys: c.keys,
+                            only: c.only,
+                            ..Default::default()
+                        }),
+                        c.config.config,
+                    )
+                }
+                MailCmd::Texts(TextsCmd::Apply {
+                    common: c,
+                    retry_rejected,
+                    max_docs,
+                    max_bytes,
+                }) => {
+                    env.rehash = c.rehash.rehash;
+                    (
+                        mail::Command::TextsApply(mail::TextsOpts {
+                            keys: c.keys,
+                            only: c.only,
+                            retry_rejected,
+                            max_docs,
+                            max_bytes,
+                        }),
+                        c.config.config,
+                    )
+                }
                 MailCmd::Simulate {
                     config,
                     rehash,
