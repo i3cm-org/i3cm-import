@@ -198,7 +198,8 @@ fn probe(c: &Client<'_>, method: &'static str, path: &str, success_present: bool
         Ok(r) if success_present => Ok(Probe::Present(Some(r))),
         Ok(r) => Err(Fail::halt("upload.unsupported_kernel", Some(r.status))),
         Err(e) => {
-            if e.error_id.as_deref().is_some_and(|id| id.starts_with("upload.")) {
+            // an `upload.*` error shows the path of 0.11; for the token probe only success counts
+            if !success_present && e.error_id.as_deref().is_some_and(|id| id.starts_with("upload.")) {
                 Ok(Probe::Present(None))
             } else if (e.status == Some(404) && e.is("request.unknown_path")) || e.status == Some(405) {
                 Ok(Probe::Absent)
@@ -263,8 +264,20 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         versions.insert(name.to_string(), v);
     }
     let upload = if tickets {
+        let dms_version = versions.get("dms").map(String::as_str);
+        if cfg.target.ticket_param.is_some() && dms_version.and_then(version_triple).is_some_and(|t| t < (0, 5, 0)) {
+            c.log.event(
+                c.clock.now(),
+                "WARN",
+                "check",
+                Event {
+                    code: Some("config.ticket_param_old_module"),
+                    ..Default::default()
+                },
+            );
+        }
         UploadPath::V012 {
-            param: ticket_param(cfg.target.ticket_param.as_deref(), versions.get("dms").map(String::as_str))?,
+            param: ticket_param(cfg.target.ticket_param.as_deref(), dms_version)?,
         }
     } else {
         UploadPath::V011

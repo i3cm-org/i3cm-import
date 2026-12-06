@@ -254,6 +254,9 @@ struct UpToken {
     token: String,
     path: String,
     expires: chrono::DateTime<chrono::Utc>,
+    fetched: chrono::DateTime<chrono::Utc>,
+    /// `maxSize` of the answer: the largest file the kernel accepts.
+    max_size: Option<u64>,
 }
 
 /// The host of an `http://` or `https://` address (lower case, without port), and the rest after
@@ -326,7 +329,7 @@ impl<'a> UploaderV012<'a> {
         }
     }
 
-    /// `POST /v1/upload-tokens`: `{token, url, expires, …}`.
+    /// `POST /v1/upload-tokens`: `{token, url, expires, maxPartSize, maxSize}`.
     fn fetch_token(&self) -> Result<UpToken, ApiError> {
         let r = self.c.post_json("/v1/upload-tokens", &json!({}), None)?;
         let v: Value = crate::api::parse(&r)?;
@@ -336,39 +339,55 @@ impl<'a> UploaderV012<'a> {
         let expires = chrono::DateTime::parse_from_rfc3339(s("expires")?)
             .map_err(|_| ApiError::malformed())?
             .with_timezone(&chrono::Utc);
-        Ok(UpToken { token, path, expires })
+        let max_size = v.get("maxSize").and_then(Value::as_u64);
+        Ok(UpToken {
+            token,
+            path,
+            expires,
+            fetched: self.c.clock.now(),
+            max_size,
+        })
     }
 
-    /// The current token and upload path; a new token when there is none, when it expires within
-    /// five minutes, or when `renew` is set.
-    fn current(&self, renew: bool) -> Result<(String, String), ApiError> {
-        let mut slot = self.token.borrow_mut();
-        let fresh = slot
-            .as_ref()
-            .is_some_and(|t| t.expires - self.c.clock.now() >= chrono::Duration::seconds(TOKEN_MARGIN_SECS));
-        if renew || !fresh {
-            *slot = Some(self.fetch_token()?);
+    /// The current token; a new one when there is none, when it expires within five minutes, or
+    /// when `renew` is set. A token fetched within the last minute is kept while it is valid, so a
+    /// short token lifetime or a skewed clock does not cost a token per request.
+    fn current(&self, renew: bool) -> Result<std::cell::Ref<'_, UpToken>, ApiError> {
+        {
+            let mut slot = self.token.borrow_mut();
+            let now = self.c.clock.now();
+            let fresh = slot.as_ref().is_some_and(|t| {
+                t.expires - now >= chrono::Duration::seconds(TOKEN_MARGIN_SECS) || (now - t.fetched < chrono::Duration::seconds(60) && t.expires > now)
+            });
+            if renew || !fresh {
+                *slot = Some(self.fetch_token()?);
+            }
         }
-        let t = slot.as_ref().ok_or_else(ApiError::malformed)?;
-        Ok((t.token.clone(), t.path.clone()))
+        std::cell::Ref::filter_map(self.token.borrow(), Option::as_ref).map_err(|_| ApiError::malformed())
     }
 
-    /// One upload request with the token (repeating transient errors); after `upload.token_expired`
-    /// once more with a new token.
+    /// One upload request with the token, repeating transient errors. After
+    /// `upload.token_expired`, and after `upload.too_many` (the token's upload slots are taken,
+    /// e.g. by abandoned sessions), once more with a new token.
     fn call(&self, method: &'static str, sub: &str, content_type: Option<&str>, body: &[u8]) -> Result<Value, ApiError> {
-        let attempt = |renew: bool| -> Result<Value, ApiError> {
-            let (token, path) = self.current(renew)?;
+        let attempt = |renew: bool, pass_busy: bool| -> Result<Value, ApiError> {
+            let (token, path) = {
+                let t = self.current(renew)?;
+                (t.token.clone(), t.path.clone())
+            };
             let auth = format!("Upload {token}");
             let mut headers: Vec<(&str, &str)> = vec![("Authorization", auth.as_str())];
             if let Some(ct) = content_type {
                 headers.push(("Content-Type", ct));
             }
             let full = format!("{path}{sub}");
-            let r = self.c.retry(|| self.c.once(method, &full, &headers, body.to_vec(), false))?;
+            let r = self.c.retry_except(|| self.c.once(method, &full, &headers, body.to_vec(), false), &|e| {
+                pass_busy && e.is("upload.too_many")
+            })?;
             crate::api::parse(&r)
         };
-        match attempt(false) {
-            Err(e) if e.is("upload.token_expired") => attempt(true),
+        match attempt(false, true) {
+            Err(e) if e.is("upload.token_expired") || e.is("upload.too_many") => attempt(true, false),
             r => r,
         }
     }
@@ -411,6 +430,51 @@ impl<'a> UploaderV012<'a> {
     fn part_len(&self, n: u32, size: u64) -> u64 {
         self.part_size.min(size - (n as u64 - 1) * self.part_size)
     }
+
+    /// Sends the parts the session lacks (`have`: part number and size received), then `complete`.
+    fn finish_session(&self, sid: &str, have: &[(u64, u64)], file: &mut dyn ReadSeek, size: u64, sha256: &str, media_type: &str) -> Result<Value, PutError> {
+        let parts = size.div_ceil(self.part_size) as u32;
+        for n in 1..=parts {
+            // a part received with another size (cut off) is sent again; it replaces the old one
+            if !have.contains(&(n as u64, self.part_len(n, size))) {
+                self.send_part(sid, n, file, size)?;
+            }
+        }
+        let sub = format!("/sessions/{sid}/complete");
+        let body = serde_json::to_vec(&json!({ "parts": parts, "sha256": sha256, "mediaType": media_type })).unwrap_or_default();
+        let res = match self.call("POST", &sub, Some("application/json"), &body) {
+            Err(e) if e.class() == Class::UploadIncomplete => {
+                let missing: Vec<u32> = e
+                    .param("missing")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|s| s.trim().parse().ok())
+                    .collect();
+                for n in missing.into_iter().filter(|n| *n >= 1 && *n <= parts) {
+                    self.send_part(sid, n, file, size)?;
+                }
+                self.call("POST", &sub, Some("application/json"), &body)
+            }
+            r => r,
+        };
+        if let Err(e) = &res
+            && e.is("upload.session_not_found")
+        {
+            // typically a `complete` whose answer was lost: the kernel finished the session and
+            // holds a ticket this run never saw (it expires by itself); the file is sent again
+            self.c.log.event(
+                self.c.clock.now(),
+                "WARN",
+                "complete_lost",
+                crate::log::Event {
+                    code: Some("upload.session_not_found"),
+                    http: e.status,
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(res?)
+    }
 }
 
 impl Uploader for UploaderV012<'_> {
@@ -429,15 +493,19 @@ impl Uploader for UploaderV012<'_> {
         resume: Option<&str>,
         on_open: &mut dyn FnMut(&str) -> Result<(), Fail>,
     ) -> Result<String, PutError> {
+        // a file over the kernel's limit is rejected before any byte is sent
+        let max_size = self.current(false)?.max_size;
+        if max_size.is_some_and(|m| size > m) {
+            return Err(PutError::Api(ApiError::local("upload.too_large")));
+        }
         if size <= self.single_limit {
             let bytes = read_range(file, 0, size)?;
             let sub = format!("?single=1&mediaType={}&sha256={sha256}", encode(media_type));
             let v = self.call("POST", &sub, Some("application/octet-stream"), &bytes)?;
             return Self::ticket(&v, sha256);
         }
-        let parts = size.div_ceil(self.part_size) as u32;
         // `GET …/sessions/{s}`: `{id, bytes, expiresAt, parts: [{part, size}]}`
-        let (sid, have) = match resume {
+        let (sid, have, resumed) = match resume {
             Some(s) => match self.call("GET", &format!("/sessions/{s}"), None, &[]) {
                 Ok(v) => {
                     let list = v.get("parts").and_then(Value::as_array).ok_or(PutError::Api(ApiError::malformed()))?;
@@ -447,36 +515,21 @@ impl Uploader for UploaderV012<'_> {
                         let z = p.get("size").and_then(Value::as_u64).ok_or(PutError::Api(ApiError::malformed()))?;
                         have.push((n, z));
                     }
-                    (s.to_string(), have)
+                    (s.to_string(), have, true)
                 }
-                Err(e) if e.is("upload.session_not_found") => (self.open_session(on_open)?, Vec::new()),
+                Err(e) if e.is("upload.session_not_found") => (self.open_session(on_open)?, Vec::new(), false),
                 Err(e) => return Err(e.into()),
             },
-            None => (self.open_session(on_open)?, Vec::new()),
+            None => (self.open_session(on_open)?, Vec::new(), false),
         };
-        for n in 1..=parts {
-            // a part received with another size (cut off) is sent again; it replaces the old one
-            if !have.contains(&(n as u64, self.part_len(n, size))) {
-                self.send_part(&sid, n, file, size)?;
+        let v = match self.finish_session(&sid, &have, file, size, sha256, media_type) {
+            // parts of an earlier run may come from an older state of the file, or one was
+            // damaged: once more in a fresh session with every part
+            Err(PutError::Api(e)) if resumed && e.is("upload.checksum_mismatch") => {
+                let sid = self.open_session(on_open)?;
+                self.finish_session(&sid, &[], file, size, sha256, media_type)?
             }
-        }
-        let sub = format!("/sessions/{sid}/complete");
-        let body = serde_json::to_vec(&json!({ "parts": parts, "sha256": sha256, "mediaType": media_type })).unwrap_or_default();
-        let v = match self.call("POST", &sub, Some("application/json"), &body) {
-            Ok(v) => v,
-            Err(e) if e.class() == Class::UploadIncomplete => {
-                let missing: Vec<u32> = e
-                    .param("missing")
-                    .unwrap_or_default()
-                    .split(',')
-                    .filter_map(|s| s.trim().parse().ok())
-                    .collect();
-                for n in missing.into_iter().filter(|n| *n >= 1 && *n <= parts) {
-                    self.send_part(&sid, n, file, size)?;
-                }
-                self.call("POST", &sub, Some("application/json"), &body)?
-            }
-            Err(e) => return Err(e.into()),
+            r => r?,
         };
         Self::ticket(&v, sha256)
     }

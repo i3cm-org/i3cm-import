@@ -55,7 +55,8 @@ codes are listed here; the log line repeats explanation and remedy.
 | `target.mailbox_not_readable` | 2 | A mailbox cannot be read by this account or is not a mailbox. | Have the account entered as a reader of the mailbox. |
 | `upload.unsupported_kernel` | 3 | The kernel offers no upload path this version of the tool knows. | Upgrade the tool to a version that supports the kernel's upload path. |
 | `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set and the dms module does not name a version from 0.5.0 on. | Ask the module maintainers for the parameter name and set target.ticket_param. |
-| `upload.bad_address` | 3 | The upload address named by the kernel is not http or https, not on the host of target.server, or not an upload path of a tenant. | Check the public address setting of the kernel against target.server. |
+| `upload.bad_address` | 3 | The upload address named by the kernel is not http or https, not on the host of target.server, or not an upload path of a tenant. | Make the kernel's public address use the host of target.server, or set target.server to the host the kernel names. |
+| `config.ticket_param_old_module` | warning | target.ticket_param is set, but the dms module names a version before 0.5.0, which does not take pickup tickets. | Check the dms version in the tenant; imports will likely be rejected until it is upgraded. |
 | `state.locked` | 2 | Another run holds the state. | Wait for the other run to end. |
 | `state.io` | 3 | The state or a report could not be read or written. | Check free space and the permissions of state_dir and report_dir. |
 | `state.mismatch` | 2 | The state belongs to another kind, tenant or target. | Use a separate state_dir per target. |
@@ -90,8 +91,19 @@ codes are listed here; the log line repeats explanation and remedy.
   a changed file) is counted as `orphan_uploads` and expires by itself. `ticket.invalid` from
   `dms:import` is handled like a vanished upload: the target is asked again, then the file is sent
   once more. `upload.token_expired` gets one new token; `upload.bad_token` and
-  `upload.wrong_tenant` stop at once (exit 3). `upload.too_many`, `upload.staging_full` and
-  `ticket.too_many` are repeated like busy codes.
+  `upload.wrong_tenant` stop at once (exit 3).
+- A token runs at most 8 uploads at once, open sessions included (operator setting). After
+  `upload.too_many` the tool takes a new token once, then repeats like a busy code. Abandoned
+  sessions expire after 24 hours.
+- `upload.staging_full` and `ticket.too_many` (the account holds as many uploaded, unattached bytes
+  or tickets as allowed) are repeated once after a pause, then the run stops with
+  `apply.open_uploads` (exit 3); wait until tickets are attached or expire.
+- A file larger than the kernel's `maxSize` is rejected as `upload.too_large` before it is sent.
+- When the answer to completing a session is lost, the kernel may hold a ticket the tool never
+  saw; the log line `complete_lost` marks it, the file is sent once more, and that ticket expires
+  by itself.
+- Pickup tickets are bearer credentials: they are kept in the state (`state_dir`, mode 700, files
+  600) until used, never in logs or reports.
 - `lock.held`, `version.changed` on a text: retried a few times, then `skipped:locked` /
   `skipped:conflict`; the next run tries the text again.
 - Network errors, 5xx, 408, 429 and busy codes: repeated up to five times with growing pauses, then

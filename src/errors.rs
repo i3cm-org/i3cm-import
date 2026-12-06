@@ -141,7 +141,13 @@ pub const CODES: &[Code] = &[
         id: "upload.bad_address",
         severity: Exit3,
         explanation: "The upload address named by the kernel is not http or https, not on the host of target.server, or not an upload path of a tenant.",
-        remedy: "Check the public address setting of the kernel against target.server.",
+        remedy: "Make the kernel's public address use the host of target.server, or set target.server to the host the kernel names.",
+    },
+    Code {
+        id: "config.ticket_param_old_module",
+        severity: Warning,
+        explanation: "target.ticket_param is set, but the dms module names a version before 0.5.0, which does not take pickup tickets.",
+        remedy: "Check the dms version in the tenant; imports will likely be rejected until it is upgraded.",
     },
     Code {
         id: "state.locked",

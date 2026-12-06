@@ -297,16 +297,23 @@ fn case_84_token() {
     assert_eq!(h.apply(), 3);
     assert!(h.err.text().contains("upload.token_expired"));
 
-    // a token expiring within five minutes is renewed before use
+    // a token expiring within five minutes is renewed before use, unless it was fetched within
+    // the last minute
     let h = ticket_kernel(Some("0.5.0"));
     h.mock.fake.borrow_mut().token_expires = "2026-01-31T10:04:00Z".into();
     h.file("a.pdf", &a);
     h.file("b.pdf", &pdf("b"));
+    h.file("c.pdf", &pdf("c"));
     assert_eq!(h.simulate(), 0);
     h.mock.clear_log();
+    let mut busy = err(503, "tenant.busy");
+    busy.headers.push(("retry-after".into(), "60".into()));
+    h.mock
+        .rule(Rule::new("POST", "/upload/t-1?single=1", vec![Action::Forward, Action::Respond(busy)]));
     assert_eq!(h.apply(), 0, "{}", h.err.text());
-    assert_eq!(token_requests(&h), 3, "probe and one per upload");
-    h.mock.fake.borrow_mut().token_expires = "2026-01-31T11:00:00Z".into();
+    // probe, a (b keeps a's token, fetched just now), c after the pause of a minute in b
+    assert_eq!(token_requests(&h), 3);
+    assert_eq!(*h.clock.sleeps.borrow(), vec![60]);
 
     // an upload address on another host: everything stops, the token goes nowhere
     let h = ticket_kernel(Some("0.5.0"));
@@ -425,8 +432,32 @@ fn case_86_no_delete() {
     assert!(e.upload_id.is_none());
     assert_eq!(h.latest("scan-apply")["results"]["orphan_uploads"], 1);
 
-    // busy codes of the upload path are transient
-    for code in ["upload.too_many", "upload.staging_full", "ticket.too_many"] {
+    // upload.too_many: a new token at once, then repeated like a busy code
+    let h = ticket_kernel(Some("0.5.0"));
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.clear_log();
+    h.mock.rule(Rule::new(
+        "POST",
+        "/upload/t-1?single=1",
+        vec![Action::Respond(err(409, "upload.too_many")), Action::Respond(err(409, "upload.too_many"))],
+    ));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(single_uploads(&h), 3);
+    assert_eq!(token_requests(&h), 3, "probe, first token, new token after upload.too_many");
+    assert_eq!(*h.clock.sleeps.borrow(), vec![2]);
+    assert_eq!(h.entry(&a).import_result.as_deref(), Some("created"));
+
+    // staging limits: one repeat after a pause, then a stop with apply.open_uploads
+    for code in ["upload.staging_full", "ticket.too_many"] {
+        let h = ticket_kernel(Some("0.5.0"));
+        h.file("a.pdf", &a);
+        assert_eq!(h.simulate(), 0);
+        h.mock.rule(Rule::new("POST", "/upload/t-1?single=1", vec![Action::Respond(err(409, code))]));
+        assert_eq!(h.apply(), 0, "{code}: {}", h.err.text());
+        assert_eq!(single_uploads(&h), 2, "{code}");
+        assert_eq!(h.clock.sleeps.borrow().len(), 1, "{code}");
+
         let h = ticket_kernel(Some("0.5.0"));
         h.file("a.pdf", &a);
         assert_eq!(h.simulate(), 0);
@@ -435,11 +466,141 @@ fn case_86_no_delete() {
             "/upload/t-1?single=1",
             vec![Action::Respond(err(409, code)), Action::Respond(err(409, code))],
         ));
-        assert_eq!(h.apply(), 0, "{code}: {}", h.err.text());
-        assert_eq!(single_uploads(&h), 3, "{code}");
-        assert_eq!(h.clock.sleeps.borrow().len(), 2, "{code}");
-        assert_eq!(h.entry(&a).import_result.as_deref(), Some("created"), "{code}");
+        assert_eq!(h.apply(), 3, "{code}");
+        assert!(h.err.text().contains("apply.open_uploads"), "{code}");
+        assert_eq!(single_uploads(&h), 2, "{code}");
     }
+}
+
+// ---------------------------------------------------------------- review findings
+
+/// A session older than a day has expired in the kernel: dropped without an orphan, a new upload
+/// follows; it no longer counts against the open uploads.
+#[test]
+fn stale_session_dropped() {
+    let mut h = ticket_kernel(Some("0.5.0"));
+    h.single_limit = 1000;
+    h.part_size = 256;
+    let four: Vec<u8> = (0..1024u32).map(|i| (i % 253) as u8).collect();
+    h.file("big.pdf", &four);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("PUT", "/upload/t-1/sessions/", vec![Action::Forward, Action::Panic]));
+    h.apply_crash();
+    let old = h.entry(&four).upload_id.expect("session noted");
+    h.advance(25 * 3600);
+    assert_eq!(h.simulate(), 0);
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert!(!h.log().iter().any(|l| l.path.contains(&old)), "the stale session is not asked");
+    assert_eq!(session_opens(&h), 1);
+    assert!(h.state().orphans().unwrap().is_empty());
+    assert_eq!(h.entry(&four).stage, "text");
+
+    // the same for a ticket of stage `uploaded`
+    let h = ticket_kernel(Some("0.5.0"));
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Panic]));
+    h.apply_crash();
+    assert_eq!(h.entry(&a).stage, "uploaded");
+    h.advance(25 * 3600);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert!(h.state().orphans().unwrap().is_empty());
+    assert_eq!(single_uploads(&h), 2);
+    assert_eq!(h.entry(&a).import_result.as_deref(), Some("created"));
+}
+
+/// A session that could not be resumed is replaced by a new one; the new handle is the one kept
+/// (here: recorded as the orphan after a rejection), not the old one.
+#[test]
+fn new_session_handle_adopted_on_resume() {
+    let mut h = ticket_kernel(Some("0.5.0"));
+    h.single_limit = 1000;
+    h.part_size = 256;
+    let four: Vec<u8> = (0..1024u32).map(|i| (i % 253) as u8).collect();
+    h.file("big.pdf", &four);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("PUT", "/upload/t-1/sessions/", vec![Action::Forward, Action::Panic]));
+    h.apply_crash();
+    let old = h.entry(&four).upload_id.expect("session noted");
+    h.mock.fake.borrow_mut().sessions.clear();
+    h.mock
+        .rule(Rule::new("PUT", "/upload/t-1/sessions/", vec![Action::Respond(err(400, "upload.bad_request"))]));
+    assert_eq!(h.apply(), 1, "{}", h.err.text());
+    let orphans: Vec<String> = h.state().orphans().unwrap().into_iter().map(|o| o.0).collect();
+    assert_eq!(orphans.len(), 1);
+    assert_ne!(orphans[0], old, "the new session, not the lost one");
+    assert!(h.mock.fake.borrow().sessions.contains_key(&orphans[0]));
+    assert_eq!(h.entry(&four).import_result.as_deref(), Some("rejected"));
+}
+
+/// A resumed session whose parts give another hash: once more in a fresh session with every part.
+#[test]
+fn resume_checksum_mismatch_resends() {
+    let mut h = ticket_kernel(Some("0.5.0"));
+    h.single_limit = 1000;
+    h.part_size = 256;
+    let four: Vec<u8> = (0..1024u32).map(|i| (i % 253) as u8).collect();
+    h.file("big.pdf", &four);
+    assert_eq!(h.simulate(), 0);
+    h.mock
+        .rule(Rule::new("PUT", "/upload/t-1/sessions/", vec![Action::Forward, Action::Forward, Action::Panic]));
+    h.apply_crash();
+    let sid = h.entry(&four).upload_id.unwrap();
+    // a damaged first part of the earlier run
+    h.mock.fake.borrow_mut().sessions.get_mut(&sid).unwrap().insert(1, vec![0u8; 256]);
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(session_opens(&h), 1);
+    assert_eq!(h.log().iter().filter(|l| l.method == "PUT").count(), 2 + 4);
+    let e = h.entry(&four);
+    assert_eq!(e.import_result.as_deref(), Some("created"));
+}
+
+/// A file over the kernel's `maxSize` is rejected before any byte is sent, without stopping.
+#[test]
+fn over_max_size_rejected() {
+    let h = ticket_kernel(Some("0.5.0"));
+    let big = vec![b'y'; 40];
+    h.file("a.pdf", &big);
+    h.file("b.pdf", &pdf("b"));
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/upload-tokens",
+        vec![
+            Action::Forward,
+            Action::Respond(json_response(
+                200,
+                json!({"url": "http://core.example:8090/upload/t-1", "token": "utok-small", "expires": "2026-01-31T11:00:00Z", "maxSize": 20}),
+            )),
+        ],
+    ));
+    assert_eq!(h.apply(), 1, "{}", h.err.text());
+    assert_eq!(h.entry(&big).error_id.as_deref(), Some("upload.too_large"));
+    assert_eq!(single_uploads(&h), 0, "b is larger than 20 bytes as well");
+    assert_eq!(h.entry(&pdf("b")).error_id.as_deref(), Some("upload.too_large"));
+}
+
+/// Only a successful token probe shows the ticket path; an `upload.*` error does not.
+#[test]
+fn token_probe_error_is_not_presence() {
+    let h = ticket_kernel(Some("0.5.0"));
+    h.mock
+        .rule(Rule::new("POST", "/v1/upload-tokens", vec![Action::Respond(err(400, "upload.no_store"))]));
+    assert_eq!(h.check(), 3);
+    assert!(h.err.text().contains("upload.unsupported_kernel"), "{}", h.err.text());
+}
+
+/// A configured parameter with a dms version before 0.5.0 is used, with a warning.
+#[test]
+fn ticket_param_with_old_dms_warns() {
+    let h = ticket_kernel(Some("0.4.2"));
+    with_param(&h, "ticket");
+    assert_eq!(h.check(), 0, "{}", h.err.text());
+    assert!(h.err.text().contains("config.ticket_param_old_module"));
 }
 
 // ---------------------------------------------------------------- 87

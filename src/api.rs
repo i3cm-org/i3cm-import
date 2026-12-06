@@ -136,7 +136,8 @@ pub enum Class {
     WaitDoc,
     /// Network, 5xx, 408, 429 and the busy codes: repeat with growing pauses.
     Transient,
-    /// `upload.too_many_open`: stop at once with `apply.open_uploads`.
+    /// `upload.too_many_open` (at once), `upload.staging_full`, `ticket.too_many` (after one
+    /// repeat): stop with `apply.open_uploads`.
     OpenLimit,
     /// The entry is rejected; go on.
     Rejected,
@@ -157,8 +158,8 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
             "upload.incomplete" => return UploadIncomplete,
             "upload.bad_part" | "upload.part_conflict" | "upload.bad_checksum" | "upload.part_too_large" => return UploadBad,
             "lock.held" | "version.changed" => return WaitDoc,
-            "order.retry" | "tenant.busy" | "tenant.syncing" | "upload.too_many" | "upload.staging_full" | "ticket.too_many" => return Transient,
-            "upload.too_many_open" => return OpenLimit,
+            "order.retry" | "tenant.busy" | "tenant.syncing" | "upload.too_many" => return Transient,
+            "upload.too_many_open" | "upload.staging_full" | "ticket.too_many" => return OpenLimit,
             "upload.bad_token"
             | "upload.wrong_tenant"
             | "module.inactive"
@@ -200,6 +201,8 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
 
 /// Pauses for transient errors (seconds).
 pub const TRANSIENT_PAUSES: [u64; 5] = [2, 4, 8, 16, 32];
+/// Pause before the one repeat after `upload.staging_full` or `ticket.too_many` (seconds).
+pub const STAGING_PAUSE: u64 = 30;
 /// Pauses for "still in progress" (seconds).
 pub const IN_PROGRESS_PAUSES: [u64; 5] = [5, 15, 30, 60, 120];
 
@@ -237,12 +240,34 @@ impl<'a> Client<'a> {
 
     /// Repeats transient errors (2, 4, 8, 16, 32 s; `Retry-After` up to 60 s first) and
     /// "in progress" (5, 15, 30, 60, 120 s), at most five times each, with the same request.
-    pub fn retry<T>(&self, mut f: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
-        let (mut transient, mut progress) = (0usize, 0usize);
+    pub fn retry<T>(&self, f: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
+        self.retry_except(f, &|_| false)
+    }
+
+    /// Like [`Client::retry`], but errors for which `pass` holds come back at once.
+    /// `upload.staging_full` and `ticket.too_many` are repeated once after a pause.
+    pub fn retry_except<T>(&self, mut f: impl FnMut() -> Result<T, ApiError>, pass: &dyn Fn(&ApiError) -> bool) -> Result<T, ApiError> {
+        let (mut transient, mut progress, mut staging) = (0usize, 0usize, 0usize);
         loop {
             match f() {
                 Ok(v) => return Ok(v),
+                Err(e) if pass(&e) => return Err(e),
                 Err(e) => match e.class() {
+                    Class::OpenLimit if staging == 0 && (e.is("upload.staging_full") || e.is("ticket.too_many")) => {
+                        staging += 1;
+                        let pause = e.retry_after.map(|r| r.min(60)).unwrap_or(STAGING_PAUSE);
+                        self.log.event(
+                            self.clock.now(),
+                            "WARN",
+                            "retry",
+                            Event {
+                                code: Some(&e.code()),
+                                http: e.status,
+                                ..Default::default()
+                            },
+                        );
+                        self.clock.sleep(Duration::from_secs(pause));
+                    }
                     Class::Transient if transient < TRANSIENT_PAUSES.len() => {
                         let pause = e.retry_after.map(|r| r.min(60)).unwrap_or(TRANSIENT_PAUSES[transient]);
                         transient += 1;

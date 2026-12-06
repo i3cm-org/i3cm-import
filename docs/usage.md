@@ -44,4 +44,9 @@ Texts are only sent to documents this tool created; a document that already has 
 3. `scan apply --max-files 20` for a first small run, then `scan apply` for the rest. A run that
    stopped (exit 3) continues where it ended.
 
-The state in `state_dir` belongs to one target; use a separate `state_dir` per target.
+The state in `state_dir` belongs to one target; use a separate `state_dir` per target. On kernels
+with upload tickets the state also holds the pickup tickets of files not yet imported (bearer
+credentials for 24 hours); `state_dir` is kept at mode 700 and its files at 600, so keep it private.
+
+On kernels with upload tickets one upload token runs at most 8 uploads at once, open sessions
+included; the kernel also limits the uploaded, not yet attached bytes per account (default 8 GiB).

@@ -329,7 +329,7 @@ impl Run<'_> {
         for mut e in self.state.all()? {
             let keep = match e.stage.as_str() {
                 "uploaded" => self.upload_usable(&mut e)?,
-                "seen" if e.upload_id.is_some() => self.resumable(&e)?,
+                "seen" if e.upload_id.is_some() => self.resumable(&mut e)?,
                 _ => true,
             };
             if !keep {
@@ -339,32 +339,49 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Whether the open multipart upload of an entry in stage `seen` can be resumed.
-    fn resumable(&mut self, e: &Entry) -> Result<bool, Stop> {
+    /// Older than 24 hours (a missing or unreadable time counts as old).
+    fn older_than_a_day(&self, at: Option<&str>) -> bool {
+        at.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .is_none_or(|t| self.env.clock.now() - t.with_timezone(&chrono::Utc) > chrono::Duration::hours(24))
+    }
+
+    /// Whether the open multipart upload of an entry in stage `seen` can be resumed. A session of
+    /// the ticket path (state unknown) is checked by `put` itself while it is younger than a day;
+    /// an older one has expired in the kernel: its handle is dropped without an orphan.
+    fn resumable(&mut self, e: &mut Entry) -> Result<bool, Stop> {
         let Some(id) = e.upload_id.clone() else { return Ok(false) };
         match self.up.state(&id) {
-            // a session of the ticket path is checked by `put` itself
-            Ok(UploadState::Open(_) | UploadState::Complete | UploadState::Unknown) => Ok(true),
+            Ok(UploadState::Open(_) | UploadState::Complete) => Ok(true),
+            Ok(UploadState::Unknown) => {
+                if self.older_than_a_day(Some(&e.updated_at)) {
+                    e.upload_id = None;
+                    return Ok(false);
+                }
+                Ok(true)
+            }
             Ok(_) => Ok(false),
             Err(err) => Err(Self::fatal(&err).unwrap_or(Stop::Fail(stop(&err)))),
         }
     }
 
-    /// Whether an upload from an earlier run can still be assigned.
+    /// Whether an upload from an earlier run can still be assigned. A ticket older than a day has
+    /// expired: its handle is dropped without an orphan.
     fn upload_usable(&mut self, e: &mut Entry) -> Result<bool, Stop> {
         let Some(id) = e.upload_id.clone() else { return Ok(false) };
         let st = match self.up.state(&id) {
             Ok(s) => s,
             Err(err) => return Err(Self::fatal(&err).unwrap_or(Stop::Fail(stop(&err)))),
         };
-        let old = e
-            .uploaded_at
-            .as_deref()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .is_none_or(|t| self.env.clock.now() - t.with_timezone(&chrono::Utc) > chrono::Duration::hours(24));
+        let old = self.older_than_a_day(e.uploaded_at.as_deref());
         Ok(match st {
             UploadState::Consumed => true,
-            UploadState::Complete | UploadState::Unknown => !old,
+            UploadState::Complete => !old,
+            UploadState::Unknown => {
+                if old {
+                    e.upload_id = None;
+                }
+                !old
+            }
             UploadState::Open(_) | UploadState::Expired | UploadState::NotFound => false,
         })
     }
@@ -431,7 +448,9 @@ impl Run<'_> {
                         ec.updated_at = now.clone();
                         st.put(&ec)
                     });
-                    if ec.upload_id.is_some() && resume.is_none() {
+                    // a new session or upload reported through `on_open`, also in place of one
+                    // that could not be resumed
+                    if ec.upload_id.is_some() && ec.upload_id != resume {
                         e.upload_id = ec.upload_id.clone();
                     }
                     match res {
