@@ -6,8 +6,12 @@ The configuration keys are in [operator/configuration.md](operator/configuration
 state in [operator/running.md](operator/running.md), the error codes grouped by occasion and the
 classification of kernel errors in [developer/errors.md](developer/errors.md).
 
-Kernels with upload tickets (0.12 and later) are supported in this version but not yet verified
-against a live kernel; run `scan check` and a small `apply --max-files` first.
+Status: both upload paths (kernel 0.11, and upload tickets on kernel 0.12 and later) are built and
+tested against the fake kernel, not yet run against a live kernel; run `scan check` and a small
+`apply --max-files` first. The text step speaks the `dms:render` contract of `dms` 0.4.x; with `dms`
+0.5.0 or later every text is refused with `dms.bad_params` until the tool is adapted (planned), so
+leave `texts.sources` empty against such a tenant (`check` prints `module dms:`). See
+[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender).
 
 ## Order of commands
 
@@ -125,6 +129,11 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
   row, stop the run (exit 3).
 - A rejected text (`skipped:<error_id>` in the text result) is counted the same way, separately from
   the import step, and is sent again only with `--retry-rejected`.
+- `dms.bad_params` on every text, with `check` printing `module dms:` 0.5.0 or later: the tool still
+  sends the `dms` 0.4.x form of `dms:render` (with `mdplain`). Ten in a row stop the run
+  (`apply.rejected_in_a_row`). Remove `texts.sources`, run `simulate` again and continue without
+  texts; after a tool version that follows the `dms` 0.5 contract, send the texts again with
+  `--retry-rejected`.
 - A successful answer of an unexpected form (not JSON, a missing field, cut off) stops the run
   (`response.malformed`, exit 3); in the target snapshot it is a report error instead, which blocks
   `apply`.

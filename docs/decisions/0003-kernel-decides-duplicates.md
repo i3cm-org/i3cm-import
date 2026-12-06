@@ -37,3 +37,9 @@ If documents of another origin lie in the room of the scan source, a file could 
 the scan source does not hold it; the tenant administrator keeps that room for the source. A document
 of the source moved to another room is uploaded again and refused by the kernel: the tool may upload
 too much, never skip too much because of a move.
+
+Open question: room semantics under kernel 0.12. On kernel 0.12 an object may lie in several rooms.
+Whether object views (single reads and batch reads) keep a single `room` field, and therefore whether
+the prediction "in the source" by room still holds, is not verified. If `room` is missing, the
+snapshot reports `snapshot.no_room` and `apply` is blocked instead of classifying wrongly; if objects
+report several rooms, this record needs a successor that says which room counts.

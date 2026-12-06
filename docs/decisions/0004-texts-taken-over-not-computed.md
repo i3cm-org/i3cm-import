@@ -34,5 +34,10 @@ at the same time.
 ## Consequences
 
 Texts without a sidecar that names the file's hash are never used. Documents created by others get no
-text from the tool. Changes to `dms:render` (for example the module computing `mdplain` itself) must be
-followed by the tool.
+text from the tool. Changes to `dms:render` must be followed by the tool: the built request is the
+contract of `dms` 0.4.x (it carries `mdplain`); `dms` 0.5.0 refuses `mdplain`, derives the plain text
+itself and requires a `contentHash` of the rendered content. The adaptation is planned in
+[0024](0024-render-contract-follows-dms-version.md); until it is built, the text step works with
+`dms` 0.4.x only. Texts for mail attachments, for documents already in the target, and replacing
+texts are a later step ([0018](0018-texts-for-attachments-later-step.md)); the drones are not paused
+([0023](0023-renderers-keep-running.md)).

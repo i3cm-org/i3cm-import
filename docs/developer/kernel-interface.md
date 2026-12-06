@@ -11,9 +11,12 @@ A successful answer that is not JSON, lacks a field the tool reads, or is cut of
 `response.malformed` (exit 3); in the target snapshot it is the report error `snapshot.malformed`
 instead.
 
-Status: the kernel 0.11 routes are the basis of the built scan import. The routes of the ticket path
-(`/v1/upload-tokens`, `/upload/<tenant>…`) are built against the kernel's development line and the
-fake kernel of the tests; they are **not yet verified against a live kernel**.
+Status: the kernel 0.11 routes and the routes of the ticket path (`/v1/upload-tokens`,
+`/upload/<tenant>…`) are built and tested against the fake kernel of the tests; **neither has been
+run against a live kernel yet**. The ticket path was built against the kernel's development line.
+`dms:render` is built for the contract of `dms` 0.4.x; the contract of `dms` 0.5.0 is described
+below, the adaptation to it is planned, not built (see
+[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)).
 
 ## Kernel checks
 
@@ -45,7 +48,8 @@ Reads an array of `{name, active, operations: [string], version?}`. Requires `dm
 `active: true` and the operations `import` and `render` (`target.module_missing` otherwise).
 `version` is optional (kernel 0.11 does not name it); the versions of `dms` and `mail` are printed by
 `check` and written to reports as `unknown` when absent. On the ticket path the `dms` version decides
-the default ticket parameter (`ticket` from `dms` 0.5.0 on).
+the default ticket parameter (`ticket` from `dms` 0.5.0 on). The built tool does not yet choose the
+form of `dms:render` by the `dms` version (see below).
 
 ### `GET /v1/objects/{source}`
 
@@ -105,7 +109,7 @@ The file name is never part of the address. Handled error ids: `upload.incomplet
 discarded and uploaded once more), `upload.completing` (repeated), `upload.too_many_open` (stop with
 `apply.open_uploads`).
 
-## Uploads with upload tokens and pickup tickets (`UploaderV012`, in progress)
+## Uploads with upload tokens and pickup tickets (`UploaderV012`; built, tested against the fake kernel, not yet run live)
 
 Handles are pickup tickets (`tk_…`); `dms:import` takes them under the ticket parameter.
 
@@ -170,7 +174,8 @@ UTF-8), stored in the state at the first request and reused for every repeat.
 
 ### `dms:render`
 
-Sent only for a usable text, only to a document this tool created, only with `outcome: ok`:
+Sent only for a usable text, only to a document this tool created, only with `outcome: ok`. The
+built request follows the contract of **`dms` 0.4.x** (kernel 0.11):
 
 ```json
 {"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<tool>", "toolVersion": "<version>",
@@ -189,9 +194,27 @@ sidecar names a backend. The tool sends no lock header.
 | `version.changed` | at most two tries, then `skipped:conflict` |
 | `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | `skipped:<error_id>` (text rejected) |
 
-Note for later `dms` versions: the module plans to compute `mdplain` itself and to stop accepting it
-in `render`. The tool still sends `mdplain`; against such a version texts would be rejected until the
-tool follows.
+#### Contract of `dms` 0.5.0 (planned, not built)
+
+With `dms` 0.5.0 (on kernel 0.12) the contract of `dms:render` changes (module behaviour as stated
+by the module's maintainers; not verified by this repository):
+
+- `mdplain` is no longer accepted: a request that carries it is refused with `dms.bad_params`; the
+  module derives the plain text itself.
+- The request must carry `contentHash` = `"sha256:<hex>"` of the rendered content; a mismatch is
+  refused with `dms.content_changed` (409) and nothing is written.
+- A successful answer may carry a `done` mark: nothing was stored, and the request is not to be
+  repeated.
+
+With `dms` 0.4.x `mdplain` stays required. **The built tool always sends `mdplain` and no
+`contentHash`.** Against `dms` 0.5.0 or later every text is therefore refused with
+`dms.bad_params` (booked as `skipped:dms.bad_params`, a rejected text), and ten rejected texts in a
+row stop the run with `apply.rejected_in_a_row` (exit 3); the documents themselves are imported.
+(The built tool would book `dms.content_changed` like any other 4xx as a rejected text, and a success
+with `done` as `ok`.)
+The text step of the ticket path is not yet adapted to `dms` 0.5: leave `texts.sources` empty
+against such a tenant until a tool version that follows
+[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md) is available.
 
 ## Error classes and retries
 

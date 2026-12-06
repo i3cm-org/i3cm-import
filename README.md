@@ -7,7 +7,8 @@ Import tools for i3cm: bring existing holdings into i3cm rooms.
 **Version 0.1 covers scans:** files from directory trees are uploaded into a scan source of the
 `dms` module, files the scan source already holds are skipped, and Markdown texts that already exist
 for a file (with a sidecar JSON naming the file's SHA-256) are taken over through `dms:render`
-instead of being computed again.
+instead of being computed again. The text step speaks the `dms:render` contract of `dms` 0.4.x; the
+adaptation to `dms` 0.5 is planned, not built (see below).
 
 Every import runs as `check` → `simulate` (report) → `apply`.
 
@@ -22,8 +23,8 @@ i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--m
 - `simulate` walks the source read-only, hashes every file, compares with the target and writes a
   report (JSON and Markdown) to `report_dir`. Nothing is written to the target.
 - `apply` needs a fresh simulate report for the same configuration, then uploads new files, imports
-  them with `dms:import` and takes over usable texts with `dms:render` (`outcome: ok` only). The state
-  (SQLite in `state_dir`) makes every run resumable.
+  them with `dms:import` and takes over usable texts with `dms:render` (`outcome: ok` only; `dms`
+  0.4.x). The state (SQLite in `state_dir`) makes every run resumable.
 
 Exit codes: 0 done; 1 done with rejected or open entries; 2 configuration, overlap, precondition or
 check failed (nothing written to the target); 3 stopped (the state is valid; run again).
@@ -60,10 +61,18 @@ cargo test --locked --workspace --all-features
 The tool speaks two upload paths and picks the one the kernel offers: `POST /v1/uploads` (i3cm 0.11),
 or upload tokens with pickup tickets (`POST /v1/upload-tokens`, later kernels; the ticket goes to
 `dms:import` under `target.ticket_param`, default `ticket` for `dms` 0.5.0 and later). A kernel with
-neither path stops the tool with `upload.unsupported_kernel` before anything is written. The ticket
-path is tested against the fake kernel but not yet verified against a live kernel.
+neither path stops the tool with `upload.unsupported_kernel` before anything is written. Both paths
+are built and tested against the fake kernel; neither has been run against a live kernel yet.
 
-Mail import (`mail check`, `mail simulate`, `mail apply`) is planned and not part of 0.1.
+Texts and the `dms` version: with `dms` 0.4.x `dms:render` requires `mdplain`, which the tool sends.
+With `dms` 0.5.0 (on kernel 0.12) the module refuses `mdplain` (`dms.bad_params`), derives it itself
+and requires a `contentHash` of the rendered content. The tool does not follow this yet, so the text
+step of the ticket path is not yet adapted to `dms` 0.5: against such a tenant leave
+`texts.sources` empty (scans are still imported). See
+[docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md).
+
+Mail import (`mail check`, `mail simulate`, `mail apply`) from mail mirror trees is planned and not
+part of 0.1; its design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018).
 
 `publish = false` in `Cargo.toml`: the crate is distributed as a program from this repository, not
 through crates.io (it also depends on a git revision, which crates.io does not accept).

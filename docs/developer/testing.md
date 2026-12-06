@@ -75,8 +75,8 @@ Unnumbered functions cover findings of code reviews.
 | 80–87 | ticket path: detection, single upload, sessions, the ticket parameter, tokens (renewal, expiry, `upload.too_many`), `ticket.invalid`, no delete and orphans, wrong token or tenant |
 
 Not part of the test suite: runs against a live kernel. Behaviour that depends on a real kernel
-(for example the ticket path) is described as "in progress" in the documentation until it has been
-checked against one.
+(both upload paths) is described as "built and tested against the fake kernel, not yet run against a
+live kernel" in the documentation until it has been checked against one.
 
 ## Rules for new tests
 

@@ -48,5 +48,7 @@ credentials for 24 hours); `state_dir` is kept at mode 700 and its files at 600,
 On kernels with upload tickets one upload token runs at most 8 uploads at once, open sessions
 included; the kernel also limits the uploaded, not yet attached bytes per account (default 8 GiB).
 These limits are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
-Support for kernels with upload tickets is in progress: it is tested against the fake kernel, not yet
-verified against a live kernel.
+Both upload paths are built and tested against the fake kernel, not yet run against a live kernel.
+Texts are taken over with the `dms:render` contract of `dms` 0.4.x; against `dms` 0.5.0 or later
+leave `texts.sources` empty until the tool is adapted (see
+[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender)).

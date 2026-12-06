@@ -18,7 +18,10 @@ are described in full in the kernel's tenant administrator guide (in the `docs/`
 
 `dms` is a mandatory module and active in every tenant; on kernels with upload tickets the tenant
 needs a `dms` version that takes pickup tickets (0.5.0 or later, or the parameter name given to the
-operator for `target.ticket_param`).
+operator for `target.ticket_param`). The tool's text step speaks the `dms:render` contract of
+`dms` 0.4.x; with `dms` 0.5.0 texts are rejected until the tool is adapted (planned; see
+[../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender)), so the operator
+runs without text sources against such a tenant.
 
 ## Scan source
 
@@ -54,6 +57,11 @@ it only to the tenant's own import account. Without it the snapshot is limited t
 read, so duplicates elsewhere in the tenant are not predicted (the kernel still refuses duplicates in
 the same scan source), and the module may refuse the texts (`rights.denied`, counted as rejected
 texts).
+
+Open question: whether an account with `dms:renderer` may still report texts through `dms:render`
+under the rights of kernel 0.12 is not verified. If it may not, texts are rejected with
+`rights.denied`, and three in a row stop the run (`apply.rejected_in_a_row`); the imports themselves
+are not affected.
 
 The tool never sends a lock with `dms:render`; if a rendering drone works on the same document at the
 same moment, the tool books `skipped:locked` or `skipped:conflict` and tries again in a later run.
@@ -91,4 +99,8 @@ reacts to the kernel's refusals.
 
 The planned mail commands will need a separate account with the `mail` module's import profile and an
 entry in `readers` of every target mailbox, and a folder → mailbox mapping approved by the owner of the
-mail before anything is imported. They are not part of version 0.1.
+mail before anything is imported
+([decisions/0014](../decisions/0014-mapping-approval-bound-to-hash.md)). Under kernel 0.12 imported
+mails are frozen and cannot be removed
+([decisions/0015](../decisions/0015-mails-frozen-on-import.md)). The tool never creates mailboxes.
+They are not part of version 0.1.

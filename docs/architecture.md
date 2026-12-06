@@ -84,7 +84,8 @@ Then:
   target, classifies each file and writes a report. It records new files in the state (stage
   `seen`) but writes nothing to the target.
 - **`apply`** first checks the latest simulate report (same `config_sha256`, younger than
-  `limits.report_max_age_h`, no errors, no skipped files unless `--accept-skips`). Then it walks,
+  `limits.report_max_age_h`, no errors, no skipped files unless `--accept-skips`; see
+  [decisions/0022](decisions/0022-report-freshness-and-drift.md)). Then it walks,
   hashes and draws the snapshot **again**, checks the drift against the report, and works through
   the entries one by one in walk order: upload, `dms:import`, `dms:render`. At the end it writes an
   apply report.
@@ -112,6 +113,12 @@ source"; all others form "elsewhere". A document without a room, a document in t
 without a hash, or an answer of an unexpected form is a report error, which blocks `apply`: an
 incomplete snapshot is never read as "nothing there". The prediction only saves uploads; the kernel
 decides duplicates (see [decisions/0003](decisions/0003-kernel-decides-duplicates.md)).
+
+Open question: room semantics under kernel 0.12. There an object may lie in several rooms. Whether
+object views keep a single `room` field, and so whether the prediction "in the source" by room still
+holds, is not verified. Without `room` the snapshot reports `snapshot.no_room` and blocks `apply`
+rather than classifying wrongly; with several rooms per object the classification needs a new
+decision.
 
 ## The life of an entry
 
@@ -168,7 +175,8 @@ never be deleted; an unused ticket is always an orphan.
 **Open uploads.** Before each new upload the tool counts its own open uploads (entries with an
 upload id in stage `seen` or `uploaded`, plus orphans younger than 24 hours). At
 `limits.max_open_uploads` (default 80) the run stops with `apply.open_uploads` before the kernel would
-refuse. The count is a lower bound: the kernel counts every upload of the account.
+refuse. The count is a lower bound: the kernel counts every upload of the account (see
+[decisions/0021](decisions/0021-own-bound-on-open-uploads.md)).
 
 ## Crash, resume and idempotency
 
@@ -272,4 +280,28 @@ an error on the chosen path is handled on that path or stops the run (see
 - It never guesses: an unknown kernel, module, upload path, ticket parameter or answer form stops the
   run instead of falling back to a default.
 - It never computes texts, never reads the content back from the kernel, and keeps no hash cache
-  between runs: every run hashes every file again.
+  between runs: every run hashes every file again; it reads no inventory of the holdings
+  ([decisions/0019](decisions/0019-no-hash-cache-no-inventory.md)).
+
+## Text step and the `dms` version
+
+The text step sends `dms:render` in the form of `dms` 0.4.x (with `mdplain`). `dms` 0.5.0 refuses
+`mdplain`, derives it itself and requires a `contentHash` of the rendered content; the tool does not
+follow this yet, so against `dms` 0.5.0 every text is rejected. The adaptation, with the request form
+chosen by the `dms` version that `GET /v1/modules` names, is planned
+([decisions/0024](decisions/0024-render-contract-follows-dms-version.md); details in
+[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender)). Rendering drones are not
+paused; five texts already present on documents the run has just created stop it
+([decisions/0023](decisions/0023-renderers-keep-running.md)).
+
+## Planned: mail import
+
+The mail commands are planned, not built. Their design is recorded in the decisions:
+mirror trees only ([0013](decisions/0013-mail-from-mirror-trees-only.md)), an approval bound to the
+hash of the mapping and a bounded first run per mailbox
+([0014](decisions/0014-mapping-approval-bound-to-hash.md)), irreversible imports
+([0015](decisions/0015-mails-frozen-on-import.md)), trash, junk, drafts and spam (open question,
+[0016](decisions/0016-folder-exclusions-and-spam.md)), flags and dates
+([0017](decisions/0017-mail-metadata-flags-and-dates.md)), duplicate keys from an external table
+([0009](decisions/0009-no-private-code-mail-keys-from-a-table.md)), and texts for attachments as a
+later step ([0018](decisions/0018-texts-for-attachments-later-step.md)).

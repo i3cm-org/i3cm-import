@@ -97,7 +97,7 @@ open the state.
 |---|---|
 | Largest file | 16 GiB (larger files are `skipped:too_large`); on the ticket path also the kernel's `maxSize` (`upload.too_large`) |
 | Single upload | up to 64 MiB in one request; larger files in parts of 8 MiB |
-| Open uploads of the account | `limits.max_open_uploads` (default 80; the kernel allows 100: kernel behaviour, not verified by this repository) |
+| Open uploads of the account | `limits.max_open_uploads` (default 80; the kernel allows 100: kernel behaviour, not verified by this repository; see [decisions/0021](../decisions/0021-own-bound-on-open-uploads.md)) |
 | Largest Markdown text | `texts.max_bytes` (default 4 MiB, at most 16 MiB); sidecar JSON at most 4 MiB |
 | Snapshot | pages of 500 ids, batch reads of 200 |
 | Kernel answer | at most 64 MiB |
@@ -110,7 +110,8 @@ On kernels with upload tickets the kernel adds its own limits: one upload token 
 at once (open sessions included), and the uploaded but not yet attached bytes and tickets per account
 are bounded (default 8 GiB). These are kernel settings: kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 
-Each `apply` hashes every file again (there is no hash cache): a large source costs a full read per
+Each `apply` hashes every file again (there is no hash cache, see
+[decisions/0019](../decisions/0019-no-hash-cache-no-inventory.md)): a large source costs a full read per
 run. Use `--max-files` / `--max-bytes` to keep a run short; the next run continues.
 
 ## Repeated runs
@@ -145,8 +146,9 @@ i3cm-import scan apply    --config "$CFG"
 After every kernel or module update, run `scan check` before the next `apply` and compare its output
 with the previous one.
 
-**From kernel 0.11 to a kernel with upload tokens (0.12 and later).** Support for this path is in
-progress: it is built and tested against the fake kernel, not yet verified against a live kernel.
+**From kernel 0.11 to a kernel with upload tokens (0.12 and later).** This path is built and tested
+against the fake kernel, not yet run against a live kernel. Its text step is not yet adapted to
+`dms` 0.5 (see step 4).
 
 1. `scan check` must print `upload_path: v0.12` and a `ticket_param`. If it stops with
    `upload.param_unknown`, the kernel does not name a `dms` version from 0.5.0 on: ask the module
@@ -158,12 +160,55 @@ progress: it is built and tested against the fake kernel, not yet verified again
    `orphan_uploads` and expire by themselves.
 3. Run `scan simulate`; files already imported must appear as `known` or `duplicate_target`, not as
    `new`. Then `apply` as usual.
+4. **Texts and `dms` 0.5.** If `check` prints `module dms:` 0.5.0 or later, the module's
+   `dms:render` contract has changed: it refuses `mdplain` (`dms.bad_params`), derives the plain
+   text itself, requires `contentHash` = `"sha256:<hex>"` of the rendered content (a mismatch is
+   `dms.content_changed`, 409, nothing written) and may answer success with a `done` mark ("nothing
+   stored, do not retry"). This version of the tool still sends `mdplain` and no `contentHash`, so
+   every text would be rejected and ten in a row stop the run. Remove `texts.sources` from the
+   configuration before the next `simulate`; the scans are still imported. The adaptation is planned
+   ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)); with a tool version
+   that follows it, add the text sources again and use `--retry-rejected` for texts rejected in the
+   meantime. With `dms` 0.4.x nothing changes.
 
 The state stays valid across the upgrade. Uploads from the old path that were not yet imported are
 discarded or sent again by the next run (an upload id from the old path is not a ticket;
 the kernel is expected to refuse it with `ticket.invalid`, and the tool then looks for the document
 in the snapshot and otherwise uploads the file again; ids older than a day are dropped at the start; how the kernel answers an old upload id is kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository). A change of the
 kernel's upload path never makes the tool switch paths in the middle of a run.
+
+## Mail import (planned): the key table
+
+The mail commands are not part of version 0.1. Their duplicate prediction will read a key table
+(`mail simulate --keys FILE`; see
+[decisions/0009](../decisions/0009-no-private-code-mail-keys-from-a-table.md)). **The table is
+produced by an external tool that is not part of this repository**; the operator runs it and passes
+its output. Only the format is fixed here:
+
+- UTF-8, one line per message, five fields separated by a tab character:
+
+  | Field | Content |
+  |---|---|
+  | `path` | path of the message's original file in the mirror tree |
+  | `size` | size of the original in bytes (decimal) |
+  | `sha256` | SHA-256 of the original, 64 hexadecimal digits, or empty |
+  | `contentHash` | the duplicate key the `mail` module computes for the message |
+  | `error` | an error id of the producing tool when it could not compute the key, else empty |
+
+- A line with another number of fields, a non-numeric `size`, or a `sha256` that is neither empty nor
+  64 hex digits stops the command with `keys.invalid` and its line number; the line's content is
+  never printed.
+- Lines are matched to messages by the path of the original (resolved on both sides). A `size` that
+  differs from the file counts as `key_stale`; in `apply` a key is used only when its `sha256` equals
+  the hash of the walk. Lines with an `error` are counted per error id; their messages count as
+  `unpredicted`.
+- The report names the SHA-256 and the number of lines of the table, and the label given with
+  `--keys-label` (for example the version of the producing tool).
+- Without `--keys` the report says "duplicates not predicted" (`prediction: none`), and the duplicate
+  counts are absent rather than 0. `--upload-all` uploads every mapped message and leaves the decision
+  to the kernel.
+
+Keep the key table as private as the state: it holds plain paths.
 
 ## Upgrading the tool
 

@@ -1,6 +1,7 @@
 # NNNN — Title in the form of the decision
 
-- Status: proposed | accepted | superseded by [NNNN](NNNN-title.md)
+- Status: proposed | accepted | open question | superseded by [NNNN](NNNN-title.md)
+  (add "(built)" or "(planned)" where the record concerns code)
 - Date: YYYY-MM-DD
 
 ## Context

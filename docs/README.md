@@ -24,9 +24,10 @@ Where to start, by what you want to do:
 
 | Part | Status |
 |---|---|
-| Scans into a scan source, kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads, crash and resume | built and tested against the fake kernel |
-| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | built and tested against the fake kernel |
-| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | in progress: built and tested against the fake kernel |
+| Scans into a scan source, kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads, crash and resume | built and tested against the fake kernel; not yet run against a live kernel |
+| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created, `dms` 0.4.x contract | built and tested against the fake kernel; not yet run against a live kernel |
+| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | built and tested against the fake kernel; not yet run against a live kernel |
+| Text step against `dms` 0.5.0 (no `mdplain`, `contentHash` required, `done` answer) | planned, not built: the text step of the ticket path is not yet adapted to `dms` 0.5 ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md)) |
 | `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | planned; the commands do not exist yet |
 | `mail apply`: import mails into mailboxes through `mail:import` | planned; needs an approved folder → mailbox mapping |
 | Texts for mail attachments and for documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
@@ -34,6 +35,13 @@ Where to start, by what you want to do:
 **Neither upload path has been run against a live kernel yet.** Everything marked "built" is
 verified by the test suite against a fake kernel only; runs against live kernels (0.11 and a kernel
 with upload tokens) are planned before the tool is relied on.
+
+Open questions that the documentation relies on are marked with "Open question:" where they matter:
+room semantics under kernel 0.12 ([decisions/0003](decisions/0003-kernel-decides-duplicates.md),
+[architecture.md](architecture.md#classification)), whether a renderer account may report texts under
+the rights of kernel 0.12 ([tenant-admin/setup.md](tenant-admin/setup.md#account-and-profiles)),
+trash, junk, drafts and spam ([decisions/0016](decisions/0016-folder-exclusions-and-spam.md)) and
+the date policy for mails ([decisions/0017](decisions/0017-mail-metadata-flags-and-dates.md)).
 
 The error table already holds the codes of the planned mail commands (`config.map_*`, `keys.invalid`,
 `mail.*`, `target.mailbox_not_readable`, `apply.first_run_unbounded`); no code path of 0.1 raises them.

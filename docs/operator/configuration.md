@@ -41,7 +41,7 @@ value: changing any other key (also a default that now differs, a path, a text s
 | `source.exclude_dirs` | list of strings | no | `[]` | an entry without `/` excludes a directory of that name at any depth; an entry with `/` is a path relative to a root (`archive/2019`) and excludes that directory. No leading or trailing `/`, no empty segment, no `.` or `..` |
 | `texts` | mapping | no | no text sources | keys below only |
 | `texts.max_bytes` | integer | no | `4194304` (4 MiB) | 1 to `16777216` (16 MiB): largest Markdown file taken over |
-| `texts.sources` | list | no | `[]` | text directories in order of rank; for a file, the first usable text wins |
+| `texts.sources` | list | no | `[]` | text directories in order of rank; for a file, the first usable text wins. Leave empty against `dms` 0.5.0 or later until the tool is adapted ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)) |
 | `texts.sources[].dir` | path | yes | — | absolute; a flat directory with pairs `<x>.md` and `<x>.json` (not recursive) |
 | `texts.sources[].form` | string | yes | — | `sidecar_json` |
 | `texts.sources[].stage` | string | yes | — | `docling` (sent as `stage` to `dms:render`) |
@@ -95,7 +95,8 @@ Reports list the reasons in a fixed order, independent of the order of the check
 plus the entries finished since the report (imported, given a text or rejected; files skipped as
 changed do not count). The allowed difference is `ceil(counts.new × drift_percent / 100)`; with
 `counts.new = 0` no difference is allowed. Beyond it, `apply.drift`: run `simulate` again. One report
-serves several `apply` runs while it is valid.
+serves several `apply` runs while it is valid
+([decisions/0022](../decisions/0022-report-freshness-and-drift.md)).
 
 ## Overlap
 
