@@ -539,6 +539,8 @@ pub(crate) struct MetaTally {
     pub unparsable: u64,
     pub metadata_unreadable: u64,
     pub metadata_absent: u64,
+    /// Metadata read, but nothing (or no object) at `source.flags_pointer`.
+    pub flags_absent: u64,
 }
 
 /// The flags of a mail from its metadata: only keys of [`FLAG_TABLE`] whose value is JSON `true`,
@@ -546,6 +548,8 @@ pub(crate) struct MetaTally {
 /// dropped.
 pub(crate) fn flags_of(meta: &Value, pointer: &str, t: &mut MetaTally) -> Vec<&'static str> {
     let Some(obj) = meta.pointer(pointer).and_then(Value::as_object) else {
+        // counted, so that a wrong pointer cannot drop every flag unnoticed
+        t.flags_absent += 1;
         return Vec::new();
     };
     let mut on: HashSet<&str> = HashSet::new();
@@ -594,7 +598,13 @@ pub(crate) enum Metadata {
     Read(Value),
 }
 
-/// Reads the metadata of a mail directory (at most [`METADATA_MAX`] bytes, JSON).
+/// Whether a metadata file name means YAML (`.yaml`, `.yml`, any case); everything else is JSON.
+pub(crate) fn is_yaml(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".yaml") || n.ends_with(".yml")
+}
+
+/// Reads the metadata of a mail directory (at most [`METADATA_MAX`] bytes, JSON or YAML).
 fn read_metadata(dir: &Path, name: &str) -> Metadata {
     use std::io::Read;
     let path = dir.join(name);
@@ -614,7 +624,12 @@ fn read_metadata(dir: &Path, name: &str) -> Metadata {
         if buf.len() as u64 > METADATA_MAX {
             return None;
         }
-        serde_json::from_slice(&buf).ok()
+        if is_yaml(name) {
+            // YAML in the same value model as JSON, so the JSON pointers apply unchanged
+            serde_yaml_ng::from_str::<Value>(std::str::from_utf8(&buf).ok()?).ok()
+        } else {
+            serde_json::from_slice(&buf).ok()
+        }
     };
     match read() {
         Some(v) => Metadata::Read(v),
@@ -954,7 +969,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "lines": lines_json,
         "unmapped": {"folders": unmapped.0, "mails": unmapped.1, "bytes": unmapped.2},
         "excluded": excluded.iter().map(|(k, (n, b))| (k.clone(), json!({"mails": n, "bytes": b}))).collect::<serde_json::Map<_, _>>(),
-        "flags": {"set": set, "dropped": {"raw": m.raw, "unknown": m.unknown, "not_boolean": m.not_boolean}},
+        "flags": {"set": set, "dropped": {"raw": m.raw, "unknown": m.unknown, "not_boolean": m.not_boolean}, "absent": m.flags_absent},
         "received_at": {"from_metadata": m.from_metadata, "left_to_module": m.left_to_module, "unparsable": m.unparsable},
         "metadata_unreadable": m.metadata_unreadable,
         "metadata_absent": m.metadata_absent,
@@ -1151,6 +1166,7 @@ mod tests {
         assert_eq!(flags_of(&m, "/f", &mut t), vec!["\\Seen", "$Forwarded"]);
         assert_eq!((t.raw, t.unknown, t.not_boolean), (1, 1, 1));
         assert!(flags_of(&m, "/missing", &mut t).is_empty());
+        assert_eq!(t.flags_absent, 1);
     }
 
     #[test]

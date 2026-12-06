@@ -227,7 +227,7 @@ kernel's upload path never makes the tool switch paths in the middle of a run.
 
 Mails come from mirror trees ([decisions/0013](../decisions/0013-mail-from-mirror-trees-only.md)):
 `<mirror>/<account>/<folder>/…/<mail directory>/` with the original (`original.eml`) and its metadata
-(`metadata.json`). Mail directories may be nested at any depth below a folder (for example by year and
+(`metadata.json`, or a YAML file such as `metadata.yaml`). Mail directories may be nested at any depth below a folder (for example by year and
 sender); a directory that holds the original is a mail directory and nothing below it is looked at.
 A directory name starting with a date `YYYY-MM-DD` gives the range `from`/`to` of a folder in the
 mapping table; other names count as `undated`. The tool reads the originals and metadata only of
@@ -340,7 +340,8 @@ The count report holds no plain names: `map_sha256`, `prediction` (`keys` or `no
 (as the classification, plus `symlink`, `name_lossy`, `other_files` and, with keys,
 `target_unhashed`), `lines` (counts per map line), `unmapped` (folders, mails, bytes), `excluded`
 (mails and bytes per `skip`, `trash`, `junk`, `drafts`), `flags` (`set` per flag, `dropped`
-per `raw`, `unknown`, `not_boolean`), `received_at` (`from_metadata`, `left_to_module`,
+per `raw`, `unknown`, `not_boolean`, and `absent`: metadata read but nothing at `source.flags_pointer`, so a
+wrong pointer shows up), `received_at` (`from_metadata`, `left_to_module`,
 `unparsable`), `metadata_unreadable`, `metadata_absent`, `hashing`, `archive_pdf` (when configured), and with keys `keys` (`sha256`, `rows`, `matched`,
 `label`), `key_errors` (per error id) and `key_stale`. `entries` carry `path_hash`, `sha256`, `line`
 and `status`. Without a key table the duplicate counts are absent rather than 0, and the Markdown form

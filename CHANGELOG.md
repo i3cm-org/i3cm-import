@@ -46,6 +46,10 @@ All notable changes to this project are documented in this file. The format foll
   table is bounded to 2 GiB; no cache row for files changed within 2 seconds; entries follow the path
   of the current walk.
 
+- Mail metadata may be YAML (`source.metadata` ending in `.yaml` or `.yml`), read into the same
+  value model as JSON so the pointers apply unchanged; metadata without an object at
+  `source.flags_pointer` is counted (`flags.absent`).
+
 ### Fixed
 
 - Text sources whose sidecars are named `<stem>.docling.json` beside `<stem>.md` found no text at

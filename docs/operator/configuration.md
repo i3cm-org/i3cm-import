@@ -118,8 +118,8 @@ The general rules above apply. `config_sha256` is computed the same way, **witho
 | `source.mirrors[].name` | string | yes | — | unique, not `*`, no `/`; used in `map` sources and in the mapping table |
 | `source.mirrors[].dir` | path | yes | — | absolute and readable (`source.unreadable`) |
 | `source.original` | string | no | `original.eml` | file name of the original in a mail directory |
-| `source.metadata` | string | no | `metadata.json` | file name of the metadata in a mail directory; not equal to `source.original` |
-| `source.flags_pointer` | pointer | no | `/maildir_flags` | JSON pointer to the object with the boolean flags |
+| `source.metadata` | string | no | `metadata.json` | file name of the metadata in a mail directory; not equal to `source.original`. A name ending in `.yaml` or `.yml` (any case) is read as YAML, any other as JSON; both end up in the same value model, so the pointers below apply alike (at most 4 MiB; a file that does not parse makes the mail `skipped:metadata_unreadable`) |
+| `source.flags_pointer` | pointer | no | `/maildir_flags` | JSON pointer to the object with the boolean flags (for YAML metadata such as `blocks: {mail_headers: {maildir_flags: {…}}}` it is `/blocks/mail_headers/maildir_flags`). Metadata that is read but has no object at the pointer is counted as `flags.absent` |
 | `source.received_at_pointers` | list of pointers | no | `[]` | JSON pointers to the received time, tried in order |
 | `source.no_date` | string | no | `skip` | `skip` or `mtime`: what happens after `mail.no_date` (see [running.md](running.md#mail-import)). `mtime` records the time of the copy, not of the arrival, and becomes part of a frozen message; use it only after the owner of the mail decided so |
 | `source.archive_pdf` | string | no | none (step off) | file name of the archive PDF in a mail directory (for example `archive-copy.pdf`); not equal to `source.original` or `source.metadata`. When set, archive PDFs are carried over after the import (see [running.md](running.md#archive-pdfs)) |

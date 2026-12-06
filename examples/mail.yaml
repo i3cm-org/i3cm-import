@@ -14,6 +14,9 @@ source:
     - { name: current, dir: /srv/mail-mirror/current }
     - { name: older, dir: /srv/mail-mirror/older }
   original: original.eml
+  # JSON or YAML (.yaml/.yml); the pointers work on both, for example for YAML metadata:
+  #   metadata: metadata.yaml
+  #   flags_pointer: /blocks/mail_headers/maildir_flags
   metadata: metadata.json
   flags_pointer: /maildir_flags
   received_at_pointers: [/received_at]

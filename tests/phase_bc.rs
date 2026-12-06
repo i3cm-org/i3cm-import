@@ -1359,3 +1359,43 @@ fn files_changed_just_now_are_not_cached() {
     assert_eq!(h.simulate(), 0);
     assert_eq!(h.latest("mail-simulate")["hashing"], json!({"read": 1, "cached": 0}));
 }
+
+#[test]
+fn yaml_metadata_with_nested_flags() {
+    let h = MH::new();
+    h.write(&h.yaml(MAP, "").replace(
+        "  received_at_pointers: [/received]\n",
+        "  received_at_pointers: [/received]\n  metadata: metadata.yaml\n  flags_pointer: /blocks/mail_headers/maildir_flags\n",
+    ));
+    let yaml = "blocks:\n  mail_headers:\n    maildir_flags:\n      raw: RS\n      draft: false\n      seen: true\n      replied: true\n      flagged: false\n      trashed: false\n      passed: false\n";
+    let a = eml("a");
+    let pa = h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a, Some(&json!({"no": "flags here"})));
+    std::fs::write(pa.parent().unwrap().join("metadata.yaml"), yaml).unwrap();
+    // parses, but nothing at the pointer: counted
+    let pb = h.mail(&h.cur, "alice/INBOX/2026-01-02_b", &eml("b"), None);
+    std::fs::write(pb.parent().unwrap().join("metadata.yaml"), "blocks:\n  other: 1\n").unwrap();
+    // does not parse: skipped
+    let pc = h.mail(&h.cur, "alice/INBOX/2026-01-03_c", &eml("c"), None);
+    std::fs::write(pc.parent().unwrap().join("metadata.yaml"), "blocks: [unclosed\n").unwrap();
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let r = h.latest("mail-simulate");
+    assert_eq!(r["flags"]["absent"], 1, "{}", r["flags"]);
+    assert_eq!(r["flags"]["set"]["\\Seen"], 1);
+    assert_eq!(r["flags"]["dropped"]["raw"], 1);
+    assert_eq!(r["counts"]["skipped"]["metadata_unreadable"], 1);
+    h.approve();
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(
+        h.apply(ApplyOpts {
+            accept_skips: true,
+            max_mails: Some(5),
+            ..Default::default()
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    let imports = h.imports();
+    assert_eq!(imports.len(), 2);
+    assert!(imports.iter().any(|b| b["flags"] == json!(["\\Seen", "\\Answered"])), "{imports:?}");
+}
