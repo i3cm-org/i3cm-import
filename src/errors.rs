@@ -1,0 +1,320 @@
+//! The program's own error codes: each with a fixed, data-free explanation and remedy.
+//!
+//! `docs/agent-guide.md` lists every code of [`CODES`]; a test keeps both in step.
+
+use std::fmt;
+
+/// How a code ends a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    /// Exit code 2: configuration, overlap, precondition or check failed; nothing was written.
+    Exit2,
+    /// Exit code 3: the run stopped; the state is valid.
+    Exit3,
+    /// Reported, the run goes on.
+    Warning,
+    /// Recorded in the `errors` list of a report (blocks `apply` through `apply.report_errors`).
+    ReportError,
+}
+
+impl Severity {
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Severity::Exit2 | Severity::ReportError => 2,
+            Severity::Exit3 => 3,
+            Severity::Warning => 0,
+        }
+    }
+}
+
+/// One entry of the table.
+#[derive(Debug)]
+pub struct Code {
+    pub id: &'static str,
+    pub severity: Severity,
+    pub explanation: &'static str,
+    pub remedy: &'static str,
+}
+
+use Severity::*;
+
+/// Every own code. Explanations name no data; the only placeholders are a key path or a line number,
+/// which the log adds after the text.
+pub const CODES: &[Code] = &[
+    Code {
+        id: "config.invalid",
+        severity: Exit2,
+        explanation: "The configuration violates the schema (the key path is named).",
+        remedy: "Correct the named key.",
+    },
+    Code {
+        id: "config.overlap",
+        severity: Exit2,
+        explanation: "An output path (state_dir, report_dir) and a source path overlap.",
+        remedy: "Choose state_dir and report_dir outside every source and text directory.",
+    },
+    Code {
+        id: "config.token_mode",
+        severity: Exit2,
+        explanation: "The token file is readable or writable by group or others.",
+        remedy: "Set the mode of the token file to 600.",
+    },
+    Code {
+        id: "config.token_missing",
+        severity: Exit2,
+        explanation: "The token file does not exist, cannot be read or is empty.",
+        remedy: "Create the token file (one line) or correct target.token_file.",
+    },
+    Code {
+        id: "config.map_ambiguous",
+        severity: Exit2,
+        explanation: "Two equally specific map lines match the same folder.",
+        remedy: "Make one of the lines more specific.",
+    },
+    Code {
+        id: "config.map_unused",
+        severity: Warning,
+        explanation: "A map line matches no folder.",
+        remedy: "Check the line.",
+    },
+    Code {
+        id: "source.unreadable",
+        severity: Exit2,
+        explanation: "A source or text directory cannot be read.",
+        remedy: "Check the path and the permissions of the account running the tool.",
+    },
+    Code {
+        id: "target.unreachable",
+        severity: Exit2,
+        explanation: "The server does not answer.",
+        remedy: "Check target.server and the network.",
+    },
+    Code {
+        id: "target.kernel_too_old",
+        severity: Exit2,
+        explanation: "The kernel is older than 0.11.0.",
+        remedy: "Upgrade the target kernel.",
+    },
+    Code {
+        id: "target.wrong_tenant",
+        severity: Exit2,
+        explanation: "The token belongs to another tenant than target.tenant.",
+        remedy: "Correct the token or target.tenant.",
+    },
+    Code {
+        id: "target.module_missing",
+        severity: Exit2,
+        explanation: "A required module is not active or lacks a required operation.",
+        remedy: "Have the module activated in the tenant.",
+    },
+    Code {
+        id: "target.source_not_readable",
+        severity: Exit2,
+        explanation: "The scan source cannot be read by this account or is not a dms:ScanSource.",
+        remedy: "Have the account entered as a reader of the scan source; check target.source.",
+    },
+    Code {
+        id: "target.source_room_unknown",
+        severity: Exit2,
+        explanation: "The room of the scan source cannot be determined unambiguously.",
+        remedy: "Set target.source_room.",
+    },
+    Code {
+        id: "target.mailbox_not_readable",
+        severity: Exit2,
+        explanation: "A mailbox cannot be read by this account or is not a mailbox.",
+        remedy: "Have the account entered as a reader of the mailbox.",
+    },
+    Code {
+        id: "upload.unsupported_kernel",
+        severity: Exit3,
+        explanation: "The kernel offers no upload path this version of the tool knows.",
+        remedy: "Upgrade the tool to a version that supports the kernel's upload path.",
+    },
+    Code {
+        id: "upload.param_unknown",
+        severity: Exit3,
+        explanation: "The kernel uses upload tickets, but target.ticket_param is not set.",
+        remedy: "Ask the module maintainers for the parameter name and set target.ticket_param.",
+    },
+    Code {
+        id: "state.locked",
+        severity: Exit2,
+        explanation: "Another run holds the state.",
+        remedy: "Wait for the other run to end.",
+    },
+    Code {
+        id: "state.io",
+        severity: Exit3,
+        explanation: "The state or a report could not be read or written.",
+        remedy: "Check free space and the permissions of state_dir and report_dir.",
+    },
+    Code {
+        id: "state.mismatch",
+        severity: Exit2,
+        explanation: "The state belongs to another kind, tenant or target.",
+        remedy: "Use a separate state_dir per target.",
+    },
+    Code {
+        id: "apply.no_report",
+        severity: Exit2,
+        explanation: "There is no simulate report for this configuration.",
+        remedy: "Run simulate again.",
+    },
+    Code {
+        id: "apply.report_stale",
+        severity: Exit2,
+        explanation: "The latest simulate report is older than limits.report_max_age_h.",
+        remedy: "Run simulate again.",
+    },
+    Code {
+        id: "apply.report_errors",
+        severity: Exit2,
+        explanation: "The latest simulate report (or this run's snapshot) contains errors.",
+        remedy: "Resolve the errors, then run simulate again.",
+    },
+    Code {
+        id: "apply.skips",
+        severity: Exit2,
+        explanation: "The simulate report contains skipped files.",
+        remedy: "Review the skipped files, then pass --accept-skips.",
+    },
+    Code {
+        id: "apply.drift",
+        severity: Exit2,
+        explanation: "The source changed more than limits.drift_percent allows since the report.",
+        remedy: "Run simulate again.",
+    },
+    Code {
+        id: "apply.open_uploads",
+        severity: Exit3,
+        explanation: "Too many open uploads of the account (own count or refusal by the kernel).",
+        remedy: "Wait for the kernel's upload expiry (default 24 h) or use a kernel that can delete uploads.",
+    },
+    Code {
+        id: "apply.text_race",
+        severity: Exit3,
+        explanation: "Five times in a row a freshly created document already had a text.",
+        remedy: "Coordinate with the operator of the rendering drones, then start again.",
+    },
+    Code {
+        id: "apply.rejected_in_a_row",
+        severity: Exit3,
+        explanation: "Ten entries (or three access denials) in a row were rejected.",
+        remedy: "Clear up the cause from the first error_id in the log.",
+    },
+    Code {
+        id: "apply.first_run_unbounded",
+        severity: Exit2,
+        explanation: "First mail run into a mailbox without a limit.",
+        remedy: "Start with a small --max-mails.",
+    },
+    Code {
+        id: "keys.invalid",
+        severity: Exit2,
+        explanation: "A line of the key table is malformed (the line number is named).",
+        remedy: "Generate the key table again.",
+    },
+    Code {
+        id: "mail.mapping_not_approved",
+        severity: Exit2,
+        explanation: "The folder mapping is not approved.",
+        remedy: "Set approval after the owner's decision.",
+    },
+    Code {
+        id: "mail.mapping_changed",
+        severity: Exit2,
+        explanation: "The folder mapping differs from the approved one.",
+        remedy: "Have the changed mapping approved and set approval.map_sha256.",
+    },
+    Code {
+        id: "snapshot.no_room",
+        severity: ReportError,
+        explanation: "A document of the target snapshot has no room.",
+        remedy: "Report it to the kernel maintainers; the classification cannot be trusted.",
+    },
+    Code {
+        id: "source.dir_unreadable",
+        severity: ReportError,
+        explanation: "A directory below a source root cannot be read.",
+        remedy: "Check the permissions of the account running the tool.",
+    },
+];
+
+/// The table entry of an own code.
+pub fn lookup(id: &str) -> Option<&'static Code> {
+    CODES.iter().find(|c| c.id == id)
+}
+
+/// A failure that ends a command: an own code (or a kernel `error_id` for "everything stops"),
+/// with the exit code and at most a key path or line number as context. Never data.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fail {
+    pub code: String,
+    pub exit: i32,
+    /// Key path of the configuration, line number, or the names of overlapping keys.
+    pub context: Option<String>,
+    pub http: Option<u16>,
+}
+
+impl Fail {
+    /// A failure with an own code; the exit code comes from the table.
+    pub fn new(code: &str) -> Self {
+        let exit = lookup(code).map(|c| c.severity.exit_code()).unwrap_or(3);
+        Fail {
+            code: code.to_string(),
+            exit,
+            context: None,
+            http: None,
+        }
+    }
+    /// A stop caused by the kernel (exit code 3), e.g. "everything stops" or exhausted retries.
+    pub fn halt(code: &str, http: Option<u16>) -> Self {
+        Fail {
+            code: code.to_string(),
+            exit: 3,
+            context: None,
+            http,
+        }
+    }
+    pub fn at(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
+    }
+}
+
+impl fmt::Debug for Fail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Fail({}, exit {}", self.code, self.exit)?;
+        if let Some(c) = &self.context {
+            write!(f, ", {c}")?;
+        }
+        if let Some(h) = self.http {
+            write!(f, ", http {h}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+impl fmt::Display for Fail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_unique_and_complete() {
+        let mut ids: Vec<_> = CODES.iter().map(|c| c.id).collect();
+        ids.sort();
+        let n = ids.len();
+        ids.dedup();
+        assert_eq!(n, ids.len());
+        for c in CODES {
+            assert!(!c.explanation.is_empty() && !c.remedy.is_empty(), "{}", c.id);
+        }
+    }
+}
