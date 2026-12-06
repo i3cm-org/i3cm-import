@@ -11,3 +11,4 @@ pub mod log;
 pub mod paths;
 pub mod source;
 pub mod transport;
+pub mod upload;

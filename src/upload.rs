@@ -1,0 +1,229 @@
+//! Uploads. All upload calls live here, behind [`Uploader`].
+//!
+//! [`UploaderV011`] is the upload path of kernel 0.11: single requests up to `single_limit`
+//! with the SHA-256 in the address, larger files in parts of `part_size`.
+
+use std::io::{Read, Seek, SeekFrom};
+
+use serde_json::{Value, json};
+
+use crate::api::{ApiError, Class, Client};
+use crate::transport::encode;
+
+/// Largest single upload (request body limit of the kernel).
+pub const SINGLE_LIMIT: u64 = 64 * 1024 * 1024;
+/// Part size of multipart uploads.
+pub const PART_SIZE: u64 = 8 * 1024 * 1024;
+
+pub trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+/// State of an upload handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UploadState {
+    Complete,
+    /// Open, with the part numbers received.
+    Open(Vec<u32>),
+    Consumed,
+    Expired,
+    NotFound,
+    Unknown,
+}
+
+/// Result of discarding an upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discard {
+    Deleted,
+    /// Already consumed, expired or unknown.
+    Gone,
+    /// The kernel cannot delete uploads (or deleting failed): the upload expires by itself.
+    Unsupported,
+}
+
+/// Failure of `put`.
+#[derive(Debug)]
+pub enum PutError {
+    Api(ApiError),
+    /// The source file could not be read.
+    Io,
+    /// The upload to resume is neither open nor complete: discard it and start with a new key.
+    ResumeLost,
+}
+
+impl From<ApiError> for PutError {
+    fn from(e: ApiError) -> Self {
+        PutError::Api(e)
+    }
+}
+
+pub trait Uploader {
+    /// Name of the parameter the module operation expects for the handle.
+    fn param(&self) -> &str;
+    /// Uploads a file; returns the handle. `resume` is a handle of an interrupted multipart upload
+    /// of the same entry; `on_open` gets the handle of a new multipart upload as soon as it exists.
+    #[allow(clippy::too_many_arguments)]
+    fn put(
+        &self,
+        file: &mut dyn ReadSeek,
+        size: u64,
+        sha256: &str,
+        media_type: &str,
+        key: &str,
+        resume: Option<&str>,
+        on_open: &mut dyn FnMut(&str),
+    ) -> Result<String, PutError>;
+    fn state(&self, handle: &str) -> Result<UploadState, ApiError>;
+    fn discard(&self, handle: &str) -> Result<Discard, ApiError>;
+}
+
+/// The upload path of kernel 0.11.
+pub struct UploaderV011<'a> {
+    c: &'a Client<'a>,
+    single_limit: u64,
+    part_size: u64,
+    delete: bool,
+}
+
+impl<'a> UploaderV011<'a> {
+    pub fn new(c: &'a Client<'a>, single_limit: u64, part_size: u64, delete: bool) -> Self {
+        UploaderV011 {
+            c,
+            single_limit,
+            part_size: part_size.max(1),
+            delete,
+        }
+    }
+
+    fn read_range(file: &mut dyn ReadSeek, offset: u64, len: u64) -> Result<Vec<u8>, PutError> {
+        file.seek(SeekFrom::Start(offset)).map_err(|_| PutError::Io)?;
+        let mut buf = Vec::with_capacity(len as usize);
+        file.take(len).read_to_end(&mut buf).map_err(|_| PutError::Io)?;
+        if buf.len() as u64 != len {
+            return Err(PutError::Io);
+        }
+        Ok(buf)
+    }
+
+    fn send_part(&self, id: &str, n: u32, file: &mut dyn ReadSeek, size: u64) -> Result<(), PutError> {
+        let offset = (n as u64 - 1) * self.part_size;
+        let len = self.part_size.min(size - offset);
+        let bytes = Self::read_range(file, offset, len)?;
+        let path = format!("/v1/uploads/{id}/parts/{n}");
+        self.c
+            .retry(|| self.c.once("PUT", &path, &[("Content-Type", "application/octet-stream")], bytes.clone(), true))?;
+        Ok(())
+    }
+
+    fn complete(&self, id: &str, parts: u32, key: &str, file: &mut dyn ReadSeek, size: u64) -> Result<(), PutError> {
+        let path = format!("/v1/uploads/{id}/complete");
+        let ckey = format!("{key}/c");
+        let body = json!({ "parts": parts });
+        match self.c.post_json(&path, &body, Some(&ckey)) {
+            Ok(_) => Ok(()),
+            Err(e) if e.class() == Class::UploadIncomplete => {
+                // send the missing parts once, then complete again
+                let missing: Vec<u32> = e
+                    .param("missing")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|s| s.trim().parse().ok())
+                    .collect();
+                for n in missing.into_iter().filter(|n| *n >= 1 && *n <= parts) {
+                    self.send_part(id, n, file, size)?;
+                }
+                // a second `upload.incomplete` comes back as it is; the caller discards the upload
+                self.c.post_json(&path, &body, Some(&ckey)).map(|_| ()).map_err(PutError::from)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl Uploader for UploaderV011<'_> {
+    fn param(&self) -> &str {
+        "upload"
+    }
+
+    fn put(
+        &self,
+        file: &mut dyn ReadSeek,
+        size: u64,
+        sha256: &str,
+        media_type: &str,
+        key: &str,
+        resume: Option<&str>,
+        on_open: &mut dyn FnMut(&str),
+    ) -> Result<String, PutError> {
+        if size <= self.single_limit {
+            let bytes = Self::read_range(file, 0, size)?;
+            let path = format!("/v1/uploads?single=1&mediaType={}&sha256={sha256}", encode(media_type));
+            let headers = [("Content-Type", "application/octet-stream"), ("Idempotency-Key", key)];
+            let r = self.c.retry(|| self.c.once("POST", &path, &headers, bytes.clone(), true))?;
+            let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+            return v
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or(PutError::Api(ApiError::network()));
+        }
+        let parts = size.div_ceil(self.part_size) as u32;
+        let (id, have) = match resume {
+            Some(id) => match self.state(id)? {
+                UploadState::Open(have) => (id.to_string(), have),
+                UploadState::Complete => return Ok(id.to_string()),
+                _ => return Err(PutError::ResumeLost),
+            },
+            None => {
+                let r = self
+                    .c
+                    .post_json("/v1/uploads", &json!({ "sha256": sha256, "mediaType": media_type }), Some(key))?;
+                let v: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+                let id = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or(PutError::Api(ApiError::network()))?;
+                on_open(&id);
+                (id, Vec::new())
+            }
+        };
+        for n in 1..=parts {
+            if !have.contains(&n) {
+                self.send_part(&id, n, file, size)?;
+            }
+        }
+        self.complete(&id, parts, key, file, size)?;
+        Ok(id)
+    }
+
+    fn state(&self, handle: &str) -> Result<UploadState, ApiError> {
+        match self.c.get_json(&format!("/v1/uploads/{handle}"), true) {
+            Ok(v) => Ok(match v.get("state").and_then(Value::as_str).unwrap_or("") {
+                "open" | "completing" => UploadState::Open(
+                    v.get("parts")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(|p| p.get("part").and_then(Value::as_u64).map(|n| n as u32)).collect())
+                        .unwrap_or_default(),
+                ),
+                "complete" => UploadState::Complete,
+                "consumed" => UploadState::Consumed,
+                "expired" => UploadState::Expired,
+                _ => UploadState::Unknown,
+            }),
+            Err(e) if e.is("upload.not_found") => Ok(UploadState::NotFound),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn discard(&self, handle: &str) -> Result<Discard, ApiError> {
+        if !self.delete {
+            return Ok(Discard::Unsupported);
+        }
+        match self.c.retry(|| self.c.once("DELETE", &format!("/v1/uploads/{handle}"), &[], Vec::new(), true)) {
+            Ok(_) => Ok(Discard::Deleted),
+            Err(e) if e.is("upload.consumed") || e.is("upload.expired") || e.is("upload.not_found") => Ok(Discard::Gone),
+            Err(e) if matches!(e.class(), Class::Halt) => Err(e),
+            Err(_) => Ok(Discard::Unsupported),
+        }
+    }
+}
