@@ -15,7 +15,7 @@ use crate::source::open_read;
 const MAX_JSON: u64 = 4 * 1024 * 1024;
 
 /// Reasons a text is not usable (the report lists them in this order).
-pub const REASONS: [&str; 10] = [
+pub const REASONS: [&str; 11] = [
     "schema",
     "no_origin",
     "size_mismatch",
@@ -26,6 +26,7 @@ pub const REASONS: [&str; 10] = [
     "empty",
     "image_ref",
     "unreadable",
+    "no_markdown",
 ];
 
 /// A usable text.
@@ -50,6 +51,8 @@ struct Candidate {
     source_index: usize,
     name: Vec<u8>,
     md: PathBuf,
+    /// The Markdown file beside the sidecar is missing or not a regular file.
+    md_missing: bool,
     json: Value,
 }
 
@@ -58,6 +61,8 @@ pub struct TextIndex {
     by_hash: HashMap<String, Vec<Candidate>>,
     /// Pairs whose JSON could not be read or names no valid hash (they match no file).
     pub unindexed: u64,
+    /// Sidecars without a Markdown file beside them (`<stem>.md`), whatever file they name.
+    pub no_markdown: u64,
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -94,20 +99,31 @@ impl TextIndex {
     pub fn build(texts: &Texts) -> std::io::Result<TextIndex> {
         let mut by_hash: HashMap<String, Vec<Candidate>> = HashMap::new();
         let mut unindexed = 0;
+        let mut no_markdown = 0;
         for (si, src) in texts.sources.iter().enumerate() {
             let mut names: Vec<Vec<u8>> = std::fs::read_dir(&src.dir)?
                 .filter_map(|e| e.ok().map(|e| e.file_name().as_bytes().to_vec()))
                 .collect();
             names.sort();
             for n in names {
-                let Some(stem) = n.strip_suffix(b".json") else { continue };
+                let Some(stem) = n.strip_suffix(src.sidecar_suffix.as_bytes()) else {
+                    continue;
+                };
+                if stem.is_empty() {
+                    continue;
+                }
                 let mut mdn = stem.to_vec();
                 mdn.extend_from_slice(b".md");
                 let md = src.dir.join(std::ffi::OsStr::from_bytes(&mdn));
                 let json_path = src.dir.join(std::ffi::OsStr::from_bytes(&n));
                 let is_file = |p: &PathBuf| std::fs::symlink_metadata(p).map(|m| m.file_type().is_file()).unwrap_or(false);
-                if !is_file(&md) || !is_file(&json_path) {
+                if !is_file(&json_path) {
                     continue;
+                }
+                // a sidecar without its Markdown file is counted, never dropped silently
+                let md_missing = !is_file(&md);
+                if md_missing {
+                    no_markdown += 1;
                 }
                 let mut buf = Vec::new();
                 let ok = open_read(&json_path).and_then(|f| f.take(MAX_JSON + 1).read_to_end(&mut buf)).is_ok();
@@ -127,6 +143,7 @@ impl TextIndex {
                         source_index: si,
                         name: stem.to_vec(),
                         md,
+                        md_missing,
                         json,
                     }),
                     _ => unindexed += 1,
@@ -140,6 +157,7 @@ impl TextIndex {
             texts: texts.clone(),
             by_hash,
             unindexed,
+            no_markdown,
         })
     }
 
@@ -162,6 +180,9 @@ impl TextIndex {
         let src = &self.texts.sources[c.source_index];
         let f = &src.fields;
         let ptr = |p: &Option<String>| p.as_ref().and_then(|p| c.json.pointer(p));
+        if c.md_missing {
+            return Err("no_markdown");
+        }
         if let Some(want) = &src.schema_version
             && ptr(&f.schema) != Some(want)
         {

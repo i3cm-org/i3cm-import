@@ -200,6 +200,7 @@ limits:
             salt: Some(SALT.to_vec()),
             single_limit: self.single_limit,
             part_size: self.part_size,
+            rehash: false,
         }
     }
 

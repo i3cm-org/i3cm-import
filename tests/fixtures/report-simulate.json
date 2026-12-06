@@ -56,6 +56,10 @@
     }
   ],
   "errors": [],
+  "hashing": {
+    "cached": 0,
+    "read": 5
+  },
   "kernel": {
     "delete": false,
     "revision": "rev0",
@@ -77,12 +81,15 @@
     "replace": 0
   },
   "texts": {
+    "late": 0,
     "missing": 1,
+    "no_markdown": 0,
     "unindexed": 0,
     "unusable": {
       "data_image": 0,
       "empty": 0,
       "image_ref": 0,
+      "no_markdown": 0,
       "no_origin": 0,
       "not_utf8": 0,
       "schema": 0,

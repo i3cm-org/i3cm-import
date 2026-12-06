@@ -3,56 +3,21 @@
 mod apply;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use serde_json::{Value, json};
 
 use crate::api::{Api, ApiError, Class, Client, KernelApi, KernelVersion, version_triple};
+pub(crate) use crate::common::UploadPath;
+pub use crate::common::{Connect, Env, TOOL_NAME, TOOL_VERSION};
+use crate::common::{HashTally, check_paths, has_type, hash_cached, kernel_checks, print_kernel, read_checked, read_token, stop};
 use crate::config::{ScanConfig, load_scan};
 use crate::errors::Fail;
-use crate::log::{Clock, Event, Log, Progress, rfc3339};
-use crate::paths::{check_overlap, dev_ino, path_hash, resolve};
-use crate::source::{Found, MAX_FILE, WalkSpec, hash_file, walk};
+use crate::log::{Event, Progress, rfc3339};
+use crate::paths::{dev_ino, path_hash, resolve};
+use crate::source::{Found, MAX_FILE, WalkSpec, walk};
 use crate::state::{Entry, Owner, State};
 use crate::textindex::{Lookup, REASONS, TextIndex};
-use crate::transport::Transport;
-use crate::upload::{PART_SIZE, SINGLE_LIMIT};
-
-pub const TOOL_NAME: &str = "i3cm-import";
-pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Opens a transport to `target.server`.
-pub type Connect = Box<dyn Fn(&str) -> Rc<dyn Transport>>;
-
-/// Everything a command needs from outside: clock, output, network, home directory.
-pub struct Env {
-    pub clock: Rc<dyn Clock>,
-    pub log: Log,
-    /// Opens a transport to `target.server`.
-    pub connect: Connect,
-    pub home: PathBuf,
-    /// Salt for a new state (tests); `None` draws 16 random bytes.
-    pub salt: Option<Vec<u8>>,
-    pub single_limit: u64,
-    pub part_size: u64,
-}
-
-impl Env {
-    /// The environment of the program: system clock, stdout/stderr, HTTP.
-    pub fn system(home: PathBuf) -> Self {
-        Env {
-            clock: Rc::new(crate::log::SystemClock),
-            log: Log::stdio(),
-            connect: Box::new(|server| Rc::new(crate::transport::http::Http::new(server))),
-            home,
-            salt: None,
-            single_limit: SINGLE_LIMIT,
-            part_size: PART_SIZE,
-        }
-    }
-}
 
 /// Options of `scan apply`.
 #[derive(Clone, Debug, Default)]
@@ -101,42 +66,11 @@ fn local_checks(env: &Env, config: &Path) -> Result<Local, Fail> {
     for (i, t) in cfg.texts.sources.iter().enumerate() {
         sources.push((format!("texts.sources[{i}].dir"), resolve(&t.dir)));
     }
-    check_overlap(
+    check_paths(
         &[("state_dir".to_string(), state_dir.clone()), ("report_dir".to_string(), report_dir.clone())],
         &sources,
     )?;
-
-    // the same check by device and inode (bind mounts, symlinked parents): no output directory
-    // may lie inside a source root
-    let src_ids: Vec<((u64, u64), &String)> = sources.iter().filter_map(|(k, p)| dev_ino(p).map(|d| (d, k))).collect();
-    for (ok, out) in [("state_dir", &state_dir), ("report_dir", &report_dir)] {
-        let mut p = out.as_path();
-        while !p.exists() {
-            match p.parent() {
-                Some(q) => p = q,
-                None => break,
-            }
-        }
-        let mut cur = std::fs::canonicalize(p).ok();
-        while let Some(c) = cur {
-            if let Some(d) = dev_ino(&c)
-                && let Some((_, sk)) = src_ids.iter().find(|(x, _)| *x == d)
-            {
-                return Err(Fail::new("config.overlap").at(format!("{ok} / {sk}")));
-            }
-            cur = c.parent().map(Path::to_path_buf);
-        }
-    }
-
-    let meta = std::fs::metadata(&cfg.target.token_file).map_err(|_| Fail::new("config.token_missing"))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(Fail::new("config.token_mode"));
-    }
-    let token = std::fs::read_to_string(&cfg.target.token_file).map_err(|_| Fail::new("config.token_missing"))?;
-    let token = token.lines().next().unwrap_or("").trim().to_string();
-    if token.is_empty() {
-        return Err(Fail::new("config.token_missing"));
-    }
+    let token = read_token(&cfg.target.token_file)?;
 
     for (key, p) in &sources {
         if std::fs::read_dir(p).is_err() {
@@ -153,24 +87,6 @@ fn local_checks(env: &Env, config: &Path) -> Result<Local, Fail> {
     })
 }
 
-/// The upload path the kernel offers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum UploadPath {
-    /// `POST /v1/uploads` (kernel 0.11).
-    V011,
-    /// Upload tokens and pickup tickets; `param` is the name under which `dms:import` takes the ticket.
-    V012 { param: String },
-}
-
-impl UploadPath {
-    fn label(&self) -> &'static str {
-        match self {
-            UploadPath::V011 => "v0.11",
-            UploadPath::V012 { .. } => "v0.12",
-        }
-    }
-}
-
 /// What the kernel checks found.
 #[derive(Clone, Debug)]
 pub(crate) struct Remote {
@@ -181,88 +97,14 @@ pub(crate) struct Remote {
     pub source_room: String,
 }
 
-fn stop(e: &ApiError) -> Fail {
-    Fail::halt(&e.code(), e.status)
-}
-
-enum Probe {
-    /// Present; for a probe whose success means "present", with the answer.
-    Present(Option<crate::transport::Response>),
-    Absent,
-}
-
-fn probe(c: &Client<'_>, method: &'static str, path: &str, success_present: bool) -> Result<Probe, Fail> {
-    let body = if method == "POST" { b"{}".to_vec() } else { Vec::new() };
-    let headers: &[(&str, &str)] = if method == "POST" { &[("Content-Type", "application/json")] } else { &[] };
-    match c.retry(|| c.once(method, path, headers, body.clone(), true)) {
-        Ok(r) if success_present => Ok(Probe::Present(Some(r))),
-        Ok(r) => Err(Fail::halt("upload.unsupported_kernel", Some(r.status))),
-        Err(e) => {
-            // an `upload.*` error shows the path of 0.11; for the token probe only success counts
-            if !success_present && e.error_id.as_deref().is_some_and(|id| id.starts_with("upload.")) {
-                Ok(Probe::Present(None))
-            } else if (e.status == Some(404) && e.is("request.unknown_path")) || e.status == Some(405) {
-                Ok(Probe::Absent)
-            } else if matches!(e.status, Some(401 | 403)) || e.class() == Class::Transient {
-                Err(stop(&e))
-            } else {
-                Err(Fail::halt("upload.unsupported_kernel", e.status))
-            }
-        }
-    }
-}
-
 fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     let api = KernelApi { c };
-    // 1. version
-    let kernel = match api.version() {
-        Ok(v) => v,
-        Err(e) if e.status == Some(0) => return Err(Fail::new("target.unreachable")),
-        Err(e) => return Err(stop(&e)),
-    };
-    match kernel.triple() {
-        Some(t) if t >= (0, 11, 0) => {}
-        _ => return Err(Fail::new("target.kernel_too_old")),
-    }
-    // 2. me
-    let me = api.me().map_err(|e| stop(&e))?;
-    if me.tenant != cfg.target.tenant {
-        return Err(Fail::new("target.wrong_tenant"));
-    }
-    // 3.-5. upload paths
-    let v011 = probe(c, "GET", "/v1/uploads/upl_probe", false)?;
-    let (tickets, delete) = match v011 {
-        Probe::Present(_) => (false, matches!(probe(c, "DELETE", "/v1/uploads/upl_probe", false)?, Probe::Present(_))),
-        Probe::Absent => match probe(c, "POST", "/v1/upload-tokens", true)? {
-            // the token is dropped at once; only its upload address is checked
-            Probe::Present(r) => {
-                if let Some(r) = r {
-                    let v = crate::api::parse(&r).map_err(|e| stop(&e))?;
-                    let url = v.get("url").and_then(Value::as_str).ok_or_else(|| Fail::halt("response.malformed", None))?;
-                    crate::upload::upload_path(&cfg.target.server, url).map_err(|e| stop(&e))?;
-                }
-                (true, false)
-            }
-            Probe::Absent => return Err(Fail::new("upload.unsupported_kernel")),
-        },
-    };
-    // modules
-    let modules = api.modules().map_err(|e| stop(&e))?;
-    let dms_ok = modules
-        .iter()
-        .any(|m| m.name == "dms" && m.active && ["import", "render"].iter().all(|o| m.operations.iter().any(|x| x == o)));
-    if !dms_ok {
+    let found = kernel_checks(c, &cfg.target.server, &cfg.target.tenant)?;
+    if !found.has("dms", &["import", "render"]) {
         return Err(Fail::new("target.module_missing").at("dms"));
     }
-    let mut versions = BTreeMap::new();
-    for name in ["dms", "mail"] {
-        let v = modules
-            .iter()
-            .find(|m| m.name == name)
-            .and_then(|m| m.version.clone())
-            .unwrap_or_else(|| "unknown".to_string());
-        versions.insert(name.to_string(), v);
-    }
+    let versions = found.versions(&["dms", "mail"]);
+    let tickets = found.tickets;
     let upload = if tickets {
         let dms_version = versions.get("dms").map(String::as_str);
         if cfg.target.ticket_param.is_some() && dms_version.and_then(version_triple).is_some_and(|t| t < (0, 5, 0)) {
@@ -283,18 +125,8 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         UploadPath::V011
     };
     // scan source and its room
-    let obj = match api.get_object(&cfg.target.source) {
-        Ok(o) => o,
-        Err(e) if matches!(e.class(), Class::Halt | Class::Transient) => return Err(stop(&e)),
-        Err(_) => return Err(Fail::new("target.source_not_readable")),
-    };
-    // `types` of an object view lists every type of the object, implied ones included
-    let types = obj
-        .get("types")
-        .and_then(Value::as_array)
-        .ok_or_else(|| Fail::halt("response.malformed", None))?;
-    let is_source = types.iter().any(|t| t.get("type").and_then(Value::as_str) == Some("dms:ScanSource"));
-    if !is_source {
+    let obj = read_checked(&api, &cfg.target.source, "target.source_not_readable")?;
+    if !has_type(&obj, "dms:ScanSource")? {
         return Err(Fail::new("target.source_not_readable"));
     }
     let source_room = match &cfg.target.source_room {
@@ -315,9 +147,9 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         }
     };
     Ok(Remote {
-        kernel,
+        kernel: found.kernel,
         upload,
-        delete,
+        delete: found.delete,
         modules: versions,
         source_room,
     })
@@ -335,16 +167,14 @@ fn ticket_param(configured: Option<&str>, dms_version: Option<&str>) -> Result<S
     }
 }
 
-fn print_check(log: &Log, r: &Remote) {
-    log.out(&format!("kernel: {} (revision {})", r.kernel.version, r.kernel.revision));
-    log.out(&format!("upload_path: {}", r.upload.label()));
-    if let UploadPath::V012 { param } = &r.upload {
-        log.out(&format!("ticket_param: {param}"));
-    }
-    log.out(&format!("delete: {}", if r.delete { "yes" } else { "no" }));
-    for (m, v) in &r.modules {
-        log.out(&format!("module {m}: {v}"));
-    }
+fn print_check(log: &crate::log::Log, r: &Remote) {
+    let found = crate::common::KernelFound {
+        kernel: r.kernel.clone(),
+        tickets: matches!(r.upload, UploadPath::V012 { .. }),
+        delete: r.delete,
+        modules: Vec::new(),
+    };
+    print_kernel(log, &found, &r.upload, &r.modules);
     log.out(&format!("source_room: {}", r.source_room));
 }
 
@@ -508,6 +338,9 @@ pub(crate) struct Item {
     pub text: Option<String>,
     /// The text index verdict for new files, kept so the index is consulted once per file.
     pub text_note: Option<TextNote>,
+    /// A document this tool created in an earlier run without a text, for which a usable text
+    /// exists now and which has no text in the target: the text step runs for it again.
+    pub late_text: bool,
 }
 
 /// What the text index said about a new file (without the text itself).
@@ -525,6 +358,7 @@ pub(crate) struct Scan {
     pub snapshot: Snapshot,
     pub index: TextIndex,
     pub text_candidates: (u64, u64),
+    pub hashing: HashTally,
 }
 
 pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, state: &State) -> Result<Scan, Fail> {
@@ -550,23 +384,34 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
     let mut items = Vec::new();
     let mut seen_hashes: HashSet<String> = HashSet::new();
     let mut candidates = (0u64, 0u64);
+    let mut hashing = HashTally::default();
+    let bulk = state.bulk()?;
     for (i, f) in w.files.iter().enumerate() {
-        progress.tick(&env.log, env.clock.now(), "hash", &format!("done={i} of={}", w.files.len()));
+        progress.tick(
+            &env.log,
+            env.clock.now(),
+            "hash",
+            &format!("done={i} of={} read={} cached={}", w.files.len(), hashing.read, hashing.cached),
+        );
         let ph = path_hash(&state.salt, &f.abs);
+        let mut late_text = false;
         let (sha, size, status) = if f.size > MAX_FILE {
             (None, f.size, Status::Skipped("too_large"))
         } else {
-            match hash_file(&f.abs) {
-                Err(_) => (None, f.size, Status::Skipped("unreadable")),
-                Ok((0, _)) => (None, 0, Status::Skipped("empty")),
-                Ok((n, _)) if n > MAX_FILE => (None, n, Status::Skipped("too_large")),
-                Ok((n, h)) => {
+            match hash_cached(env, state, &f.abs, &mut hashing)? {
+                None => (None, f.size, Status::Skipped("unreadable")),
+                Some((0, _)) => (None, 0, Status::Skipped("empty")),
+                Some((n, _)) if n > MAX_FILE => (None, n, Status::Skipped("too_large")),
+                Some((n, h)) => {
                     let st = if !seen_hashes.insert(h.clone()) {
                         Status::DuplicateSource
                     } else {
                         let e = state.get(&h)?;
                         match e {
-                            Some(e) if e.stage == "imported" || e.stage == "text" => Status::Known,
+                            Some(e) if e.stage == "imported" || e.stage == "text" => {
+                                late_text = late_text_due(&e, &snapshot, &index, n);
+                                Status::Known
+                            }
                             Some(e) if e.import_result.as_deref() == Some("rejected") => Status::Rejected,
                             // an import was sent by an earlier run that ended before noting the answer:
                             // the document in the target may be ours, so the entry stays in work
@@ -634,15 +479,33 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
             status,
             text,
             text_note,
+            late_text,
         });
     }
+    drop(bulk);
     Ok(Scan {
         items,
         walk: w,
         snapshot,
         index,
         text_candidates: candidates,
+        hashing,
     })
+}
+
+/// Whether a known entry gets a text after all: the entry ended without a usable text
+/// (`none:<reason>`), its document was created by this tool, the document is still in the scan
+/// source without a text, and a usable text exists now.
+fn late_text_due(e: &Entry, snapshot: &Snapshot, index: &TextIndex, size: u64) -> bool {
+    e.stage == "text"
+        && e.text_result.as_deref().is_some_and(|t| t.starts_with("none:"))
+        && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere"))
+        && e.object_id.is_some()
+        && snapshot
+            .in_source
+            .get(&e.sha256)
+            .is_some_and(|(id, has_md)| Some(id) == e.object_id.as_ref() && !has_md)
+        && matches!(index.lookup(&e.sha256, size), Lookup::Usable(_))
 }
 
 /// The common part of the scan reports.
@@ -717,9 +580,12 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
             "unusable": unusable,
             "missing": missing,
             "unindexed": s.index.unindexed,
+            "no_markdown": s.index.no_markdown,
+            "late": s.items.iter().filter(|i| i.late_text).count(),
         },
         "text_candidates": {"replace": s.text_candidates.0, "missing": s.text_candidates.1},
         "bytes_new": bytes_new,
+        "hashing": {"read": s.hashing.read, "cached": s.hashing.cached},
         "results": null,
         "entries": entries,
     })

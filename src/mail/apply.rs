@@ -1,0 +1,658 @@
+//! `mail apply`: preconditions, then upload and `mail:import` per mail.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value, json};
+
+use super::{ApplyOpts, Classified, Item, Local, MailSnap, RFC822, Remote, Status, classify, load_keys, open_state, pull_mails, report_base};
+use crate::api::version_triple;
+use crate::api::{Api, Class, Client, KernelApi, op_key};
+use crate::common::hash_cached;
+use crate::common::{Env, min_limit, uploader};
+use crate::config::{ARCHIVE_PDF_LIMIT, NoDate};
+use crate::engine::{Core, Limits, Stop, Uploaded};
+use crate::errors::Fail;
+use crate::log::rfc3339;
+use crate::state::Entry;
+
+/// The counters of the import step (the upload counters are in [`crate::engine::Tally`]).
+#[derive(Default)]
+struct Results {
+    created: u64,
+    existing: u64,
+    duplicate_elsewhere: u64,
+    no_date: u64,
+    no_date_mtime: u64,
+    warnings: u64,
+}
+
+/// The counters of the archive step (its upload counters are in the archive core's tally).
+#[derive(Default)]
+struct ArcResults {
+    stored: u64,
+    existing: u64,
+    too_large: u64,
+    missing: u64,
+    no_id: u64,
+}
+
+struct Run<'a> {
+    core: Core<'a>,
+    /// The archive step: its own core (own run limits and stop rules), `None` when it is off.
+    arc: Option<Core<'a>>,
+    /// Why the archive step stopped in this run (the rest of the run goes on).
+    arc_stopped: Option<String>,
+    ar: ArcResults,
+    local: &'a Local,
+    remote: &'a Remote,
+    api: &'a KernelApi<'a>,
+    opts: &'a ApplyOpts,
+    /// The mail snapshot drawn again in this run (at most once).
+    repulled: Option<MailSnap>,
+    r: Results,
+}
+
+/// The mails this run works on, in the order mailbox, variant by rank, path.
+fn work(c: &Classified, opts: &ApplyOpts) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..c.items.len())
+        .filter(|&i| {
+            let it = &c.items[i];
+            let wanted = match it.status {
+                Status::New { .. } => true,
+                Status::Rejected => opts.retry_rejected,
+                Status::DuplicateSource | Status::DuplicateMailbox => opts.upload_all,
+                _ => false,
+            };
+            wanted && opts.only.as_ref().is_none_or(|a| *a == it.account)
+        })
+        .collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&c.items[a], &c.items[b]);
+        (&x.mailbox, x.mirror, &x.dir.rel).cmp(&(&y.mailbox, y.mirror, &y.dir.rel))
+    });
+    order
+}
+
+pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &ApplyOpts) -> Result<i32, Fail> {
+    // report preconditions (before the state is opened or created)
+    let rep = crate::report::latest(&local.report_dir, "mail-simulate").ok_or_else(|| Fail::new("apply.no_report"))?;
+    if rep.get("config_sha256").and_then(Value::as_str) != Some(local.config_sha.as_str()) {
+        return Err(Fail::new("apply.no_report"));
+    }
+    let rep_at = rep
+        .get("at")
+        .and_then(Value::as_str)
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
+        .ok_or_else(|| Fail::new("apply.no_report"))?;
+    if env.clock.now() - rep_at > chrono::Duration::hours(local.cfg.limits.report_max_age_h as i64) {
+        return Err(Fail::new("apply.report_stale"));
+    }
+    if rep.get("errors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        return Err(Fail::new("apply.report_errors"));
+    }
+    let skipped: u64 = rep
+        .pointer("/counts/skipped")
+        .and_then(Value::as_object)
+        .map(|m| m.values().filter_map(Value::as_u64).sum())
+        .unwrap_or(0);
+    if skipped > 0 && !opts.accept_skips {
+        return Err(Fail::new("apply.skips"));
+    }
+
+    let keys = load_keys(local)?;
+    let state = open_state(env, local)?;
+    let api = KernelApi { c: client };
+    let c = classify(env, &api, local, remote, &state, keys.as_ref(), opts.upload_all)?;
+    if c.snapshot.as_ref().is_some_and(|s| !s.errors.is_empty()) || !c.unreadable_dirs.is_empty() {
+        return Err(Fail::new("apply.report_errors").at("snapshot"));
+    }
+    // drift
+    let new_report = rep.pointer("/counts/new").and_then(Value::as_u64).unwrap_or(0);
+    let new_now = c.items.iter().filter(|i| matches!(i.status, Status::New { .. })).count() as u64;
+    let done = state.done_since(&rfc3339(rep_at))?;
+    let actual = new_now + done;
+    let allowed = if new_report == 0 {
+        0
+    } else {
+        (new_report * local.cfg.limits.drift_percent).div_ceil(100)
+    };
+    // the drift rule concerns the mails to import; a run that only carries archive PDFs imports none
+    if !opts.archive_only && actual.abs_diff(new_report) > allowed {
+        return Err(Fail::new("apply.drift"));
+    }
+
+    let order = if opts.archive_only { Vec::new() } else { work(&c, opts) };
+    // the first run into a mailbox needs a limit
+    let max_mails = min_limit(local.cfg.limits.max_mails, opts.max_mails);
+    if max_mails == 0 {
+        let boxes: BTreeSet<&str> = order.iter().map(|&i| c.items[i].mailbox.as_str()).collect();
+        for mb in boxes {
+            if state.imported_with_suffix(&format!("|{mb}"))? == 0 {
+                return Err(Fail::new("apply.first_run_unbounded"));
+            }
+        }
+    }
+
+    let up = uploader(env, client, &local.cfg.target.server, &remote.upload, remote.found.delete);
+    let limits = Limits {
+        max_items: max_mails,
+        max_bytes: min_limit(local.cfg.limits.max_bytes, opts.max_bytes),
+        items_name: "limits.max_mails",
+        bytes_name: "limits.max_bytes",
+        max_open_uploads: local.cfg.limits.max_open_uploads,
+    };
+    // archive PDFs follow their mails without a bound of their own; a run that only carries archive
+    // PDFs is bounded by the run limits of the mails
+    let arc_limits = Limits {
+        max_items: if opts.archive_only { limits.max_items } else { 0 },
+        max_bytes: if opts.archive_only { limits.max_bytes } else { 0 },
+        ..limits
+    };
+    let arc_stopped = if local.cfg.source.archive_pdf.is_none() {
+        None
+    } else if !remote.found.has("mail", &["storeArchivePdf"]) {
+        Some("module.unknown_operation".to_string())
+    } else if version_triple(&remote.found.kernel.version).is_none_or(|t| t < (0, 11, 1)) {
+        Some("mail.kernel_too_old".to_string())
+    } else {
+        None
+    };
+    let mut run = Run {
+        arc: local.cfg.source.archive_pdf.as_ref().map(|_| Core::new(env, &state, &*up, arc_limits)),
+        arc_stopped,
+        ar: ArcResults::default(),
+        core: Core::new(env, &state, &*up, limits),
+        local,
+        remote,
+        api: &api,
+        opts,
+        repulled: None,
+        r: Results::default(),
+    };
+    let mut stopped: Option<Stop> = run.core.check_uploaded().err();
+    if stopped.is_none() {
+        for &i in &order {
+            if let Err(st) = run.item(&c.items[i]).and_then(|_| run.archive(&c.items[i], true)) {
+                stopped = Some(st);
+                break;
+            }
+        }
+    }
+    // archive PDFs of mails imported earlier: all of them with --archive-only, else only those whose
+    // archive step an earlier run began
+    if stopped.is_none() && run.arc.is_some() {
+        let mut known: Vec<usize> = (0..c.items.len())
+            .filter(|&i| c.items[i].status == Status::Known && opts.only.as_ref().is_none_or(|a| *a == c.items[i].account))
+            .collect();
+        known.sort_by(|&a, &b| {
+            let (x, y) = (&c.items[a], &c.items[b]);
+            (&x.mailbox, x.mirror, &x.dir.rel).cmp(&(&y.mailbox, y.mirror, &y.dir.rel))
+        });
+        for i in known {
+            if let Err(st) = run.archive(&c.items[i], opts.archive_only) {
+                stopped = Some(st);
+                break;
+            }
+        }
+    }
+    let r = std::mem::take(&mut run.r);
+    let t = std::mem::take(&mut run.core.t);
+    let at = run.arc.as_mut().map(|a| std::mem::take(&mut a.t));
+    let ar = std::mem::take(&mut run.ar);
+    let arc_stopped = run.arc_stopped.take();
+    drop(run);
+    let (stopped_code, exit) = match &stopped {
+        None => (Value::Null, None),
+        Some(Stop::Limit(what)) => (json!(what), None),
+        Some(Stop::Fail(f)) => {
+            env.log.fail(env.clock.now(), f);
+            (json!(f.code), Some(f.exit))
+        }
+    };
+    let mut open_n: u64 = t.open.values().sum();
+    let mut rejected_n: u64 = t.rejected.values().sum();
+    if let Some(a) = &at {
+        open_n += a.open.values().sum::<u64>();
+        rejected_n += a.rejected.values().sum::<u64>();
+    }
+    let mut report = report_base(env, "mail apply", local, remote, &c, &state.salt, keys.as_ref().map(|k| (k, None)));
+    report["results"] = json!({
+        "uploaded": t.uploaded, "created": r.created, "existing": r.existing, "duplicate_elsewhere": r.duplicate_elsewhere,
+        "rejected": t.rejected, "open": t.open, "skipped_changed": t.skipped_changed,
+        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "warnings": r.warnings,
+        "uploads_deleted": t.uploads_deleted, "orphan_uploads": t.orphan_uploads, "bytes_uploaded": t.bytes_uploaded,
+        "deviation": {"new_predicted": new_report, "new_actual": new_now},
+        "only": opts.only.is_some(),
+        "upload_all": opts.upload_all,
+        "archive_only": opts.archive_only,
+        "stopped": stopped_code,
+    });
+    if let Some(a) = &at {
+        report["results"]["archive"] = json!({
+            "stored": ar.stored, "existing": ar.existing, "rejected": a.rejected, "open": a.open,
+            "too_large": ar.too_large, "missing": ar.missing, "no_id": ar.no_id,
+            "uploaded": a.uploaded, "bytes_uploaded": a.bytes_uploaded, "skipped_changed": a.skipped_changed,
+            "uploads_deleted": a.uploads_deleted, "orphan_uploads": a.orphan_uploads,
+            "stopped": arc_stopped,
+        });
+    }
+    if let Some(entries) = report["entries"].as_array_mut() {
+        for (e, it) in entries.iter_mut().zip(&c.items) {
+            if let Some(k) = it.state_key()
+                && let Some(st) = state.get(&k)?
+            {
+                let mut m = Map::new();
+                m.insert("stage".into(), json!(st.stage));
+                m.insert("import".into(), json!(st.import_result));
+                m.insert("error_id".into(), json!(st.error_id));
+                e["result"] = Value::Object(m);
+            }
+        }
+    }
+    crate::report::write(&local.report_dir, "mail-apply", env.clock.now(), &report)?;
+    Ok(exit.unwrap_or(if open_n + rejected_n > 0 { 1 } else { 0 }))
+}
+
+impl Run<'_> {
+    fn item(&mut self, it: &Item) -> Result<(), Stop> {
+        let Some(key) = it.state_key() else { return Ok(()) };
+        let Some(sha) = it.sha.clone() else { return Ok(()) };
+        let mut e = match self.core.state.get(&key)? {
+            Some(e) => e,
+            None => return Ok(()),
+        };
+        if e.stage == "imported" || e.stage == "text" {
+            return Ok(());
+        }
+        if it.status == Status::Rejected {
+            e.import_result = None;
+            e.error_id = None;
+            e.http_status = None;
+            e.detail = None;
+            e.done_at = None;
+        } else if e.import_result.as_deref() == Some("rejected") && !self.opts.retry_rejected {
+            return Ok(());
+        }
+        let mut uploaded_now = false;
+        let mut reuploads = 0;
+        loop {
+            match e.stage.as_str() {
+                "seen" => match self.core.upload(&mut e, &it.dir.original, it.size, RFC822, &mut reuploads)? {
+                    Uploaded::Now => uploaded_now = true,
+                    Uploaded::Again => {}
+                    Uploaded::Booked => return Ok(()),
+                },
+                "uploaded" => {
+                    if !uploaded_now && !self.core.upload_usable(&mut e)? {
+                        self.core.discard(&mut e, "stale")?;
+                        continue;
+                    }
+                    if e.import_sent_at.is_none() {
+                        e.import_sent_at = Some(self.core.now());
+                    }
+                    // the file name of the first request, so repeats send the same body
+                    let filename = e.filename.get_or_insert_with(|| self.local.cfg.source.original.clone()).clone();
+                    self.core.save(&mut e)?;
+                    match self.import(it, &mut e, &sha, &filename)? {
+                        Next::Done => return Ok(()),
+                        Next::Gone => {
+                            if let Some(id) = self.repull(it)? {
+                                return self.existing(&mut e, Some(id));
+                            }
+                            if reuploads == 0 {
+                                reuploads += 1;
+                                self.core.discard(&mut e, "gone")?;
+                                continue;
+                            }
+                            let err = crate::api::ApiError::local(e.error_id.as_deref().unwrap_or("upload.not_found"));
+                            return self.core.reject(&mut e, &err);
+                        }
+                    }
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// `mail:import` with the handle of the entry; with `no_date: mtime` once more with the
+    /// modification time of the original after `mail.no_date`.
+    fn import(&mut self, it: &Item, e: &mut Entry, sha: &str, filename: &str) -> Result<Next, Stop> {
+        let cfg = &self.local.cfg;
+        let handle = e.upload_id.clone().unwrap_or_default();
+        let mut variant = "";
+        loop {
+            let mut body = Map::new();
+            body.insert("mailbox".into(), json!(it.mailbox));
+            body.insert(self.core.up.param().to_string(), json!(handle));
+            body.insert("filename".into(), json!(filename));
+            body.insert("folder".into(), json!(it.target_folder));
+            if !it.flags.is_empty() {
+                body.insert("flags".into(), json!(it.flags));
+            }
+            let received = if variant == "mtime" {
+                chrono::DateTime::from_timestamp(it.dir.mtime, 0).map(rfc3339)
+            } else {
+                it.received_at.clone()
+            };
+            if let Some(t) = received {
+                body.insert("receivedAt".into(), json!(t));
+            }
+            let body = Value::Object(body);
+            let key = op_key("mail", &cfg.target.tenant, &it.mailbox, sha, "import", &handle, variant);
+            match self.api.module_op("mail", "import", &body, &key) {
+                Ok(reply) => {
+                    let id = reply.body.get("mail").and_then(Value::as_str).map(str::to_string);
+                    let elsewhere = reply.body.get("duplicateOf").is_some_and(|v| !v.is_null());
+                    let warnings = reply.body.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+                    e.object_id = id;
+                    e.import_result = Some(if elsewhere { "duplicate_elsewhere" } else { "created" }.into());
+                    e.stage = "imported".into();
+                    e.error_id = None;
+                    // the warnings' texts are kept in the state only
+                    e.detail = if warnings.is_empty() {
+                        None
+                    } else {
+                        Some(Value::Array(warnings.clone()).to_string())
+                    };
+                    e.done_at = Some(self.core.now());
+                    self.core.save(e)?;
+                    if elsewhere {
+                        self.r.duplicate_elsewhere += 1;
+                    } else {
+                        self.r.created += 1;
+                    }
+                    self.r.warnings += warnings.len() as u64;
+                    self.core.rejected_row = 0;
+                    self.core.denied_row = 0;
+                    self.core.log("INFO", "imported", e, None);
+                    return Ok(Next::Done);
+                }
+                Err(err) if err.is("mail.duplicate") => {
+                    self.existing(e, err.param("existing"))?;
+                    return Ok(Next::Done);
+                }
+                // two imports of the same mail at once: the other one won
+                Err(err) if err.is("integrity.not_unique") => {
+                    self.existing(e, None)?;
+                    return Ok(Next::Done);
+                }
+                Err(err) if err.is("mail.no_date") => {
+                    if cfg.source.no_date == NoDate::Mtime && variant.is_empty() {
+                        variant = "mtime";
+                        self.r.no_date_mtime += 1;
+                        continue;
+                    }
+                    self.r.no_date += 1;
+                    self.core.reject(e, &err)?;
+                    return Ok(Next::Done);
+                }
+                Err(err) if err.class() == Class::UploadGone => {
+                    if err.is("ticket.invalid") {
+                        // used or expired: nothing is left to expire, so it is no orphan
+                        e.upload_id = None;
+                    }
+                    e.error_id = Some(err.code());
+                    return Ok(Next::Gone);
+                }
+                Err(err) => {
+                    if let Some(s) = Core::fatal(&err) {
+                        return Err(s);
+                    }
+                    match err.class() {
+                        Class::InProgress | Class::KeyConflict => self.core.open(e, &err)?,
+                        _ => self.core.reject(e, &err)?,
+                    }
+                    return Ok(Next::Done);
+                }
+            }
+        }
+    }
+
+    /// The id of the mail with the key of this item in the room of its mailbox, from the mail
+    /// snapshot drawn again once per run; `None` without a key.
+    fn repull(&mut self, it: &Item) -> Result<Option<String>, Stop> {
+        let Some(k) = &it.key else { return Ok(None) };
+        if self.repulled.is_none() {
+            let snap = pull_mails(self.core.env, self.api)?;
+            if let Some(err) = snap.errors.first() {
+                let code = err.get("code").and_then(Value::as_str).unwrap_or("snapshot.malformed").to_string();
+                return Err(Stop::Fail(Fail::halt(&code, None)));
+            }
+            self.repulled = Some(snap);
+        }
+        let room = self.remote.rooms.get(&it.mailbox).map(String::as_str).unwrap_or("");
+        Ok(self.repulled.as_ref().and_then(|s| s.in_room(k, room)).map(str::to_string))
+    }
+
+    /// The archive step of a mail: upload of the archive PDF unchanged and `mail:storeArchivePdf`.
+    /// `begin`: start the step for this mail (else only continue one an earlier run began).
+    fn archive(&mut self, it: &Item, begin: bool) -> Result<(), Stop> {
+        if self.arc.is_none() || self.arc_stopped.is_some() {
+            return Ok(());
+        }
+        let (Some(mail_key), Some(mail_sha)) = (it.state_key(), it.sha.clone()) else {
+            return Ok(());
+        };
+        let Some(mail) = self.core.state.get(&mail_key)? else { return Ok(()) };
+        if mail.stage != "imported" && mail.stage != "text" {
+            return Ok(());
+        }
+        let key = format!("{mail_key}|archive");
+        let existing = self.core.state.get(&key)?;
+        if existing.is_none() && !begin {
+            return Ok(());
+        }
+        if let Some(e) = &existing
+            && (e.stage == "imported" || (e.import_result.as_deref() == Some("rejected") && !self.opts.retry_rejected))
+        {
+            return Ok(());
+        }
+        let Some(mail_id) = mail.object_id.clone() else {
+            self.ar.no_id += 1;
+            return Ok(());
+        };
+        let Some((path, size)) = it.archive.clone() else {
+            self.ar.missing += 1;
+            return Ok(());
+        };
+        if size > ARCHIVE_PDF_LIMIT {
+            self.ar.too_large += 1;
+            return Ok(());
+        }
+        let mut tally = crate::common::HashTally::default();
+        let Some((size, sha)) = hash_cached(self.core.env, self.core.state, &path, &mut tally)? else {
+            self.ar.missing += 1;
+            return Ok(());
+        };
+        if size > ARCHIVE_PDF_LIMIT {
+            self.ar.too_large += 1;
+            return Ok(());
+        }
+        let mut e = match existing {
+            Some(mut e) => {
+                if e.import_result.as_deref() == Some("rejected") {
+                    e.import_result = None;
+                    e.error_id = None;
+                    e.http_status = None;
+                    e.detail = None;
+                    e.done_at = None;
+                }
+                // a file changed before its upload began is taken as it is now
+                if e.stage == "seen" && e.upload_id.is_none() && e.sha256 != sha {
+                    e.sha256 = sha.clone();
+                    e.size = size;
+                    e.upload_key = None;
+                }
+                e
+            }
+            None => Entry {
+                key,
+                path: path.to_string_lossy().into_owned(),
+                path_hash: crate::paths::path_hash(&self.core.state.salt, &path),
+                size,
+                sha256: sha.clone(),
+                stage: "seen".into(),
+                updated_at: self.core.now(),
+                ..Default::default()
+            },
+        };
+        e.object_id = None;
+        // a mail this run did not create may have an archive PDF already: it is never replaced
+        let created_now = matches!(mail.import_result.as_deref(), Some("created" | "duplicate_elsewhere")) && it.status != Status::Known;
+        if !created_now && e.stage == "seen" && e.upload_id.is_none() {
+            match self.api.get_object(&mail_id) {
+                Ok(o) => {
+                    let has = o
+                        .get("parts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|ps| ps.iter().any(|p| p.pointer("/attributes/archivePdfAt").is_some_and(|v| !v.is_null())));
+                    if has {
+                        return self.arc_existing(&mut e);
+                    }
+                }
+                Err(err) => {
+                    if let Some(s) = Core::fatal(&err) {
+                        return Err(s);
+                    }
+                    let arc = self.arc.as_mut().expect("archive core");
+                    arc.save(&mut e)?;
+                    return self.arc_guard(|run| run.arc.as_mut().expect("archive core").reject(&mut e, &err));
+                }
+            }
+        }
+        self.arc.as_mut().expect("archive core").save(&mut e)?;
+        let res = self.archive_entry(it, &mut e, &mail_id, &mail_sha);
+        self.arc_guard(|_| res)
+    }
+
+    /// The stop rules of the archive core end the archive step, not the run.
+    fn arc_guard(&mut self, f: impl FnOnce(&mut Self) -> Result<(), Stop>) -> Result<(), Stop> {
+        match f(self) {
+            Err(Stop::Fail(x)) if x.code == "apply.rejected_in_a_row" => {
+                self.arc_stopped = Some(x.code.to_string());
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    fn archive_entry(&mut self, it: &Item, e: &mut Entry, mail_id: &str, mail_sha: &str) -> Result<(), Stop> {
+        let Some(a) = self.local.cfg.source.archive_pdf.clone() else { return Ok(()) };
+        let path = std::path::PathBuf::from(&e.path);
+        let mut uploaded_now = false;
+        let mut reuploads = 0;
+        loop {
+            let arc = self.arc.as_mut().expect("archive core");
+            match e.stage.as_str() {
+                "seen" => match arc.upload(e, &path, e.size, "application/pdf", &mut reuploads)? {
+                    Uploaded::Now => uploaded_now = true,
+                    Uploaded::Again => {}
+                    Uploaded::Booked => return Ok(()),
+                },
+                "uploaded" => {
+                    if !uploaded_now && !arc.upload_usable(e)? {
+                        arc.discard(e, "stale")?;
+                        continue;
+                    }
+                    let handle = e.upload_id.clone().unwrap_or_default();
+                    let mut body = Map::new();
+                    body.insert("id".into(), json!(mail_id));
+                    body.insert("status".into(), json!("done"));
+                    body.insert(arc.up.param().to_string(), json!(handle));
+                    body.insert("mediaType".into(), json!("application/pdf"));
+                    body.insert("filename".into(), json!("archive.pdf"));
+                    body.insert("sha256".into(), json!(mail_sha));
+                    for (k, v) in [("tool", &a.tool), ("toolVersion", &a.tool_version), ("pdfA", &a.pdf_a)] {
+                        if let Some(v) = v {
+                            body.insert(k.into(), json!(v));
+                        }
+                    }
+                    let key = op_key("mail", &self.local.cfg.target.tenant, &it.mailbox, &e.sha256, "archive", &handle, "");
+                    match self.api.module_op("mail", "storeArchivePdf", &Value::Object(body), &key) {
+                        Ok(reply) => {
+                            e.object_id = reply.body.get("archivePdf").and_then(Value::as_str).map(str::to_string);
+                            e.import_result = Some("stored".into());
+                            e.stage = "imported".into();
+                            e.error_id = None;
+                            e.done_at = Some(arc.now());
+                            arc.save(e)?;
+                            arc.rejected_row = 0;
+                            arc.denied_row = 0;
+                            arc.log("INFO", "archived", e, None);
+                            self.ar.stored += 1;
+                            return Ok(());
+                        }
+                        // archived already (or its tries are over): nothing to carry over
+                        Err(err) if err.is("mail.not_waiting") => return self.arc_existing(e),
+                        // the step cannot work in this run at all; the mails go on
+                        Err(err) if err.is("mail.kernel_too_old") || err.is("mail.not_archiver") => {
+                            arc.log("WARN", "archive_stopped", e, Some(&err));
+                            arc.discard(e, "archive_stopped")?;
+                            self.arc_stopped = Some(err.code());
+                            return Ok(());
+                        }
+                        Err(err) if err.class() == Class::UploadGone => {
+                            if err.is("ticket.invalid") {
+                                e.upload_id = None;
+                            }
+                            if reuploads == 0 {
+                                reuploads += 1;
+                                arc.discard(e, "gone")?;
+                                continue;
+                            }
+                            return arc.reject(e, &err);
+                        }
+                        Err(err) => {
+                            if let Some(s) = Core::fatal(&err) {
+                                return Err(s);
+                            }
+                            return match err.class() {
+                                Class::InProgress | Class::KeyConflict => arc.open(e, &err),
+                                _ => arc.reject(e, &err),
+                            };
+                        }
+                    }
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn arc_existing(&mut self, e: &mut Entry) -> Result<(), Stop> {
+        let arc = self.arc.as_mut().expect("archive core");
+        arc.discard(e, "duplicate")?;
+        e.import_result = Some("existing".into());
+        e.stage = "imported".into();
+        e.error_id = None;
+        e.done_at = Some(arc.now());
+        arc.save(e)?;
+        arc.rejected_row = 0;
+        self.ar.existing += 1;
+        Ok(())
+    }
+
+    /// The mail existed already (`mail.duplicate`, `integrity.not_unique`, or found after a lost
+    /// upload): the upload is discarded.
+    fn existing(&mut self, e: &mut Entry, id: Option<String>) -> Result<(), Stop> {
+        self.core.discard(e, "duplicate")?;
+        e.import_result = Some("existing".into());
+        e.object_id = id;
+        e.stage = "imported".into();
+        e.error_id = None;
+        e.done_at = Some(self.core.now());
+        self.core.save(e)?;
+        self.r.existing += 1;
+        self.core.rejected_row = 0;
+        self.core.log("INFO", "existing", e, None);
+        Ok(())
+    }
+}
+
+/// What follows an import request.
+enum Next {
+    /// The entry is booked.
+    Done,
+    /// The upload is gone: look in the target, else upload once more.
+    Gone,
+}

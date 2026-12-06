@@ -137,7 +137,7 @@ pub const CODES: &[Code] = &[
     Code {
         id: "upload.param_unknown",
         severity: Exit3,
-        explanation: "The kernel uses upload tickets, but target.ticket_param is not set and the dms module does not name a version from 0.5.0 on.",
+        explanation: "The kernel uses upload tickets, but target.ticket_param is not set and the module does not settle the parameter name (scans: dms from 0.5.0 on; mails: always needs target.ticket_param).",
         remedy: "Ask the module maintainers for the parameter name and set target.ticket_param.",
     },
     Code {

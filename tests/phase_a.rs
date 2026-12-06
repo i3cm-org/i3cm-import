@@ -2199,3 +2199,90 @@ fn text_index_reports_unindexed_and_unreadable() {
         assert_eq!(r["texts"]["unusable"]["unreadable"], 1);
     }
 }
+
+// ---------------------------------------------------------------- hash cache
+
+#[test]
+fn hash_cache_scan() {
+    let h = H::new();
+    let a = h.file("a.pdf", &pdf("a"));
+    h.file("b.pdf", &pdf("b"));
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.latest("scan-simulate")["hashing"], json!({"read": 2, "cached": 0}));
+    // the apply after the simulate reads no file again for hashing
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.latest("scan-apply")["hashing"], json!({"read": 0, "cached": 2}));
+    // a file changed in place is read again
+    h.advance(60);
+    std::fs::write(&a, pdf("a-changed")).unwrap();
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.latest("scan-simulate")["hashing"], json!({"read": 1, "cached": 1}));
+    assert_eq!(h.latest("scan-simulate")["counts"]["new"], 1);
+}
+
+// ---------------------------------------------------------------- sidecar suffix, late texts
+
+#[test]
+fn docling_sidecars_pair_with_markdown() {
+    let h = H::new();
+    let a = pdf("a");
+    h.file("Scan 001.pdf", &a);
+    std::fs::write(h.texts.join("Scan 001.md"), b"# Scan\n\nText.\n").unwrap();
+    std::fs::write(h.texts.join("Scan 001.docling.json"), serde_json::to_vec(&H::sidecar(&a)).unwrap()).unwrap();
+    // with the default suffix the pair is not found, but counted
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let t = &h.latest("scan-simulate")["texts"];
+    assert_eq!(t["no_markdown"], 1, "{t}");
+    assert_eq!(t["unusable"]["no_markdown"], 1);
+    // with the suffix the text is usable
+    h.write_config(
+        &h.config("")
+            .replace("      schema_version: 3\n", "      schema_version: 3\n      sidecar_suffix: .docling.json\n"),
+    );
+    h.advance(1);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let t = &h.latest("scan-simulate")["texts"];
+    assert_eq!(t["no_markdown"], 0, "{t}");
+    assert_eq!(t["usable"][0]["count"], 1);
+    // an invalid suffix
+    h.write_config(
+        &h.config("")
+            .replace("      schema_version: 3\n", "      schema_version: 3\n      sidecar_suffix: docling\n"),
+    );
+    assert_eq!(h.check(), 2);
+    assert!(h.err.text().contains("texts.sources[0].sidecar_suffix"));
+}
+
+#[test]
+fn late_texts_for_documents_imported_without_one() {
+    let h = H::new();
+    let a = pdf("a");
+    h.file("Scan 001.pdf", &a);
+    std::fs::write(h.texts.join("Scan 001.md"), b"# Scan\n\nText.\n").unwrap();
+    std::fs::write(h.texts.join("Scan 001.docling.json"), serde_json::to_vec(&H::sidecar(&a)).unwrap()).unwrap();
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let e = h.entry(&a);
+    assert_eq!(e.text_result.as_deref(), Some("none:no_markdown"));
+    assert!(h.renders().is_empty());
+    // the text source is fixed: the next run attaches the text to the document imported earlier
+    h.write_config(
+        &h.config("")
+            .replace("      schema_version: 3\n", "      schema_version: 3\n      sidecar_suffix: .docling.json\n"),
+    );
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    let r = h.latest("scan-simulate");
+    assert_eq!(r["texts"]["late"], 1);
+    assert_eq!(r["counts"]["known"], 1);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.renders().len(), 1);
+    assert_eq!(h.latest("scan-apply")["results"]["text"]["late"], 1);
+    assert_eq!(h.entry(&a).text_result.as_deref(), Some("ok"));
+    // and never again
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.latest("scan-simulate")["texts"]["late"], 0);
+    assert_eq!(h.apply(), 0);
+    assert_eq!(h.renders().len(), 1);
+}

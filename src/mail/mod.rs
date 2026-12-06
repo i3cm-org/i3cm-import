@@ -1,0 +1,1095 @@
+//! Commands for mails from mirror trees: `check`, `simulate`, `apply`.
+
+mod apply;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::api::{Api, ApiError, Client, KernelApi};
+use crate::common::{
+    Env, HashTally, KernelFound, TOOL_NAME, TOOL_VERSION, UploadPath, check_paths, has_type, hash_cached, kernel_checks, kernel_json, print_kernel,
+    read_checked, read_token, stop,
+};
+use crate::config::{MailConfig, load_mail};
+use crate::errors::Fail;
+use crate::keys::{Keys, error_label, norm};
+use crate::log::{Event, Progress, rfc3339};
+use crate::mailmap::{FolderState, resolve, state_of};
+use crate::mirror::{FolderRef, FolderWalk, Listing, MailDir, list, walk_folder};
+use crate::paths::{dev_ino, path_hash, resolve as resolve_path};
+use crate::source::open_read;
+use crate::state::{Entry, Owner, State};
+
+/// Media type of an original.
+pub const RFC822: &str = "message/rfc822";
+/// Largest metadata file read.
+pub const METADATA_MAX: u64 = 4 * 1024 * 1024;
+
+/// The flags of the metadata and the flags they become in the target, in the order they are sent.
+pub const FLAG_TABLE: [(&str, &str); 6] = [
+    ("seen", "\\Seen"),
+    ("replied", "\\Answered"),
+    ("flagged", "\\Flagged"),
+    ("draft", "\\Draft"),
+    ("trashed", "\\Deleted"),
+    ("passed", "$Forwarded"),
+];
+
+/// Options of `mail simulate`.
+#[derive(Clone, Debug, Default)]
+pub struct SimulateOpts {
+    pub keys: Option<PathBuf>,
+    pub keys_label: Option<String>,
+}
+
+/// Options of `mail apply`.
+#[derive(Clone, Debug, Default)]
+pub struct ApplyOpts {
+    pub keys: Option<PathBuf>,
+    pub upload_all: bool,
+    pub accept_skips: bool,
+    pub retry_rejected: bool,
+    pub max_mails: Option<u64>,
+    pub max_bytes: Option<u64>,
+    /// Only carry archive PDFs over to mails imported earlier; import no mail.
+    pub archive_only: bool,
+    /// Only the mails of this account (the first level below a mirror root).
+    pub only: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    Check,
+    Simulate(SimulateOpts),
+    Apply(ApplyOpts),
+}
+
+/// Runs a mail command; returns the exit code.
+pub fn run(env: &Env, cmd: &Command, config: &Path) -> i32 {
+    match run_inner(env, cmd, config) {
+        Ok(code) => code,
+        Err(f) => {
+            env.log.fail(env.clock.now(), &f);
+            f.exit
+        }
+    }
+}
+
+/// A folder with what the mapping says about it.
+#[derive(Clone, Debug)]
+pub(crate) struct Folder {
+    pub r: FolderRef,
+    pub state: FolderState,
+}
+
+/// Local checks: configuration, overlap, token file, readable mirrors, the mapping.
+pub(crate) struct Local {
+    pub cfg: MailConfig,
+    pub config_sha: String,
+    pub map_sha: String,
+    pub token: String,
+    pub roots: Vec<PathBuf>,
+    pub state_dir: PathBuf,
+    pub report_dir: PathBuf,
+    pub keys_path: Option<PathBuf>,
+    pub listing: Listing,
+    pub folders: Vec<Folder>,
+    /// Lines of `map` that match no folder.
+    pub unused: Vec<usize>,
+}
+
+impl Local {
+    fn guard(&self) -> Vec<(u64, u64)> {
+        [&self.state_dir, &self.report_dir].iter().filter_map(|p| dev_ino(p)).collect()
+    }
+}
+
+fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, Fail> {
+    let cfg = load_mail(config, &env.home)?;
+    let config_sha = cfg.sha256();
+    let map_sha = cfg.map_sha256();
+    let state_dir = resolve_path(&cfg.state_dir);
+    let report_dir = resolve_path(&cfg.report_dir);
+    let roots: Vec<PathBuf> = cfg.source.mirrors.iter().map(|m| resolve_path(&m.dir)).collect();
+    let mut sources: Vec<(String, PathBuf)> = roots.iter().enumerate().map(|(i, p)| (format!("source.mirrors[{i}].dir"), p.clone())).collect();
+    let keys_path = keys.map(|k| resolve_path(&if k.is_absolute() { k.to_path_buf() } else { env.home.join(k) }));
+    if let Some(k) = &keys_path {
+        sources.push(("--keys".to_string(), k.clone()));
+    }
+    check_paths(
+        &[("state_dir".to_string(), state_dir.clone()), ("report_dir".to_string(), report_dir.clone())],
+        &sources,
+    )?;
+    let token = read_token(&cfg.target.token_file)?;
+    for (i, p) in roots.iter().enumerate() {
+        if std::fs::read_dir(p).is_err() {
+            return Err(Fail::new("source.unreadable").at(format!("source.mirrors[{i}].dir")));
+        }
+    }
+    if let Some(k) = &keys_path
+        && std::fs::metadata(k).map(|m| !m.is_file()).unwrap_or(true)
+    {
+        return Err(Fail::new("source.unreadable").at("--keys"));
+    }
+    let guard: Vec<(u64, u64)> = [&state_dir, &report_dir].iter().filter_map(|p| dev_ino(p)).collect();
+    let listing = list(&roots, &guard)?;
+    let mut used = vec![false; cfg.map.len()];
+    let mut folders = Vec::new();
+    for f in &listing.folders {
+        let name = &cfg.source.mirrors[f.mirror].name;
+        let line = resolve(&cfg.map, name, &f.account, &f.folder)?;
+        if let Some(l) = line {
+            used[l.index] = true;
+        }
+        folders.push(Folder {
+            r: f.clone(),
+            state: state_of(line, &cfg.include),
+        });
+    }
+    let unused: Vec<usize> = used.iter().enumerate().filter(|(_, u)| !**u).map(|(i, _)| i).collect();
+    for i in &unused {
+        env.log.event(
+            env.clock.now(),
+            "WARN",
+            "check",
+            Event {
+                code: Some("config.map_unused"),
+                context: Some(&format!("map[{i}]")),
+                ..Default::default()
+            },
+        );
+    }
+    Ok(Local {
+        cfg,
+        config_sha,
+        map_sha,
+        token,
+        roots,
+        state_dir,
+        report_dir,
+        keys_path,
+        listing,
+        folders,
+        unused,
+    })
+}
+
+/// What the kernel checks found.
+pub(crate) struct Remote {
+    pub found: KernelFound,
+    pub upload: UploadPath,
+    pub modules: BTreeMap<String, String>,
+    /// Mailbox id → its room.
+    pub rooms: BTreeMap<String, String>,
+}
+
+fn remote_checks(c: &Client<'_>, cfg: &MailConfig) -> Result<Remote, Fail> {
+    let api = KernelApi { c };
+    let found = kernel_checks(c, &cfg.target.server, &cfg.target.tenant)?;
+    if !found.has("mail", &["import"]) {
+        return Err(Fail::new("target.module_missing").at("mail"));
+    }
+    let modules = found.versions(&["dms", "mail"]);
+    // on the ticket path the parameter name of `mail:import` is never guessed
+    let upload = if found.tickets {
+        match &cfg.target.ticket_param {
+            Some(p) => UploadPath::V012 { param: p.clone() },
+            None => return Err(Fail::new("upload.param_unknown")),
+        }
+    } else {
+        UploadPath::V011
+    };
+    let mut rooms = BTreeMap::new();
+    for l in &cfg.map {
+        let Some(mb) = &l.mailbox else { continue };
+        if rooms.contains_key(mb) {
+            continue;
+        }
+        let obj = read_checked(&api, mb, "target.mailbox_not_readable")?;
+        if !has_type(&obj, "mail:Mailbox")? {
+            return Err(Fail::new("target.mailbox_not_readable").at(format!("map[{}].mailbox", l.index)));
+        }
+        let room = obj
+            .get("room")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+            .ok_or_else(|| Fail::new("target.mailbox_not_readable").at(format!("map[{}].mailbox", l.index)))?;
+        rooms.insert(mb.clone(), room.to_string());
+    }
+    Ok(Remote { found, upload, modules, rooms })
+}
+
+fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
+    let keys = match cmd {
+        Command::Check => None,
+        Command::Simulate(o) => o.keys.as_deref(),
+        Command::Apply(o) => o.keys.as_deref(),
+    };
+    let local = local_checks(env, config, keys)?;
+    if let Command::Apply(o) = cmd {
+        if o.archive_only && local.cfg.source.archive_pdf.is_none() {
+            return Err(Fail::new("config.invalid").at("source.archive_pdf"));
+        }
+        approval(&local)?;
+    }
+    let transport = (env.connect)(&local.cfg.target.server);
+    let client = Client::new(&*transport, local.token.clone(), &*env.clock, &env.log);
+    let remote = remote_checks(&client, &local.cfg)?;
+    match cmd {
+        Command::Check => {
+            print_check(&env.log, &local, &remote);
+            Ok(0)
+        }
+        Command::Simulate(o) => simulate(env, &client, &local, &remote, o),
+        Command::Apply(o) => apply::apply(env, &client, &local, &remote, o),
+    }
+}
+
+/// The approval of the mapping: set, and for the mapping as it is now.
+fn approval(local: &Local) -> Result<(), Fail> {
+    let a = &local.cfg.approval;
+    if a.by.is_empty() || a.date.is_empty() || a.map_sha256.is_empty() {
+        return Err(Fail::new("mail.mapping_not_approved"));
+    }
+    if a.map_sha256 != local.map_sha {
+        return Err(Fail::new("mail.mapping_changed"));
+    }
+    Ok(())
+}
+
+fn print_check(log: &crate::log::Log, local: &Local, r: &Remote) {
+    print_kernel(log, &r.found, &r.upload, &r.modules);
+    for (mb, room) in &r.rooms {
+        log.out(&format!("mailbox {mb}: room {room}"));
+    }
+    let mut n: BTreeMap<&str, u64> = ["mapped", "unmapped", "skip", "excluded"].iter().map(|k| (*k, 0)).collect();
+    for f in &local.folders {
+        *n.entry(f.state.label()).or_insert(0) += 1;
+    }
+    log.out(&format!(
+        "folders: {} (mapped {}, unmapped {}, skip {}, excluded {})",
+        local.folders.len(),
+        n["mapped"],
+        n["unmapped"],
+        n["skip"],
+        n["excluded"]
+    ));
+    log.out(&format!("map_sha256: {}", local.map_sha));
+}
+
+/// The mails of the target: per normalised key, the rooms and ids of the mails with that key.
+#[derive(Default)]
+pub(crate) struct MailSnap {
+    pub by_key: HashMap<String, Vec<(String, String)>>,
+    /// Mails without `contentHash` (nested mails have none).
+    pub unhashed: u64,
+    pub errors: Vec<Value>,
+}
+
+impl MailSnap {
+    /// The id of a mail with this key in this room.
+    pub fn in_room(&self, key: &str, room: &str) -> Option<&str> {
+        self.by_key.get(key)?.iter().find(|(r, _)| r == room).map(|(_, id)| id.as_str())
+    }
+    pub fn elsewhere(&self, key: &str, room: &str) -> bool {
+        self.by_key.get(key).is_some_and(|v| v.iter().any(|(r, _)| r != room))
+    }
+}
+
+fn snap_error(snap: &mut MailSnap, e: &ApiError, context: &str) -> Result<(), Fail> {
+    if e.is("response.malformed") {
+        snap.errors.push(json!({"code": "snapshot.malformed", "context": context}));
+        Ok(())
+    } else {
+        Err(stop(e))
+    }
+}
+
+/// Lists every readable `mail:Mail` (pages of 500 by id) and reads them in batches of 200.
+pub(crate) fn pull_mails(env: &Env, api: &dyn Api) -> Result<MailSnap, Fail> {
+    const PAGE: u32 = 500;
+    let progress = Progress::new();
+    let mut snap = MailSnap::default();
+    let mut ids: Vec<String> = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = match api.list_ids("mail:Mail", after.as_deref(), PAGE) {
+            Ok(p) => p,
+            Err(e) => {
+                snap_error(&mut snap, &e, "list")?;
+                return Ok(snap);
+            }
+        };
+        let n = page.len();
+        let ascending = page.windows(2).all(|w| w[0] < w[1]) && page.first().is_none_or(|f| after.as_ref().is_none_or(|a| f > a));
+        if n > PAGE as usize || !ascending {
+            snap.errors.push(json!({"code": "snapshot.malformed", "context": "paging"}));
+            return Ok(snap);
+        }
+        after = page.last().cloned().or(after);
+        ids.extend(page);
+        progress.tick(&env.log, env.clock.now(), "snapshot", &format!("ids={}", ids.len()));
+        if n < PAGE as usize {
+            break;
+        }
+    }
+    for (i, chunk) in ids.chunks(200).enumerate() {
+        let objects = match api.batch(chunk) {
+            Ok(o) => o,
+            Err(e) => {
+                snap_error(&mut snap, &e, "batch")?;
+                return Ok(snap);
+            }
+        };
+        progress.tick(&env.log, env.clock.now(), "snapshot", &format!("read={}", (i + 1) * 200));
+        for o in objects {
+            let Some(id) = o.get("id").and_then(Value::as_str).map(str::to_string) else {
+                snap.errors.push(json!({"code": "snapshot.malformed", "context": "batch"}));
+                return Ok(snap);
+            };
+            let Some(parts) = o.get("parts").and_then(Value::as_array) else {
+                snap.errors.push(json!({"code": "snapshot.malformed", "context": "batch", "object": id}));
+                return Ok(snap);
+            };
+            let Some(room) = o.get("room").and_then(Value::as_str).map(str::to_string) else {
+                snap.errors.push(json!({"code": "snapshot.no_room", "object": id}));
+                continue;
+            };
+            let hash = parts
+                .iter()
+                .find_map(|p| p.pointer("/attributes/contentHash").filter(|v| !v.is_null()).cloned());
+            match hash {
+                None => snap.unhashed += 1,
+                Some(Value::String(h)) => snap.by_key.entry(norm(&h)).or_default().push((room, id)),
+                Some(_) => snap.errors.push(json!({"code": "snapshot.malformed", "context": "contentHash", "object": id})),
+            }
+        }
+    }
+    Ok(snap)
+}
+
+/// Classification of a mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Skipped(&'static str),
+    /// The same bytes for the same mailbox came earlier in the walk.
+    Identical,
+    Known,
+    Rejected,
+    DuplicateSource,
+    DuplicateMailbox,
+    New {
+        elsewhere: bool,
+        unpredicted: bool,
+    },
+}
+
+impl Status {
+    fn label(&self) -> String {
+        match self {
+            Status::Skipped(r) => format!("skipped:{r}"),
+            Status::Identical => "identical".into(),
+            Status::Known => "known".into(),
+            Status::Rejected => "rejected".into(),
+            Status::DuplicateSource => "duplicate_source".into(),
+            Status::DuplicateMailbox => "duplicate_mailbox".into(),
+            Status::New { elsewhere: true, .. } => "new:duplicate_elsewhere".into(),
+            Status::New { unpredicted: true, .. } => "new:unpredicted".into(),
+            Status::New { .. } => "new".into(),
+        }
+    }
+}
+
+/// A mail of a mapped folder.
+pub(crate) struct Item {
+    /// Index of the map line.
+    pub line: usize,
+    pub mailbox: String,
+    pub mirror: usize,
+    pub account: String,
+    pub dir: MailDir,
+    pub path_hash: String,
+    pub sha: Option<String>,
+    pub size: u64,
+    pub status: Status,
+    pub flags: Vec<&'static str>,
+    pub received_at: Option<String>,
+    /// `folder` in the target.
+    pub target_folder: String,
+    /// The valid key of the mail (normalised), if the table has one.
+    pub key: Option<String>,
+    /// The archive PDF beside the original (path and size), when the step is on and it exists.
+    pub archive: Option<(PathBuf, u64)>,
+}
+
+impl Item {
+    pub fn state_key(&self) -> Option<String> {
+        self.sha.as_ref().map(|s| format!("{s}|{}", self.mailbox))
+    }
+}
+
+/// Counters per map line, per folder and in total.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Counts {
+    pub seen: u64,
+    pub new: u64,
+    pub known: u64,
+    pub rejected: u64,
+    pub unpredicted: u64,
+    pub duplicate_mailbox: u64,
+    pub duplicate_elsewhere: u64,
+    pub duplicate_source: u64,
+    pub identical: u64,
+    pub too_large: u64,
+    pub no_original: u64,
+    pub unreadable: u64,
+    pub bytes_new: u64,
+}
+
+impl Counts {
+    fn add(&mut self, s: &Status, size: u64) {
+        self.seen += 1;
+        match s {
+            Status::Skipped("too_large") => self.too_large += 1,
+            Status::Skipped("no_original") => self.no_original += 1,
+            Status::Skipped(_) => self.unreadable += 1,
+            Status::Identical => self.identical += 1,
+            Status::Known => self.known += 1,
+            Status::Rejected => self.rejected += 1,
+            Status::DuplicateSource => self.duplicate_source += 1,
+            Status::DuplicateMailbox => self.duplicate_mailbox += 1,
+            Status::New { elsewhere, unpredicted } => {
+                self.new += 1;
+                self.bytes_new += size;
+                if *elsewhere {
+                    self.duplicate_elsewhere += 1;
+                }
+                if *unpredicted {
+                    self.unpredicted += 1;
+                }
+            }
+        }
+    }
+
+    fn skipped(&self) -> u64 {
+        self.too_large + self.no_original + self.unreadable
+    }
+
+    /// The counts as a report shows them; without a prediction the duplicate counts are absent.
+    fn json(&self, prediction: bool) -> Value {
+        let mut v = json!({
+            "seen": self.seen, "new": self.new, "known": self.known, "rejected": self.rejected,
+            "unpredicted": self.unpredicted, "identical": self.identical,
+            "skipped": {"too_large": self.too_large, "no_original": self.no_original, "unreadable": self.unreadable},
+        });
+        if prediction {
+            v["duplicate_mailbox"] = json!(self.duplicate_mailbox);
+            v["duplicate_elsewhere"] = json!(self.duplicate_elsewhere);
+            v["duplicate_source"] = json!(self.duplicate_source);
+        }
+        v
+    }
+}
+
+/// Flags and received times found in the metadata.
+#[derive(Default)]
+pub(crate) struct MetaTally {
+    pub set: BTreeMap<&'static str, u64>,
+    pub raw: u64,
+    pub unknown: u64,
+    pub not_boolean: u64,
+    pub from_metadata: u64,
+    pub left_to_module: u64,
+    pub unparsable: u64,
+    pub metadata_unreadable: u64,
+}
+
+/// The flags of a mail from its metadata: only keys of [`FLAG_TABLE`] whose value is JSON `true`,
+/// in the order of the table. `raw`, unknown keys and values that are not booleans are counted and
+/// dropped.
+pub(crate) fn flags_of(meta: &Value, pointer: &str, t: &mut MetaTally) -> Vec<&'static str> {
+    let Some(obj) = meta.pointer(pointer).and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut on: HashSet<&str> = HashSet::new();
+    for (k, v) in obj {
+        if k == "raw" {
+            t.raw += 1;
+        } else if let Some((name, _)) = FLAG_TABLE.iter().find(|(n, _)| n == k) {
+            match v {
+                Value::Bool(true) => {
+                    on.insert(name);
+                }
+                Value::Bool(false) => {}
+                _ => t.not_boolean += 1,
+            }
+        } else {
+            t.unknown += 1;
+        }
+    }
+    FLAG_TABLE.iter().filter(|(n, _)| on.contains(n)).map(|(_, f)| *f).collect()
+}
+
+/// The received time from the metadata: the first value at the pointers, in order, that is an RFC
+/// 3339 time, in UTC (`2026-01-31T10:00:00Z`). The second value says whether a present value could
+/// not be read.
+pub(crate) fn received_at_of(meta: &Value, pointers: &[String]) -> (Option<String>, bool) {
+    let mut unparsable = false;
+    for p in pointers {
+        match meta.pointer(p) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => match chrono::DateTime::parse_from_rfc3339(s.trim()) {
+                Ok(t) => return (Some(rfc3339(t.with_timezone(&chrono::Utc))), unparsable),
+                Err(_) => unparsable = true,
+            },
+            Some(_) => unparsable = true,
+        }
+    }
+    (None, unparsable)
+}
+
+/// Reads the metadata of a mail directory (at most [`METADATA_MAX`] bytes, JSON).
+fn read_metadata(dir: &Path, name: &str) -> Option<Value> {
+    use std::io::Read;
+    let mut f = open_read(&dir.join(name)).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.len() > METADATA_MAX {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(m.len() as usize);
+    f.by_ref().take(METADATA_MAX + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > METADATA_MAX {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
+}
+
+/// Per folder: the walk and the counts of its mails.
+pub(crate) struct FolderResult {
+    pub walk: FolderWalk,
+    pub counts: Counts,
+}
+
+/// The walk, metadata, hashing and classification shared by `simulate` and `apply`.
+pub(crate) struct Classified {
+    pub items: Vec<Item>,
+    pub folders: Vec<FolderResult>,
+    pub snapshot: Option<MailSnap>,
+    pub meta: MetaTally,
+    pub hashing: HashTally,
+    pub key_errors: BTreeMap<String, u64>,
+    pub key_stale: u64,
+    /// Rows of the key table that matched a walked mail.
+    pub key_matched: u64,
+    /// Archive PDFs of the mapped mails (when the step is on).
+    pub archive: ArchiveTally,
+    pub unreadable_dirs: Vec<PathBuf>,
+}
+
+/// Archive PDFs beside the originals of mapped mails.
+#[derive(Default)]
+pub(crate) struct ArchiveTally {
+    pub present: u64,
+    pub bytes: u64,
+    pub missing: u64,
+    pub too_large: u64,
+}
+
+/// `with_dups`: also record duplicates in the state (apply with `--upload-all`).
+pub(crate) fn classify(
+    env: &Env,
+    api: &dyn Api,
+    local: &Local,
+    remote: &Remote,
+    state: &State,
+    keys: Option<&Keys>,
+    with_dups: bool,
+) -> Result<Classified, Fail> {
+    let cfg = &local.cfg;
+    let guard = local.guard();
+    let progress = Progress::new();
+    let mut walked = 0u64;
+    let mut folders = Vec::new();
+    let mut unreadable_dirs = local.listing.unreadable_dirs.clone();
+    for f in &local.folders {
+        let keep = matches!(f.state, FolderState::Mapped(_));
+        let w = walk_folder(&f.r, &cfg.source.original, &cfg.source.metadata, keep, &guard, |_| {
+            walked += 1;
+            progress.tick(&env.log, env.clock.now(), "walk", &format!("mails={walked}"));
+        })?;
+        unreadable_dirs.extend(w.unreadable_dirs.iter().cloned());
+        folders.push(FolderResult {
+            walk: w,
+            counts: Counts::default(),
+        });
+    }
+    let snapshot = match keys {
+        Some(_) => Some(pull_mails(env, api)?),
+        None => None,
+    };
+
+    let mut meta = MetaTally::default();
+    let mut hashing = HashTally::default();
+    let mut key_errors: BTreeMap<String, u64> = BTreeMap::new();
+    let mut key_stale = 0u64;
+    let mut key_matched = 0u64;
+    let mut archive = ArchiveTally::default();
+    let mut items = Vec::new();
+    let mut seen_bytes: HashSet<String> = HashSet::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let total: usize = folders.iter().map(|f| f.walk.mails.len()).sum();
+    let mut done = 0usize;
+    let bulk = state.bulk()?;
+    for (fi, f) in local.folders.iter().enumerate() {
+        let FolderState::Mapped(li) = f.state else { continue };
+        let line = &cfg.map[li];
+        let mailbox = line.mailbox.clone().unwrap_or_default();
+        let room = remote.rooms.get(&mailbox).cloned().unwrap_or_default();
+        let target_folder = line.folder.clone().unwrap_or_else(|| f.r.folder.clone());
+        let mails = std::mem::take(&mut folders[fi].walk.mails);
+        for d in mails {
+            progress.tick(
+                &env.log,
+                env.clock.now(),
+                "hash",
+                &format!("done={done} of={total} read={} cached={}", hashing.read, hashing.cached),
+            );
+            done += 1;
+            let ph = path_hash(&state.salt, &d.original);
+            let mut flags = Vec::new();
+            let mut received_at = None;
+            let (sha, size, mut status) = if !d.has_original {
+                (None, 0, Some(Status::Skipped("no_original")))
+            } else if d.size > cfg.limits.max_original_bytes {
+                (None, d.size, Some(Status::Skipped("too_large")))
+            } else {
+                match read_metadata(&d.dir, &cfg.source.metadata) {
+                    Some(m) => {
+                        flags = flags_of(&m, &cfg.source.flags_pointer, &mut meta);
+                        let (r, bad) = received_at_of(&m, &cfg.source.received_at_pointers);
+                        received_at = r;
+                        if bad {
+                            meta.unparsable += 1;
+                        }
+                    }
+                    None => meta.metadata_unreadable += 1,
+                }
+                if received_at.is_some() {
+                    meta.from_metadata += 1;
+                } else {
+                    meta.left_to_module += 1;
+                }
+                for fl in &flags {
+                    *meta.set.entry(fl).or_insert(0) += 1;
+                }
+                match hash_cached(env, state, &d.original, &mut hashing)? {
+                    None => (None, d.size, Some(Status::Skipped("unreadable"))),
+                    Some((n, _)) if n > cfg.limits.max_original_bytes => (None, n, Some(Status::Skipped("too_large"))),
+                    Some((n, h)) => (Some(h), n, None),
+                }
+            };
+            // the key of the table: valid when size and SHA-256 match the walk
+            let mut key = None;
+            if let (Some(k), Some(h)) = (keys, &sha)
+                && let Some(row) = k.rows.get(&d.original)
+            {
+                key_matched += 1;
+                if !row.error.is_empty() {
+                    *key_errors.entry(error_label(&row.error)).or_insert(0) += 1;
+                } else if row.size != size || row.sha256 != *h {
+                    key_stale += 1;
+                } else if !row.key.is_empty() {
+                    key = Some(row.key.clone());
+                }
+            }
+            if status.is_none()
+                && let Some(h) = &sha
+            {
+                let skey = format!("{h}|{mailbox}");
+                status = Some(if !seen_bytes.insert(skey.clone()) {
+                    Status::Identical
+                } else {
+                    match state.get(&skey)? {
+                        Some(e) if e.stage == "imported" || e.stage == "text" => Status::Known,
+                        Some(e) if e.import_result.as_deref() == Some("rejected") => Status::Rejected,
+                        // an import was sent by an earlier run that ended before noting the answer
+                        Some(e) if e.import_sent_at.is_some() => Status::New {
+                            elsewhere: false,
+                            unpredicted: key.is_none(),
+                        },
+                        _ => match (&key, &snapshot) {
+                            (Some(k), _) if !seen_keys.insert(format!("{k}|{mailbox}")) => Status::DuplicateSource,
+                            (Some(k), Some(s)) if s.in_room(k, &room).is_some() => Status::DuplicateMailbox,
+                            (Some(k), Some(s)) => Status::New {
+                                elsewhere: s.elsewhere(k, &room),
+                                unpredicted: false,
+                            },
+                            _ => Status::New {
+                                elsewhere: false,
+                                unpredicted: true,
+                            },
+                        },
+                    }
+                });
+                // the key counts as seen for later variants also when this mail is known
+                if let Some(k) = &key {
+                    seen_keys.insert(format!("{k}|{mailbox}"));
+                }
+            }
+            let status = status.unwrap_or(Status::Skipped("unreadable"));
+            let record = match &status {
+                Status::New { .. } => true,
+                Status::DuplicateSource | Status::DuplicateMailbox => with_dups,
+                _ => false,
+            };
+            if record && let Some(h) = &sha {
+                state.insert_seen(&Entry {
+                    key: format!("{h}|{mailbox}"),
+                    path: d.original.to_string_lossy().into_owned(),
+                    path_hash: ph.clone(),
+                    size,
+                    sha256: h.clone(),
+                    stage: "seen".into(),
+                    updated_at: rfc3339(env.clock.now()),
+                    ..Default::default()
+                })?;
+            }
+            // the archive PDF is only looked at (lstat), not read
+            let mut archive_pdf = None;
+            if let Some(a) = &cfg.source.archive_pdf
+                && d.has_original
+            {
+                let p = d.dir.join(&a.file);
+                match std::fs::symlink_metadata(&p) {
+                    Ok(m) if m.file_type().is_file() => {
+                        archive.present += 1;
+                        archive.bytes += m.len();
+                        if m.len() > crate::config::ARCHIVE_PDF_LIMIT {
+                            archive.too_large += 1;
+                        }
+                        archive_pdf = Some((p, m.len()));
+                    }
+                    _ => archive.missing += 1,
+                }
+            }
+            folders[fi].counts.add(&status, size);
+            items.push(Item {
+                line: li,
+                mailbox: mailbox.clone(),
+                mirror: f.r.mirror,
+                account: f.r.account.clone(),
+                dir: d,
+                path_hash: ph,
+                sha,
+                size,
+                status,
+                flags,
+                received_at,
+                target_folder: target_folder.clone(),
+                key,
+                archive: archive_pdf,
+            });
+        }
+    }
+    drop(bulk);
+    Ok(Classified {
+        items,
+        folders,
+        snapshot,
+        meta,
+        hashing,
+        key_errors,
+        key_stale,
+        key_matched,
+        archive,
+        unreadable_dirs,
+    })
+}
+
+/// The count report of `simulate` and `apply`.
+pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remote, c: &Classified, salt: &[u8], keys: Option<(&Keys, Option<&str>)>) -> Value {
+    let prediction = keys.is_some();
+    let cfg = &local.cfg;
+    let mut total = Counts::default();
+    let mut lines: BTreeMap<usize, Counts> = BTreeMap::new();
+    for it in &c.items {
+        total.add(&it.status, it.size);
+        lines.entry(it.line).or_default().add(&it.status, it.size);
+    }
+    let lines_json: Vec<Value> = cfg
+        .map
+        .iter()
+        .filter(|l| l.skip.is_none())
+        .map(|l| {
+            let n = lines.get(&l.index).cloned().unwrap_or_default();
+            json!({"line": l.index + 1, "mailbox": l.mailbox, "kind": l.kind, "included": cfg.include.allows(&l.kind),
+                   "counts": n.json(prediction), "bytes_new": n.bytes_new})
+        })
+        .collect();
+    let mut unmapped = (0u64, 0u64, 0u64);
+    let mut excluded: BTreeMap<String, (u64, u64)> = ["skip", "trash", "junk", "drafts"].iter().map(|k| (k.to_string(), (0, 0))).collect();
+    let mut symlink = local.listing.symlink;
+    let mut name_lossy = local.listing.name_lossy;
+    for (f, r) in local.folders.iter().zip(&c.folders) {
+        symlink += r.walk.symlink;
+        name_lossy += r.walk.name_lossy;
+        match f.state {
+            FolderState::Unmapped => {
+                unmapped.0 += 1;
+                unmapped.1 += r.walk.count;
+                unmapped.2 += r.walk.bytes;
+            }
+            FolderState::Skip(_) => {
+                let x = excluded.entry("skip".into()).or_default();
+                x.0 += r.walk.count;
+                x.1 += r.walk.bytes;
+            }
+            FolderState::Excluded(i) => {
+                let x = excluded.entry(cfg.map[i].kind.clone()).or_default();
+                x.0 += r.walk.count;
+                x.1 += r.walk.bytes;
+            }
+            FolderState::Mapped(_) => {}
+        }
+    }
+    let mut counts = total.json(prediction);
+    counts["symlink"] = json!(symlink);
+    counts["name_lossy"] = json!(name_lossy);
+    counts["other_files"] = json!(local.listing.other_files);
+    if let Some(s) = &c.snapshot {
+        counts["target_unhashed"] = json!(s.unhashed);
+    }
+    let mut errors: Vec<Value> = c.snapshot.as_ref().map(|s| s.errors.clone()).unwrap_or_default();
+    for d in &c.unreadable_dirs {
+        errors.push(json!({"code": "source.dir_unreadable", "path_hash": path_hash(salt, d)}));
+    }
+    let entries: Vec<Value> = c
+        .items
+        .iter()
+        .map(|it| json!({"path_hash": it.path_hash, "sha256": it.sha, "line": it.line + 1, "status": it.status.label()}))
+        .collect();
+    let m = &c.meta;
+    let mut set: BTreeMap<&str, u64> = FLAG_TABLE.iter().map(|(_, f)| (*f, 0)).collect();
+    for (k, v) in &m.set {
+        set.insert(k, *v);
+    }
+    let mut r = json!({
+        "tool": {"name": TOOL_NAME, "version": TOOL_VERSION},
+        "command": command,
+        "at": rfc3339(env.clock.now()),
+        "config_sha256": local.config_sha,
+        "map_sha256": local.map_sha,
+        "kernel": kernel_json(&remote.found, &remote.upload),
+        "modules": remote.modules,
+        "target": {"tenant": cfg.target.tenant, "mailboxes": remote.rooms},
+        "errors": errors,
+        "prediction": if prediction { "keys" } else { "none" },
+        "counts": counts,
+        "lines": lines_json,
+        "unmapped": {"folders": unmapped.0, "mails": unmapped.1, "bytes": unmapped.2},
+        "excluded": excluded.iter().map(|(k, (n, b))| (k.clone(), json!({"mails": n, "bytes": b}))).collect::<serde_json::Map<_, _>>(),
+        "flags": {"set": set, "dropped": {"raw": m.raw, "unknown": m.unknown, "not_boolean": m.not_boolean}},
+        "received_at": {"from_metadata": m.from_metadata, "left_to_module": m.left_to_module, "unparsable": m.unparsable},
+        "metadata_unreadable": m.metadata_unreadable,
+        "bytes_new": total.bytes_new,
+        "hashing": {"read": c.hashing.read, "cached": c.hashing.cached},
+        "results": null,
+        "entries": entries,
+    });
+    if cfg.source.archive_pdf.is_some() {
+        let a = &c.archive;
+        r["archive_pdf"] = json!({"present": a.present, "bytes": a.bytes, "missing": a.missing, "too_large": a.too_large});
+    }
+    if let Some((k, label)) = keys {
+        r["keys"] = json!({"sha256": k.sha256, "rows": k.lines, "matched": c.key_matched, "label": label});
+        r["key_errors"] = json!(c.key_errors);
+        r["key_stale"] = json!(c.key_stale);
+    }
+    r
+}
+
+/// The mapping table: one row per folder found, with plain account and folder names (for the owner
+/// of the mail; it stays in `report_dir`).
+fn mapping_table(env: &Env, local: &Local, c: &Classified, prediction: bool) -> (Value, String) {
+    let cfg = &local.cfg;
+    let mut rows = Vec::new();
+    let mut md = format!(
+        "# Mapping table\n\nmap_sha256: `{}`\n\nDecide on every row, then set `approval.by`, `approval.date` and `approval.map_sha256` (the value above). \
+         Rows with the state `excluded` (trash, junk, drafts) are imported only when the matching `include` switch is `true`.{}\n\n\
+         | Source | State | Line | Mailbox | Target folder | Kind | Mails | Bytes | From | To | Undated | New | Known | Rejected | Identical | Skipped |{}\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{}\n",
+        local.map_sha,
+        if prediction { "" } else { " Duplicates not predicted." },
+        if prediction {
+            " Dup. mailbox | Dup. elsewhere | Dup. source | Unpredicted |"
+        } else {
+            ""
+        },
+        if prediction { "---|---|---|---|" } else { "" },
+    );
+    for (f, r) in local.folders.iter().zip(&c.folders) {
+        let source = format!("{}/{}/{}", cfg.source.mirrors[f.r.mirror].name, f.r.account, f.r.folder);
+        let line = f.state.line().map(|i| &cfg.map[i]);
+        let mut row = json!({
+            "source": source, "state": f.state.label(), "mails": r.walk.count, "bytes": r.walk.bytes,
+            "from": r.walk.from, "to": r.walk.to, "undated": r.walk.undated,
+        });
+        if let Some(l) = line {
+            row["line"] = json!(l.index + 1);
+            match &f.state {
+                FolderState::Skip(_) => row["reason"] = json!(l.skip),
+                _ => {
+                    row["mailbox"] = json!(l.mailbox);
+                    row["folder"] = json!(l.folder.clone().unwrap_or_else(|| f.r.folder.clone()));
+                    row["kind"] = json!(l.kind);
+                }
+            }
+        }
+        if matches!(f.state, FolderState::Mapped(_)) {
+            let n = &r.counts;
+            row["new"] = json!(n.new);
+            row["known"] = json!(n.known);
+            row["rejected"] = json!(n.rejected);
+            row["identical"] = json!(n.identical);
+            row["skipped"] = json!(n.skipped());
+            if prediction {
+                row["duplicate_mailbox"] = json!(n.duplicate_mailbox);
+                row["duplicate_elsewhere"] = json!(n.duplicate_elsewhere);
+                row["duplicate_source"] = json!(n.duplicate_source);
+                row["unpredicted"] = json!(n.unpredicted);
+            }
+        }
+        let cell = |k: &str| match row.get(k) {
+            None | Some(Value::Null) => "-".to_string(),
+            Some(Value::String(s)) => s.replace('|', "\\|"),
+            Some(v) => v.to_string(),
+        };
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            cell("source"),
+            if let Some(reason) = row.get("reason").and_then(Value::as_str) {
+                format!("skip ({})", reason.replace('|', "\\|"))
+            } else {
+                cell("state")
+            },
+            cell("line"),
+            cell("mailbox"),
+            cell("folder"),
+            cell("kind"),
+            cell("mails"),
+            cell("bytes"),
+            cell("from"),
+            cell("to"),
+            cell("undated"),
+            cell("new"),
+            cell("known"),
+            cell("rejected"),
+            cell("identical"),
+            cell("skipped"),
+        ));
+        if prediction {
+            md.push_str(&format!(
+                " {} | {} | {} | {} |",
+                cell("duplicate_mailbox"),
+                cell("duplicate_elsewhere"),
+                cell("duplicate_source"),
+                cell("unpredicted")
+            ));
+        }
+        md.push('\n');
+        rows.push(row);
+    }
+    let unused: Vec<usize> = local.unused.iter().map(|i| i + 1).collect();
+    if !unused.is_empty() {
+        md.push_str(&format!("\nMap lines that match no folder: {unused:?}\n"));
+    }
+    let v = json!({
+        "tool": {"name": TOOL_NAME, "version": TOOL_VERSION},
+        "command": "mail simulate",
+        "at": rfc3339(env.clock.now()),
+        "map_sha256": local.map_sha,
+        "prediction": if prediction { "keys" } else { "none" },
+        "rows": rows,
+        "unused_lines": unused,
+    });
+    (v, md)
+}
+
+fn load_keys(local: &Local) -> Result<Option<Keys>, Fail> {
+    let Some(p) = &local.keys_path else { return Ok(None) };
+    let mirrors: Vec<(PathBuf, PathBuf)> = local
+        .cfg
+        .source
+        .mirrors
+        .iter()
+        .zip(&local.roots)
+        .map(|(m, r)| (m.dir.clone(), r.clone()))
+        .collect();
+    crate::keys::load(p, &mirrors).map(Some)
+}
+
+fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &SimulateOpts) -> Result<i32, Fail> {
+    let keys = load_keys(local)?;
+    let state = open_state(env, local)?;
+    let api = KernelApi { c: client };
+    let c = classify(env, &api, local, remote, &state, keys.as_ref(), false)?;
+    let report = report_base(
+        env,
+        "mail simulate",
+        local,
+        remote,
+        &c,
+        &state.salt,
+        keys.as_ref().map(|k| (k, opts.keys_label.as_deref())),
+    );
+    let errors = report["errors"].as_array().map(|a| a.len()).unwrap_or(0);
+    crate::report::write(&local.report_dir, "mail-simulate", env.clock.now(), &report)?;
+    let (table, md) = mapping_table(env, local, &c, keys.is_some());
+    crate::report::write_md(&local.report_dir, "mail-mapping", env.clock.now(), &table, &md)?;
+    env.log.event(
+        env.clock.now(),
+        "INFO",
+        "report",
+        Event {
+            context: Some("mail-simulate"),
+            ..Default::default()
+        },
+    );
+    Ok(if errors > 0 { 1 } else { 0 })
+}
+
+pub(crate) fn open_state(env: &Env, local: &Local) -> Result<State, Fail> {
+    let target = format!("{}#mail", local.cfg.target.server);
+    let owner = Owner {
+        kind: "mail",
+        tenant: &local.cfg.target.tenant,
+        target: &target,
+        tool_version: TOOL_VERSION,
+    };
+    let state = State::open(&local.state_dir, &owner, env.salt.as_deref())?;
+    crate::state::make_dir(&local.report_dir).map_err(|_| Fail::new("state.io"))?;
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_only_from_true() {
+        let mut t = MetaTally::default();
+        let m = json!({"f": {"seen": true, "replied": false, "flagged": "true", "raw": "S", "odd": true, "passed": true}});
+        assert_eq!(flags_of(&m, "/f", &mut t), vec!["\\Seen", "$Forwarded"]);
+        assert_eq!((t.raw, t.unknown, t.not_boolean), (1, 1, 1));
+        assert!(flags_of(&m, "/missing", &mut t).is_empty());
+    }
+
+    #[test]
+    fn received_at_in_utc() {
+        let m = json!({"a": "not a time", "b": "2026-01-31T11:00:00+01:00"});
+        assert_eq!(received_at_of(&m, &["/a".into(), "/b".into()]), (Some("2026-01-31T10:00:00Z".into()), true));
+        assert_eq!(received_at_of(&m, &["/x".into()]), (None, false));
+    }
+}

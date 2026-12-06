@@ -34,7 +34,19 @@ CREATE TABLE IF NOT EXISTS entry (
   done_at TEXT,
   filename TEXT);
 CREATE TABLE IF NOT EXISTS orphan_upload (upload_id TEXT PRIMARY KEY, at TEXT NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hash_cache (
+  path TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  ctime_ns INTEGER NOT NULL,
+  dev INTEGER NOT NULL,
+  ino INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  at TEXT NOT NULL);
 ";
+
+/// Writes in bulk mode are committed in groups of this size.
+const BULK_GROUP: u32 = 500;
 
 /// One row of `entry`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,6 +86,21 @@ pub struct State {
     db: Connection,
     _lock: File,
     pub salt: Vec<u8>,
+    /// Bulk mode: writes since the last commit of the open transaction.
+    bulk: std::cell::Cell<Option<u32>>,
+}
+
+/// Ends bulk mode when dropped (commits what was written).
+pub struct Bulk<'a> {
+    state: &'a State,
+}
+
+impl Drop for Bulk<'_> {
+    fn drop(&mut self) {
+        if self.state.bulk.take().is_some() {
+            let _ = self.state.db.execute_batch("COMMIT");
+        }
+    }
 }
 
 /// Creates a directory (and missing parents) with mode 700.
@@ -180,7 +207,12 @@ impl State {
                 salt
             }
         };
-        Ok(State { db, _lock: lockf, salt })
+        Ok(State {
+            db,
+            _lock: lockf,
+            salt,
+            bulk: std::cell::Cell::new(None),
+        })
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Entry>, Fail> {
@@ -196,6 +228,30 @@ impl State {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
     }
 
+    /// Bulk mode for the walk: the writes of [`State::insert_seen`] and [`State::cache_put`] are
+    /// committed in groups instead of one by one, until the guard is dropped. Only for writes that
+    /// may be lost in a crash (they are made again by the next walk); every stage change of an
+    /// entry is written outside bulk mode.
+    pub fn bulk(&self) -> Result<Bulk<'_>, Fail> {
+        if self.bulk.get().is_none() {
+            self.db.execute_batch("BEGIN").map_err(sql_err)?;
+            self.bulk.set(Some(0));
+        }
+        Ok(Bulk { state: self })
+    }
+
+    fn wrote(&self) -> Result<(), Fail> {
+        if let Some(n) = self.bulk.get() {
+            if n + 1 >= BULK_GROUP {
+                self.db.execute_batch("COMMIT; BEGIN").map_err(sql_err)?;
+                self.bulk.set(Some(0));
+            } else {
+                self.bulk.set(Some(n + 1));
+            }
+        }
+        Ok(())
+    }
+
     /// Inserts a new entry in stage `seen`, unless the key exists.
     pub fn insert_seen(&self, e: &Entry) -> Result<(), Fail> {
         self.db
@@ -204,7 +260,55 @@ impl State {
                 params![e.key, e.path, e.path_hash, e.size as i64, e.sha256, e.updated_at],
             )
             .map_err(sql_err)?;
+        self.wrote()
+    }
+
+    /// The cached SHA-256 of a file, if size, times, device and inode are those recorded with it.
+    pub fn cache_get(&self, path: &str, st: &crate::source::Stamp) -> Result<Option<String>, Fail> {
+        self.db
+            .query_row(
+                "SELECT sha256 FROM hash_cache WHERE path=?1 AND size=?2 AND mtime_ns=?3 AND ctime_ns=?4 AND dev=?5 AND ino=?6",
+                params![path, st.size as i64, st.mtime_ns, st.ctime_ns, st.dev as i64, st.ino as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)
+    }
+
+    /// Records the SHA-256 of a file with its stamp.
+    pub fn cache_put(&self, path: &str, st: &crate::source::Stamp, sha256: &str, at: &str) -> Result<(), Fail> {
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO hash_cache (path, size, mtime_ns, ctime_ns, dev, ino, sha256, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![path, st.size as i64, st.mtime_ns, st.ctime_ns, st.dev as i64, st.ino as i64, sha256, at],
+            )
+            .map_err(sql_err)?;
+        self.wrote()
+    }
+
+    /// Forgets the cached hash of a file (the kernel found other bytes than the hash announced).
+    pub fn cache_drop(&self, path: &str) -> Result<(), Fail> {
+        self.db.execute("DELETE FROM hash_cache WHERE path=?1", [path]).map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Number of rows in the hash cache.
+    pub fn cache_len(&self) -> Result<u64, Fail> {
+        let n: i64 = self.db.query_row("SELECT COUNT(*) FROM hash_cache", [], |r| r.get(0)).map_err(sql_err)?;
+        Ok(n as u64)
+    }
+
+    /// Number of entries in stage `imported` or `text` whose key ends with `suffix`.
+    pub fn imported_with_suffix(&self, suffix: &str) -> Result<u64, Fail> {
+        let n: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE stage IN ('imported', 'text') AND substr(key, -length(?1)) = ?1",
+                [suffix],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        Ok(n as u64)
     }
 
     /// Writes all fields of an entry.
@@ -280,7 +384,7 @@ impl State {
         let n: i64 = self
             .db
             .query_row(
-                "SELECT COUNT(*) FROM entry WHERE done_at IS NOT NULL AND done_at >= ?1 AND COALESCE(import_result, '') <> 'skipped:changed'",
+                "SELECT COUNT(*) FROM entry WHERE done_at IS NOT NULL AND done_at >= ?1 AND COALESCE(import_result, '') <> 'skipped:changed' AND key NOT LIKE '%|archive'",
                 [since],
                 |r| r.get(0),
             )

@@ -19,13 +19,73 @@ use crate::errors::Fail;
 /// Files larger than this are skipped (`upload.too_large` of the kernel).
 pub const MAX_FILE: u64 = 16 * 1024 * 1024 * 1024;
 
+thread_local! {
+    static OPENS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many source files this thread has tried to open through [`open_read`] (tests check that
+/// folders that are not imported are only listed, never opened).
+pub fn opens() -> u64 {
+    OPENS.with(|c| c.get())
+}
+
 /// Opens a file of the source for reading. The only way this program opens source files.
 pub fn open_read(path: &Path) -> io::Result<File> {
+    OPENS.with(|c| c.set(c.get() + 1));
     let base = libc::O_CLOEXEC | libc::O_NOFOLLOW;
     match std::fs::OpenOptions::new().read(true).custom_flags(base | libc::O_NOATIME).open(path) {
         Err(e) if e.raw_os_error() == Some(libc::EPERM) => std::fs::OpenOptions::new().read(true).custom_flags(base).open(path),
         r => r,
     }
+}
+
+/// What identifies a file's content for the hash cache: size, modification and change time (in
+/// nanoseconds), device and inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ns: i64,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl Stamp {
+    pub fn of(m: &std::fs::Metadata) -> Self {
+        Stamp {
+            size: m.len(),
+            mtime_ns: m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec()),
+            ctime_ns: m.ctime().saturating_mul(1_000_000_000).saturating_add(m.ctime_nsec()),
+            dev: m.dev(),
+            ino: m.ino(),
+        }
+    }
+}
+
+/// Opens a source file through [`open_read`] and takes its stamp from the open file.
+pub fn hash_open(path: &Path) -> io::Result<(File, Stamp)> {
+    let f = open_read(path)?;
+    let m = f.metadata()?;
+    if !m.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok((f, Stamp::of(&m)))
+}
+
+/// Size and SHA-256 (hex) of an open file, read from its start.
+pub fn hash_reader(f: &mut File) -> io::Result<(u64, String)> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut size = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, hex(&h.finalize())))
 }
 
 /// Size and SHA-256 (hex) of a file, read once.

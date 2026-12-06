@@ -54,6 +54,8 @@ pub struct TextSource {
     pub stage: String,
     pub tool: String,
     pub schema_version: Option<Json>,
+    /// End of a sidecar's file name; the Markdown file is the rest of the name plus `.md`.
+    pub sidecar_suffix: String,
     pub fields: Fields,
 }
 
@@ -220,16 +222,7 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
 
     let t = root.node("target")?.ok_or_else(|| invalid("target"))?;
     t.allow(&["server", "tenant", "token_file", "source", "source_room", "ticket_param"])?;
-    let server = t.str_req("server")?;
-    if !check_server(&server) {
-        return Err(invalid("target.server"));
-    }
-    let server = server.trim_end_matches('/').to_string();
-    let tenant = t.str_req("tenant")?;
-    if tenant.contains('/') || tenant.starts_with('.') {
-        return Err(invalid("target.tenant"));
-    }
-    let token_file = expand(&t.str_req("token_file")?, home);
+    let (server, tenant, token_file, ticket_param) = target_common(&t, home, &["mediaType", "filename", "source"])?;
     let source = t.str_req("source")?;
     if !is_uuid(&source) {
         return Err(invalid("target.source"));
@@ -237,16 +230,6 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
     let source_room = t.str_opt("source_room")?;
     if source_room.as_deref().is_some_and(|r| !is_uuid(r)) {
         return Err(invalid("target.source_room"));
-    }
-    let ticket_param = t.str_opt("ticket_param")?;
-    // a plain field name, and none the import request already uses
-    if ticket_param.as_deref().is_some_and(|p| {
-        !p.starts_with(|c: char| c.is_ascii_alphabetic())
-            || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            || p.len() > 64
-            || ["mediaType", "filename", "source"].contains(&p)
-    }) {
-        return Err(invalid("target.ticket_param"));
     }
 
     let s = root.node("source")?.ok_or_else(|| invalid("source"))?;
@@ -322,21 +305,7 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
         }
     }
 
-    let default_base = home.join(".local/share/i3cm-import").join(&tenant);
-    let state_dir = match root.str_opt("state_dir")? {
-        Some(p) => expand(&p, home),
-        None => default_base.join("state"),
-    };
-    let report_dir = match root.str_opt("report_dir")? {
-        Some(p) => expand(&p, home),
-        None => default_base.join("reports"),
-    };
-    if !state_dir.is_absolute() {
-        return Err(invalid("state_dir"));
-    }
-    if !report_dir.is_absolute() {
-        return Err(invalid("report_dir"));
-    }
+    let (state_dir, report_dir) = out_dirs(&root, home, &tenant)?;
 
     let mut limits = Limits {
         max_files: 0,
@@ -394,8 +363,51 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
     })
 }
 
+/// `target.server`, `target.tenant`, `target.token_file` and `target.ticket_param`; `taken` are the
+/// fields the import request already uses (not allowed as the ticket parameter).
+fn target_common(t: &Node<'_>, home: &Path, taken: &[&str]) -> Result<(String, String, PathBuf, Option<String>), Fail> {
+    let server = t.str_req("server")?;
+    if !check_server(&server) {
+        return Err(invalid("target.server"));
+    }
+    let server = server.trim_end_matches('/').to_string();
+    let tenant = t.str_req("tenant")?;
+    if tenant.contains('/') || tenant.starts_with('.') {
+        return Err(invalid("target.tenant"));
+    }
+    let token_file = expand(&t.str_req("token_file")?, home);
+    let ticket_param = t.str_opt("ticket_param")?;
+    // a plain field name, and none the import request already uses
+    if ticket_param.as_deref().is_some_and(|p| {
+        !p.starts_with(|c: char| c.is_ascii_alphabetic()) || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || p.len() > 64 || taken.contains(&p)
+    }) {
+        return Err(invalid("target.ticket_param"));
+    }
+    Ok((server, tenant, token_file, ticket_param))
+}
+
+/// `state_dir` and `report_dir` with their defaults below `~/.local/share/i3cm-import/<tenant>`.
+fn out_dirs(root: &Node<'_>, home: &Path, tenant: &str) -> Result<(PathBuf, PathBuf), Fail> {
+    let default_base = home.join(".local/share/i3cm-import").join(tenant);
+    let state_dir = match root.str_opt("state_dir")? {
+        Some(p) => expand(&p, home),
+        None => default_base.join("state"),
+    };
+    let report_dir = match root.str_opt("report_dir")? {
+        Some(p) => expand(&p, home),
+        None => default_base.join("reports"),
+    };
+    if !state_dir.is_absolute() {
+        return Err(invalid("state_dir"));
+    }
+    if !report_dir.is_absolute() {
+        return Err(invalid("report_dir"));
+    }
+    Ok((state_dir, report_dir))
+}
+
 fn text_source(n: &Node<'_>, home: &Path) -> Result<TextSource, Fail> {
-    n.allow(&["dir", "form", "stage", "tool", "schema_version", "fields"])?;
+    n.allow(&["dir", "form", "stage", "tool", "schema_version", "sidecar_suffix", "fields"])?;
     let dir = expand(&n.str_req("dir")?, home);
     if !dir.is_absolute() {
         return Err(invalid(&n.key("dir")));
@@ -413,6 +425,10 @@ fn text_source(n: &Node<'_>, home: &Path) -> Result<TextSource, Fail> {
         None => None,
         Some(v) => Some(serde_json::to_value(v).map_err(|_| invalid(&n.key("schema_version")))?),
     };
+    let sidecar_suffix = n.str_opt("sidecar_suffix")?.unwrap_or_else(|| ".json".to_string());
+    if !sidecar_suffix.starts_with('.') || !sidecar_suffix.ends_with(".json") || sidecar_suffix.contains('/') || sidecar_suffix.chars().any(char::is_control) {
+        return Err(invalid(&n.key("sidecar_suffix")));
+    }
     let f = n.node("fields")?.ok_or_else(|| invalid(&n.key("fields")))?;
     f.allow(&["schema", "sha256", "bytes", "tool_version", "backend", "data_image", "text_loss"])?;
     let ptr_req = |k: &str| -> Result<String, Fail> {
@@ -443,6 +459,7 @@ fn text_source(n: &Node<'_>, home: &Path) -> Result<TextSource, Fail> {
         stage,
         tool,
         schema_version,
+        sidecar_suffix,
         fields,
     })
 }
@@ -459,7 +476,7 @@ impl ScanConfig {
             .map(|s| {
                 json!({
                     "dir": s.dir.to_string_lossy(), "form": s.form, "stage": s.stage, "tool": s.tool,
-                    "schema_version": s.schema_version,
+                    "schema_version": s.schema_version, "sidecar_suffix": s.sidecar_suffix,
                     "fields": {
                         "schema": s.fields.schema, "sha256": s.fields.sha256, "bytes": s.fields.bytes,
                         "tool_version": s.fields.tool_version, "backend": s.fields.backend,
@@ -492,6 +509,498 @@ impl ScanConfig {
     }
 
     /// SHA-256 over [`ScanConfig::canonical`].
+    pub fn sha256(&self) -> String {
+        let s = serde_json::to_string(&self.canonical()).unwrap_or_default();
+        hex(&Sha256::digest(s.as_bytes()))
+    }
+}
+
+/// Default for `limits.max_original_bytes` and its upper bound (the largest original the `mail`
+/// module reads).
+pub const MAIL_ORIGINAL_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// One variant of the mail holding (a mirror root), in order of rank.
+#[derive(Clone, Debug)]
+pub struct Mirror {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// What to do with a mail the module refuses with `mail.no_date`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoDate {
+    /// Reject it (the default).
+    Skip,
+    /// Try once more with the modification time of the original as `receivedAt`.
+    Mtime,
+}
+
+impl NoDate {
+    pub fn label(self) -> &'static str {
+        match self {
+            NoDate::Skip => "skip",
+            NoDate::Mtime => "mtime",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MailSource {
+    pub mirrors: Vec<Mirror>,
+    /// File name of the original in a mail directory.
+    pub original: String,
+    /// File name of the metadata in a mail directory.
+    pub metadata: String,
+    pub flags_pointer: String,
+    pub received_at_pointers: Vec<String>,
+    pub no_date: NoDate,
+    /// The archive PDF beside the original, carried over after the import; `None`: step off.
+    pub archive_pdf: Option<ArchivePdf>,
+}
+
+/// The archive PDF of a mail directory and what the configuration says about how it was made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArchivePdf {
+    /// File name in a mail directory.
+    pub file: String,
+    pub tool: Option<String>,
+    pub tool_version: Option<String>,
+    pub pdf_a: Option<String>,
+}
+
+/// Largest archive PDF the `mail` module stores.
+pub const ARCHIVE_PDF_LIMIT: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Include {
+    pub trash: bool,
+    pub junk: bool,
+    pub drafts: bool,
+}
+
+impl Include {
+    /// Whether lines of this kind are imported.
+    pub fn allows(&self, kind: &str) -> bool {
+        match kind {
+            "trash" => self.trash,
+            "junk" => self.junk,
+            "drafts" => self.drafts,
+            _ => true,
+        }
+    }
+}
+
+/// One line of `map`: `<mirror>/<account>/<folder>`, each part a name or `*`.
+#[derive(Clone, Debug)]
+pub struct MapLine {
+    /// Position in `map` (0-based); reports count lines from 1.
+    pub index: usize,
+    pub parts: [String; 3],
+    pub mailbox: Option<String>,
+    /// Target folder; `None`: the folder name of the source.
+    pub folder: Option<String>,
+    /// `normal`, `trash`, `junk` or `drafts`.
+    pub kind: String,
+    /// Reason of a `skip` line.
+    pub skip: Option<String>,
+}
+
+impl MapLine {
+    pub fn source(&self) -> String {
+        self.parts.join("/")
+    }
+    pub fn stars(&self) -> usize {
+        self.parts.iter().filter(|p| *p == "*").count()
+    }
+    pub fn matches(&self, mirror: &str, account: &str, folder: &str) -> bool {
+        [mirror, account, folder].iter().zip(&self.parts).all(|(x, p)| p == "*" || p == x)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Approval {
+    pub by: String,
+    pub date: String,
+    pub map_sha256: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct MailLimits {
+    pub max_mails: u64,
+    pub max_bytes: u64,
+    pub max_original_bytes: u64,
+    pub max_open_uploads: u64,
+    pub report_max_age_h: u64,
+    pub drift_percent: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct MailTarget {
+    pub server: String,
+    pub tenant: String,
+    pub token_file: PathBuf,
+    pub ticket_param: Option<String>,
+}
+
+/// A checked mail configuration with defaults resolved.
+#[derive(Clone, Debug)]
+pub struct MailConfig {
+    pub target: MailTarget,
+    pub source: MailSource,
+    pub include: Include,
+    pub map: Vec<MapLine>,
+    pub approval: Approval,
+    pub state_dir: PathBuf,
+    pub report_dir: PathBuf,
+    pub limits: MailLimits,
+}
+
+/// A plain file name: not empty, no `/`, not `.` or `..`.
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && !s.contains('/') && s != "." && s != ".." && !s.contains('\0')
+}
+
+/// Reads and checks a mail configuration.
+pub fn load_mail(file: &Path, home: &Path) -> Result<MailConfig, Fail> {
+    let text = std::fs::read_to_string(file).map_err(|_| invalid("(file)"))?;
+    parse_mail(&text, home)
+}
+
+/// Checks a mail configuration given as YAML text.
+pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
+    let v: Value = serde_yaml_ng::from_str(text).map_err(|_| invalid("(syntax)"))?;
+    let root = Node::of(&v, "")?;
+    root.allow(&[
+        "version",
+        "kind",
+        "target",
+        "source",
+        "include",
+        "map",
+        "approval",
+        "state_dir",
+        "report_dir",
+        "limits",
+    ])?;
+    match root.req("version")? {
+        Value::Number(n) if n.as_u64() == Some(1) => {}
+        _ => return Err(invalid("version")),
+    }
+    if root.str_req("kind")? != "mail" {
+        return Err(invalid("kind"));
+    }
+
+    let t = root.node("target")?.ok_or_else(|| invalid("target"))?;
+    t.allow(&["server", "tenant", "token_file", "ticket_param"])?;
+    let (server, tenant, token_file, ticket_param) = target_common(
+        &t,
+        home,
+        &["mailbox", "room", "filename", "folder", "flags", "receivedAt", "base64", "stripped", "parts"],
+    )?;
+
+    let s = root.node("source")?.ok_or_else(|| invalid("source"))?;
+    s.allow(&[
+        "form",
+        "mirrors",
+        "original",
+        "metadata",
+        "flags_pointer",
+        "received_at_pointers",
+        "no_date",
+        "archive_pdf",
+        "archive_meta",
+    ])?;
+    if s.str_req("form")? != "mirror" {
+        return Err(invalid("source.form"));
+    }
+    let mut mirrors: Vec<Mirror> = Vec::new();
+    match s.req("mirrors")? {
+        Value::Sequence(seq) if !seq.is_empty() => {
+            for (i, e) in seq.iter().enumerate() {
+                let n = Node::of(e, &format!("source.mirrors[{i}]"))?;
+                n.allow(&["name", "dir"])?;
+                let name = n.str_req("name")?;
+                if !plain_name(&name) || name == "*" || mirrors.iter().any(|m| m.name == name) {
+                    return Err(invalid(&n.key("name")));
+                }
+                let dir = expand(&n.str_req("dir")?, home);
+                if !dir.is_absolute() {
+                    return Err(invalid(&n.key("dir")));
+                }
+                mirrors.push(Mirror { name, dir });
+            }
+        }
+        _ => return Err(invalid("source.mirrors")),
+    }
+    let original = s.str_opt("original")?.unwrap_or_else(|| "original.eml".to_string());
+    if !plain_name(&original) {
+        return Err(invalid("source.original"));
+    }
+    let metadata = s.str_opt("metadata")?.unwrap_or_else(|| "metadata.json".to_string());
+    if !plain_name(&metadata) || metadata == original {
+        return Err(invalid("source.metadata"));
+    }
+    let flags_pointer = match s.get("flags_pointer") {
+        None => "/maildir_flags".to_string(),
+        Some(Value::String(p)) if is_pointer(p) => p.clone(),
+        Some(_) => return Err(invalid("source.flags_pointer")),
+    };
+    let mut received_at_pointers = Vec::new();
+    if let Some(v) = s.get("received_at_pointers") {
+        let seq = v.as_sequence().ok_or_else(|| invalid("source.received_at_pointers"))?;
+        for (i, e) in seq.iter().enumerate() {
+            let p = e
+                .as_str()
+                .filter(|p| !p.is_empty() && is_pointer(p))
+                .ok_or_else(|| invalid(&format!("source.received_at_pointers[{i}]")))?;
+            received_at_pointers.push(p.to_string());
+        }
+    }
+    let archive_pdf = match s.str_opt("archive_pdf")? {
+        None => {
+            if s.get("archive_meta").is_some() {
+                return Err(invalid("source.archive_meta"));
+            }
+            None
+        }
+        Some(file) => {
+            if !plain_name(&file) || file == original || file == metadata {
+                return Err(invalid("source.archive_pdf"));
+            }
+            let mut a = ArchivePdf { file, ..Default::default() };
+            if let Some(m) = s.node("archive_meta")? {
+                m.allow(&["tool", "tool_version", "pdf_a"])?;
+                for (k, slot) in [("tool", &mut a.tool), ("tool_version", &mut a.tool_version), ("pdf_a", &mut a.pdf_a)] {
+                    let v = m.str_opt(k)?;
+                    if v.as_ref().is_some_and(|x| x.len() > 200 || x.chars().any(char::is_control)) {
+                        return Err(invalid(&m.key(k)));
+                    }
+                    *slot = v;
+                }
+            }
+            Some(a)
+        }
+    };
+    let no_date = match s.str_opt("no_date")?.as_deref() {
+        None | Some("skip") => NoDate::Skip,
+        Some("mtime") => NoDate::Mtime,
+        Some(_) => return Err(invalid("source.no_date")),
+    };
+
+    let mut include = Include::default();
+    if let Some(n) = root.node("include")? {
+        n.allow(&["trash", "junk", "drafts"])?;
+        let flag = |k: &str| -> Result<bool, Fail> {
+            match n.get(k) {
+                None => Ok(false),
+                Some(Value::Bool(b)) => Ok(*b),
+                Some(_) => Err(invalid(&n.key(k))),
+            }
+        };
+        include = Include {
+            trash: flag("trash")?,
+            junk: flag("junk")?,
+            drafts: flag("drafts")?,
+        };
+    }
+
+    let mut map = Vec::new();
+    match root.req("map")? {
+        Value::Sequence(seq) => {
+            for (i, e) in seq.iter().enumerate() {
+                let n = Node::of(e, &format!("map[{i}]"))?;
+                n.allow(&["source", "mailbox", "folder", "kind", "skip"])?;
+                let src = n.str_req("source")?;
+                let parts: Vec<&str> = src.split('/').collect();
+                if parts.len() != 3 || parts.iter().any(|p| !plain_name(p)) {
+                    return Err(invalid(&n.key("source")));
+                }
+                let skip = n.str_opt("skip")?;
+                let mailbox = n.str_opt("mailbox")?;
+                let folder = n.str_opt("folder")?;
+                let kind = n.str_opt("kind")?;
+                if skip.is_some() {
+                    // a skip line names nothing else
+                    for (k, present) in [("mailbox", mailbox.is_some()), ("folder", folder.is_some()), ("kind", kind.is_some())] {
+                        if present {
+                            return Err(invalid(&n.key(k)));
+                        }
+                    }
+                } else {
+                    match &mailbox {
+                        Some(m) if is_uuid(m) => {}
+                        _ => return Err(invalid(&n.key("mailbox"))),
+                    }
+                }
+                let kind = kind.unwrap_or_else(|| "normal".to_string());
+                if !["normal", "trash", "junk", "drafts"].contains(&kind.as_str()) {
+                    return Err(invalid(&n.key("kind")));
+                }
+                if folder.as_deref().is_some_and(|f| f.chars().any(char::is_control)) {
+                    return Err(invalid(&n.key("folder")));
+                }
+                map.push(MapLine {
+                    index: i,
+                    parts: [parts[0].to_string(), parts[1].to_string(), parts[2].to_string()],
+                    mailbox,
+                    folder,
+                    kind,
+                    skip,
+                });
+            }
+        }
+        _ => return Err(invalid("map")),
+    }
+
+    let mut approval = Approval::default();
+    if let Some(n) = root.node("approval")? {
+        n.allow(&["by", "date", "map_sha256"])?;
+        // empty strings are allowed here: they mean "not approved yet"
+        let text = |k: &str| -> Result<String, Fail> {
+            match n.get(k) {
+                None => Ok(String::new()),
+                Some(Value::String(x)) => Ok(x.trim().to_string()),
+                Some(_) => Err(invalid(&n.key(k))),
+            }
+        };
+        approval = Approval {
+            by: text("by")?,
+            date: text("date")?,
+            map_sha256: text("map_sha256")?.to_ascii_lowercase(),
+        };
+    }
+
+    let (state_dir, report_dir) = out_dirs(&root, home, &tenant)?;
+
+    let mut limits = MailLimits {
+        max_mails: 0,
+        max_bytes: 0,
+        max_original_bytes: MAIL_ORIGINAL_LIMIT,
+        max_open_uploads: 80,
+        report_max_age_h: 12,
+        drift_percent: 5,
+    };
+    if let Some(l) = root.node("limits")? {
+        l.allow(&[
+            "max_mails",
+            "max_bytes",
+            "max_original_bytes",
+            "max_open_uploads",
+            "report_max_age_h",
+            "drift_percent",
+        ])?;
+        if let Some(x) = l.u64_opt("max_mails")? {
+            limits.max_mails = x;
+        }
+        if let Some(x) = l.u64_opt("max_bytes")? {
+            limits.max_bytes = x;
+        }
+        if let Some(x) = l.u64_opt("max_original_bytes")? {
+            if x == 0 || x > MAIL_ORIGINAL_LIMIT {
+                return Err(invalid("limits.max_original_bytes"));
+            }
+            limits.max_original_bytes = x;
+        }
+        if let Some(x) = l.u64_opt("max_open_uploads")? {
+            if x == 0 || x > 95 {
+                return Err(invalid("limits.max_open_uploads"));
+            }
+            limits.max_open_uploads = x;
+        }
+        if let Some(x) = l.u64_opt("report_max_age_h")? {
+            if x == 0 {
+                return Err(invalid("limits.report_max_age_h"));
+            }
+            limits.report_max_age_h = x;
+        }
+        if let Some(x) = l.u64_opt("drift_percent")? {
+            if x > 100 {
+                return Err(invalid("limits.drift_percent"));
+            }
+            limits.drift_percent = x;
+        }
+    }
+
+    Ok(MailConfig {
+        target: MailTarget {
+            server,
+            tenant,
+            token_file,
+            ticket_param,
+        },
+        source: MailSource {
+            mirrors,
+            original,
+            metadata,
+            flags_pointer,
+            received_at_pointers,
+            no_date,
+            archive_pdf,
+        },
+        include,
+        map,
+        approval,
+        state_dir,
+        report_dir,
+        limits,
+    })
+}
+
+impl MailConfig {
+    /// The parts that decide what goes where and how, as JSON with sorted keys: mirror names in
+    /// order of rank, `source.no_date`, the metadata pointers, `include` and `map`.
+    pub fn mapping_canonical(&self) -> Json {
+        let map: Vec<Json> = self
+            .map
+            .iter()
+            .map(|l| json!({"source": l.source(), "mailbox": l.mailbox, "folder": l.folder, "kind": l.kind, "skip": l.skip}))
+            .collect();
+        json!({
+            "mirrors": self.source.mirrors.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+            "no_date": self.source.no_date.label(),
+            "flags_pointer": self.source.flags_pointer,
+            "received_at_pointers": self.source.received_at_pointers,
+            "include": {"trash": self.include.trash, "junk": self.include.junk, "drafts": self.include.drafts},
+            "map": map,
+        })
+    }
+
+    /// `map_sha256`: SHA-256 over [`MailConfig::mapping_canonical`].
+    pub fn map_sha256(&self) -> String {
+        let s = serde_json::to_string(&self.mapping_canonical()).unwrap_or_default();
+        hex(&Sha256::digest(s.as_bytes()))
+    }
+
+    /// The configuration as JSON with resolved defaults, without the run limits
+    /// (`limits.max_mails`, `limits.max_bytes`) and without `approval`; keys are sorted.
+    pub fn canonical(&self) -> Json {
+        let t = &self.target;
+        json!({
+            "version": 1,
+            "kind": "mail",
+            "target": {"server": t.server, "tenant": t.tenant, "token_file": t.token_file.to_string_lossy(), "ticket_param": t.ticket_param},
+            "source": {
+                "form": "mirror",
+                "mirrors": self.source.mirrors.iter().map(|m| json!({"name": m.name, "dir": m.dir.to_string_lossy()})).collect::<Vec<_>>(),
+                "original": self.source.original,
+                "metadata": self.source.metadata,
+                "archive_pdf": self.source.archive_pdf.as_ref().map(|a| json!({
+                    "file": a.file, "tool": a.tool, "tool_version": a.tool_version, "pdf_a": a.pdf_a,
+                })),
+            },
+            "mapping": self.mapping_canonical(),
+            "state_dir": self.state_dir.to_string_lossy(),
+            "report_dir": self.report_dir.to_string_lossy(),
+            "limits": {
+                "max_original_bytes": self.limits.max_original_bytes,
+                "max_open_uploads": self.limits.max_open_uploads,
+                "report_max_age_h": self.limits.report_max_age_h,
+                "drift_percent": self.limits.drift_percent,
+            },
+        })
+    }
+
+    /// `config_sha256`: SHA-256 over [`MailConfig::canonical`].
     pub fn sha256(&self) -> String {
         let s = serde_json::to_string(&self.canonical()).unwrap_or_default();
         hex(&Sha256::digest(s.as_bytes()))

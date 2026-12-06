@@ -146,6 +146,22 @@ pub struct Fake {
     pub tickets: BTreeMap<String, (String, usize, bool)>,
     /// Name under which `dms:import` takes a ticket.
     pub ticket_param: String,
+    /// Mails created through `mail:import`, in order.
+    pub mail_order: Vec<String>,
+    /// The bytes behind each pickup ticket.
+    pub ticket_data: BTreeMap<String, Vec<u8>>,
+    /// SHA-256 of the original of each mail created through `mail:import`.
+    pub mail_sha: BTreeMap<String, String>,
+    /// Archive PDFs stored through `mail:storeArchivePdf`: mail id → archive PDF id.
+    pub archive_pdfs: BTreeMap<String, String>,
+}
+
+/// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
+/// its `X-Variant:` lines (so two variants of the same mail differ in bytes, not in key).
+pub fn fake_mail_key(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let kept: Vec<&str> = text.split_inclusive('\n').filter(|l| !l.starts_with("X-Variant:")).collect();
+    format!("mailv2:{}", sha(kept.concat().as_bytes()))
 }
 
 pub struct Mock {
@@ -224,7 +240,7 @@ impl Mock {
             modules: json!([
                 module("base", &[]),
                 module("dms", &["import", "render", "createScanSource"]),
-                module("mail", &["import"])
+                module("mail", &["import", "storeArchivePdf"])
             ]),
             v011: true,
             delete: false,
@@ -247,6 +263,10 @@ impl Mock {
             sessions: BTreeMap::new(),
             tickets: BTreeMap::new(),
             ticket_param: "ticket".into(),
+            mail_order: Vec::new(),
+            ticket_data: BTreeMap::new(),
+            mail_sha: BTreeMap::new(),
+            archive_pdfs: BTreeMap::new(),
         };
         Mock {
             fake: RefCell::new(fake),
@@ -302,6 +322,35 @@ impl Mock {
                 }
             }
         }
+    }
+
+    /// Adds a mailbox (`mail:Mailbox`) living in `room`.
+    pub fn add_mailbox(&self, id: &str, room: &str) {
+        let obj = object_view(
+            id,
+            room,
+            "mail:Mailbox",
+            "mailbox",
+            json!({"name": "mailbox", "room": room}),
+            Value::Null,
+            json!([]),
+        );
+        self.fake.borrow_mut().objects.insert(id.to_string(), obj);
+    }
+
+    /// Adds a mail (`mail:Mail`) with this key in `room` (as if it had been imported before).
+    pub fn add_mail(&self, id: &str, room: &str, content_hash: Option<&str>) {
+        let attrs = match content_hash {
+            Some(h) => json!({"contentHash": h, "title": "mail"}),
+            None => json!({"title": "mail"}),
+        };
+        let obj = object_view(id, room, "mail:Mail", "mail", attrs, Value::Null, json!([]));
+        self.fake.borrow_mut().objects.insert(id.to_string(), obj);
+    }
+
+    /// Mails created by `mail:import`, in order.
+    pub fn created_mails(&self) -> Vec<String> {
+        self.fake.borrow().mail_order.clone()
     }
 
     /// Documents created by `dms:import`.
@@ -569,6 +618,14 @@ impl Fake {
                 let fp = String::from_utf8_lossy(&req.body).into_owned();
                 self.idem(req, "op:dms:render", &fp, move |f| f.dms_render(&body))
             }
+            ("POST", ["v1", "modules", "mail", "ops", "import"]) => {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                self.idem(req, "op:mail:import", &fp, move |f| f.mail_import(&body))
+            }
+            ("POST", ["v1", "modules", "mail", "ops", "storeArchivePdf"]) => {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                self.idem(req, "op:mail:storeArchivePdf", &fp, move |f| f.store_archive_pdf(&body))
+            }
             ("POST", ["v1", "modules", ..]) => error_response(404, "module.unknown_operation", json!({})),
             ("GET", ["v1", "objects", id]) => {
                 if self.unreadable.contains(*id) {
@@ -705,11 +762,158 @@ impl Fake {
         }
     }
 
+    /// `mail:import`: the original from an upload handle (or ticket), duplicates by key per room,
+    /// `mail.no_date` without `Date`, `Received` and `receivedAt`.
+    fn mail_import(&mut self, body: &Value) -> Response {
+        let mailbox = body["mailbox"].as_str().unwrap_or("").to_string();
+        let room = match self.objects.get(&mailbox) {
+            Some(o) if o["types"][0]["type"] == "mail:Mailbox" && !self.unreadable.contains(&mailbox) => o["room"].as_str().unwrap_or("").to_string(),
+            _ => return error_response(404, "mail.not_a_mailbox", json!({})),
+        };
+        let (handle, data, ticket) = if self.v012 {
+            let Some(t) = body[self.ticket_param.as_str()].as_str().filter(|_| body.get("upload").is_none()) else {
+                return error_response(400, "mail.bad_params", json!({}));
+            };
+            match self.tickets.get(t) {
+                Some((_, _, false)) => {}
+                _ => return error_response(409, "ticket.invalid", json!({})),
+            }
+            let Some(data) = self.ticket_data.get(t).cloned() else {
+                return error_response(409, "ticket.invalid", json!({}));
+            };
+            (t.to_string(), data, true)
+        } else {
+            let Some(upl) = body["upload"].as_str() else {
+                return error_response(400, "mail.bad_params", json!({}));
+            };
+            let Some(u) = self.uploads.get(upl).cloned() else {
+                return error_response(404, "upload.not_found", json!({}));
+            };
+            match u.state.as_str() {
+                "complete" => {}
+                "consumed" => return error_response(409, "upload.consumed", json!({})),
+                "expired" => return error_response(410, "upload.expired", json!({})),
+                _ => return error_response(409, "upload.incomplete", json!({})),
+            }
+            (upl.to_string(), u.data.clone().unwrap_or_default(), false)
+        };
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let has_date = text.lines().any(|l| l.starts_with("Date:") || l.starts_with("Received:"));
+        if !has_date && body.get("receivedAt").is_none() {
+            return error_response(422, "mail.no_date", json!({}));
+        }
+        if !text.contains("Subject:") {
+            return error_response(422, "mail.unparsable", json!({}));
+        }
+        let key = fake_mail_key(&data);
+        let same: Vec<(String, String)> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o["types"][0]["type"] == "mail:Mail" && o["parts"][0]["attributes"]["contentHash"] == key.as_str())
+            .map(|(id, o)| (id.clone(), o["room"].as_str().unwrap_or("").to_string()))
+            .collect();
+        if let Some((existing, _)) = same.iter().find(|(_, r)| *r == room) {
+            return error_response(409, "mail.duplicate", json!({"existing": existing}));
+        }
+        let id = self.id("doc");
+        let attrs = json!({"contentHash": key, "title": "mail", "folder": body["folder"], "flags": body["flags"], "receivedAt": body["receivedAt"]});
+        let view = object_view(&id, &room, "mail:Mail", "mail", attrs, Value::Null, json!([]));
+        self.objects.insert(id.clone(), view);
+        self.mail_order.push(id.clone());
+        self.mail_sha.insert(id.clone(), sha(&data));
+        if ticket {
+            if let Some(x) = self.tickets.get_mut(&handle) {
+                x.2 = true;
+            }
+        } else if let Some(x) = self.uploads.get_mut(&handle) {
+            x.state = "consumed".into();
+        }
+        let warnings = if text.contains("X-Warn:") {
+            json!([{"error_id": "mail.address_dropped", "params": {"address": "MARKER-PARAM"}}])
+        } else {
+            json!([])
+        };
+        json_response(
+            200,
+            json!({"mail": id, "attachments": [], "embedded": [], "duplicateOf": same.first().map(|(i, _)| i.clone()), "warnings": warnings}),
+        )
+    }
+
+    /// `mail:storeArchivePdf`: the PDF from an upload handle (or ticket) for a mail without an
+    /// archive PDF; the mail's original must have the given SHA-256.
+    fn store_archive_pdf(&mut self, body: &Value) -> Response {
+        let id = body["id"].as_str().unwrap_or("").to_string();
+        if body["status"] != "done" || body["mediaType"] != "application/pdf" || !body["sha256"].is_string() {
+            return error_response(400, "mail.bad_params", json!({}));
+        }
+        if crate::api::version_triple(&self.version).is_none_or(|t| t < (0, 11, 1)) {
+            return error_response(409, "mail.kernel_too_old", json!({}));
+        }
+        let room = match self.objects.get(&id) {
+            Some(o) if o["types"][0]["type"] == "mail:Mail" && !self.unreadable.contains(&id) => o["room"].as_str().unwrap_or("").to_string(),
+            _ => return error_response(404, "object.not_found", json!({})),
+        };
+        let archived = self.objects[&id]["parts"][0]["attributes"].get("archivePdfAt").is_some_and(|v| !v.is_null());
+        if archived {
+            return error_response(409, "mail.not_waiting", json!({}));
+        }
+        if let Some(want) = self.mail_sha.get(&id)
+            && body["sha256"].as_str() != Some(want.as_str())
+        {
+            return error_response(409, "mail.content_changed", json!({}));
+        }
+        let (handle, data, ticket) = if self.v012 {
+            let Some(t) = body[self.ticket_param.as_str()].as_str().filter(|_| body.get("upload").is_none()) else {
+                return error_response(400, "mail.bad_params", json!({}));
+            };
+            match (self.tickets.get(t), self.ticket_data.get(t)) {
+                (Some((_, _, false)), Some(d)) => (t.to_string(), d.clone(), true),
+                _ => return error_response(409, "ticket.invalid", json!({})),
+            }
+        } else {
+            let Some(upl) = body["upload"].as_str() else {
+                return error_response(400, "mail.bad_params", json!({}));
+            };
+            let Some(u) = self.uploads.get(upl).cloned() else {
+                return error_response(404, "upload.not_found", json!({}));
+            };
+            match u.state.as_str() {
+                "complete" => {}
+                "consumed" => return error_response(409, "upload.consumed", json!({})),
+                "expired" => return error_response(410, "upload.expired", json!({})),
+                _ => return error_response(409, "upload.incomplete", json!({})),
+            }
+            (upl.to_string(), u.data.clone().unwrap_or_default(), false)
+        };
+        if data.len() > 16 * 1024 * 1024 {
+            return error_response(413, "mail.too_large", json!({}));
+        }
+        if !data.starts_with(b"%PDF-") {
+            return error_response(422, "mail.not_a_pdf", json!({}));
+        }
+        let pdf = self.id("doc");
+        let view = object_view(&pdf, &room, "mail:ArchivePdf", "archive", json!({"title": "archive"}), Value::Null, json!([]));
+        self.objects.insert(pdf.clone(), view);
+        if let Some(o) = self.objects.get_mut(&id) {
+            o["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-01-31T10:00:00Z");
+        }
+        self.archive_pdfs.insert(id.clone(), pdf.clone());
+        if ticket {
+            if let Some(x) = self.tickets.get_mut(&handle) {
+                x.2 = true;
+            }
+        } else if let Some(x) = self.uploads.get_mut(&handle) {
+            x.state = "consumed".into();
+        }
+        json_response(200, json!({"mail": id, "archivePdf": pdf, "replaced": 0}))
+    }
+
     /// A new pickup ticket for stored bytes: `{sha256, size, ticket}`.
     fn ticket_for(&mut self, data: &[u8]) -> Response {
         let t = self.id("tk_");
         let h = sha(data);
         self.tickets.insert(t.clone(), (h.clone(), data.len(), false));
+        self.ticket_data.insert(t.clone(), data.to_vec());
         json_response(200, json!({"sha256": h, "size": data.len(), "ticket": t}))
     }
 

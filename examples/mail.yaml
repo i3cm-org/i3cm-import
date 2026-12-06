@@ -1,0 +1,49 @@
+# Example configuration for `i3cm-import mail` (all names, addresses and ids are invented).
+version: 1
+kind: mail
+target:
+  server: http://core.example:8090
+  tenant: example-mail
+  token_file: ~/.config/i3cm-import/mail.token
+  # needed only when the kernel uses upload tickets: the name under which mail:import takes one
+  # ticket_param: ticket
+source:
+  form: mirror
+  # in rank order: for the same mail in several mirrors the first one wins
+  mirrors:
+    - { name: current, dir: /srv/mail-mirror/current }
+    - { name: older, dir: /srv/mail-mirror/older }
+  original: original.eml
+  metadata: metadata.json
+  flags_pointer: /maildir_flags
+  received_at_pointers: [/received_at]
+  # mails without Date and Received: skip (rejected) or mtime (sent again with the file time)
+  no_date: skip
+  # optional: carry the archive PDF beside each original over after the import
+  # archive_pdf: archive-copy.pdf
+  # archive_meta: { tool: example-archiver, tool_version: "2.0", pdf_a: PDF/A-2b }
+include:
+  trash: false
+  junk: false
+  drafts: false
+map:
+  # <mirror>/<account>/<folder>; `*` matches one level; the line with the fewest `*` wins
+  - { source: "*/alice/INBOX", mailbox: 00000000-0000-4000-8000-0000000000a1 }
+  - { source: "*/alice/OUTBOX", mailbox: 00000000-0000-4000-8000-0000000000a1, folder: Sent }
+  - { source: "*/alice/DRAFT", mailbox: 00000000-0000-4000-8000-0000000000a1, kind: drafts }
+  - { source: "current/bob/*", mailbox: 00000000-0000-4000-8000-0000000000b1 }
+  - { source: "older/carol/*", skip: "account closed, not imported" }
+# set after reading the mapping table of `mail simulate`; map_sha256 is the value shown there
+approval:
+  by: ""
+  date: ""
+  map_sha256: ""
+state_dir: ~/.local/share/i3cm-import/example-mail/state
+report_dir: ~/.local/share/i3cm-import/example-mail/reports
+limits:
+  max_mails: 0
+  max_bytes: 0
+  max_original_bytes: 16777216
+  max_open_uploads: 80
+  report_max_age_h: 12
+  drift_percent: 5
