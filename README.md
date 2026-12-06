@@ -1,5 +1,7 @@
 # i3cm-import
 
+Due to limitations in my Claude plan, this repo contains only spec and decisions, implementation will be delivered soon.
+
 Import tools for i3cm: bring existing holdings into i3cm rooms.
 
 **Version 0.1 covers scans:** files from directory trees are uploaded into a scan source of the
