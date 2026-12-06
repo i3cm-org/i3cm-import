@@ -1,6 +1,6 @@
 # i3cm-import
 
-Due to limitations in my Claude plan, this repo contains only spec and decisions, implementation will be delivered soon.
+Due to limitations in my Claude plan, work on the next milestone is paused: this repo contains the current implementation plus the spec and decisions for the next milestone; its implementation will be delivered soon.
 
 Import tools for i3cm: bring existing holdings into i3cm rooms.
 
