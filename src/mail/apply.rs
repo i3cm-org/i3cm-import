@@ -108,8 +108,22 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         return Err(Fail::new("apply.report_errors").at("snapshot"));
     }
     // drift
-    let new_report = rep.pointer("/counts/new").and_then(Value::as_u64).unwrap_or(0);
-    let new_now = c.items.iter().filter(|i| matches!(i.status, Status::New { .. })).count() as u64;
+    // with --upload-all the predicted duplicates are work of the run too: they count on both sides,
+    // so that duplicates imported by an earlier chunk of the same report do not look like drift
+    let dup_report = |k: &str| rep.pointer(&format!("/counts/{k}")).and_then(Value::as_u64).unwrap_or(0);
+    let mut new_report = dup_report("new");
+    if opts.upload_all {
+        new_report += dup_report("duplicate_source") + dup_report("duplicate_mailbox");
+    }
+    let new_now = c
+        .items
+        .iter()
+        .filter(|i| match i.status {
+            Status::New { .. } => true,
+            Status::DuplicateSource | Status::DuplicateMailbox => opts.upload_all,
+            _ => false,
+        })
+        .count() as u64;
     let done = state.done_since(&rfc3339(rep_at))?;
     let actual = new_now + done;
     let allowed = if new_report == 0 {
@@ -265,6 +279,13 @@ impl Run<'_> {
         if e.stage == "imported" || e.stage == "text" {
             return Ok(());
         }
+        // the path of this walk is the one read (and dropped from the hash cache when it changed)
+        let current = it.dir.original.to_string_lossy().into_owned();
+        if e.path != current {
+            e.path = current;
+            e.path_hash = it.path_hash.clone();
+            self.core.save(&mut e)?;
+        }
         if it.status == Status::Rejected {
             e.import_result = None;
             e.error_id = None;
@@ -372,9 +393,16 @@ impl Run<'_> {
                     self.existing(e, err.param("existing"))?;
                     return Ok(Next::Done);
                 }
-                // two imports of the same mail at once: the other one won
+                // two imports of the same mail at once: the other one won. Booked as existing only
+                // when the mail is found in the mailbox's room by its key; else the entry stays open
+                // and the next run uploads and imports it again (then `mail.duplicate` names it)
                 Err(err) if err.is("integrity.not_unique") => {
-                    self.existing(e, None)?;
+                    if let Some(id) = self.repull(it)? {
+                        self.existing(e, Some(id))?;
+                    } else {
+                        self.core.discard(e, "not_unique")?;
+                        self.core.open(e, &err)?;
+                    }
                     return Ok(Next::Done);
                 }
                 Err(err) if err.is("mail.no_date") => {
@@ -478,6 +506,12 @@ impl Run<'_> {
                     e.detail = None;
                     e.done_at = None;
                 }
+                // the path of this walk is the one read
+                let current = path.to_string_lossy().into_owned();
+                if e.path != current {
+                    e.path_hash = crate::paths::path_hash(&self.core.state.salt, &path);
+                    e.path = current;
+                }
                 // a file changed before its upload began is taken as it is now
                 if e.stage == "seen" && e.upload_id.is_none() && e.sha256 != sha {
                     e.sha256 = sha.clone();
@@ -503,11 +537,7 @@ impl Run<'_> {
         if !created_now && e.stage == "seen" && e.upload_id.is_none() {
             match self.api.get_object(&mail_id) {
                 Ok(o) => {
-                    let has = o
-                        .get("parts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|ps| ps.iter().any(|p| p.pointer("/attributes/archivePdfAt").is_some_and(|v| !v.is_null())));
-                    if has {
+                    if has_archive_pdf(&o) {
                         return self.arc_existing(&mut e);
                     }
                 }
@@ -583,8 +613,24 @@ impl Run<'_> {
                             self.ar.stored += 1;
                             return Ok(());
                         }
-                        // archived already (or its tries are over): nothing to carry over
-                        Err(err) if err.is("mail.not_waiting") => return self.arc_existing(e),
+                        // archived already, or its tries are over: only an archive PDF in the target
+                        // counts as existing; otherwise the archive PDF is rejected (and tried again
+                        // with --retry-rejected)
+                        Err(err) if err.is("mail.not_waiting") => {
+                            let archived = match self.api.get_object(mail_id) {
+                                Ok(o) => has_archive_pdf(&o),
+                                Err(x) => {
+                                    if let Some(s) = Core::fatal(&x) {
+                                        return Err(s);
+                                    }
+                                    false
+                                }
+                            };
+                            if archived {
+                                return self.arc_existing(e);
+                            }
+                            return self.arc.as_mut().expect("archive core").reject(e, &err);
+                        }
                         // the step cannot work in this run at all; the mails go on
                         Err(err) if err.is("mail.kernel_too_old") || err.is("mail.not_archiver") => {
                             arc.log("WARN", "archive_stopped", e, Some(&err));
@@ -655,4 +701,11 @@ enum Next {
     Done,
     /// The upload is gone: look in the target, else upload once more.
     Gone,
+}
+
+/// Whether a mail object has an archive PDF (`archivePdfAt` set on one of its parts).
+fn has_archive_pdf(o: &Value) -> bool {
+    o.get("parts")
+        .and_then(Value::as_array)
+        .is_some_and(|ps| ps.iter().any(|p| p.pointer("/attributes/archivePdfAt").is_some_and(|v| !v.is_null())))
 }

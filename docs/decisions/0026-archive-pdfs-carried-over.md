@@ -22,7 +22,8 @@ it, an archiving worker renders every imported mail again.
    replaced.
 3. Each archive PDF is an entry of its own in the state (`<sha256>|<mailbox>|archive`), with the same
    upload, resume and idempotency rules as a mail. Archive entries do not count for the drift rule.
-4. `mail.not_waiting` is booked as `existing`. `mail.kernel_too_old` and `mail.not_archiver` stop the
+4. After `mail.not_waiting` the mail is read: it is booked `existing` only when it has an archive PDF
+   (`archivePdfAt`); otherwise the archive PDF is rejected (tried again with `--retry-rejected`). `mail.kernel_too_old` and `mail.not_archiver` stop the
    archive step for the rest of the run, not the run; the step also does not start against a kernel
    older than 0.11.1 or a `mail` module without `storeArchivePdf`. Other refusals reject the archive
    entry; ten in a row stop the step.

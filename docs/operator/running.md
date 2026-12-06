@@ -130,7 +130,9 @@ and reads the content again only when one of them differs. So an `apply` right a
 and a nightly run over a source that barely changed, read only new and changed files. The report
 counts both kinds (`hashing.read`, `hashing.cached`).
 
-- A cached hash is stored only when the file did not change while it was read.
+- A cached hash is stored only when the file did not change while it was read, and not when its
+  modification or change time lies within 2 seconds of now (a change in the same clock tick would
+  keep the stamp).
 - A file the kernel finds changed after the upload (`skipped:changed`) loses its cache row.
 - `--rehash` ignores the cache for one run and reads every file again (the rows are renewed). Use it
   after restoring files with their old times, or when the source lies on a file system that does not
@@ -249,7 +251,8 @@ mapped folders.
    `mail apply --max-mails 20` for the first run into each mailbox, then `mail apply` for the rest.
 
 `apply` checks the approval before it sends any request; then the report rules of `scan`
-(freshness, `config_sha256`, empty `errors`, skipped mails need `--accept-skips`, drift).
+(freshness, `config_sha256`, empty `errors`, skipped mails need `--accept-skips`, drift). With
+`--upload-all` the drift rule counts the predicted duplicates as work on both sides.
 
 | Flag | Effect |
 |---|---|
@@ -257,14 +260,18 @@ mapped folders.
 | `--keys-label TEXT` | `simulate`: a label of the table for the report, for example the version of the producing tool |
 | `--upload-all` | upload predicted duplicates too and leave the decision to the kernel (they come back as `existing`) |
 | `--only ACCOUNT` | work only on the mails of this account (the first level below a mirror); the classification and the drift rule still cover all mapped folders |
-| `--max-mails N`, `--max-bytes N` | bound this run; the first run into a mailbox that has no imported mail yet needs a bound (`apply.first_run_unbounded`) |
+| `--max-mails N`, `--max-bytes N` | bound this run; the first run into a mailbox in which this tool has not created a mail yet needs a bound (`apply.first_run_unbounded`; mails booked as `existing` do not count) |
 | `--archive-only` | import no mail; carry archive PDFs over to mails imported earlier (see [Archive PDFs](#archive-pdfs)); bounded by `--max-mails` / `--max-bytes`; no drift rule and no first-run rule |
 | `--accept-skips`, `--retry-rejected` | as for `scan`; `--retry-rejected` also sends rejected archive PDFs again |
 
 ### Classification
 
 Each mail of a mapped folder gets one status: `skipped:no_original` (metadata without original),
-`skipped:too_large` (over `limits.max_original_bytes`), `skipped:unreadable`; `identical` (the same
+`skipped:too_large` (over `limits.max_original_bytes`), `skipped:unreadable`,
+`skipped:metadata_unreadable` (the metadata file exists but cannot be read, is larger than 4 MiB or is
+not JSON: its flags and received time would be lost for good, so the mail waits; like every skip it
+blocks `apply` unless `--accept-skips` is given); a mail without a metadata file is imported without
+flags and received time and counted as `metadata_absent`; `identical` (the same
 bytes for the same mailbox came earlier in rank order; never uploaded); `known` (imported by an
 earlier run); `rejected` (rejected by an earlier run); and with a key table `duplicate_source` (a mail
 with the same key for the same mailbox came earlier in rank order), `duplicate_mailbox` (the key is in
@@ -286,7 +293,7 @@ module takes it from the headers.
 |---|---|
 | success | `created`, or `duplicate_elsewhere` when the module names `duplicateOf`; warnings are counted, their texts stay in the state |
 | `mail.duplicate` | `existing` with the id of the mail; the upload is discarded |
-| `integrity.not_unique` | `existing` (another import of the same mail won at the same time) |
+| `integrity.not_unique` | another import of the same mail won at the same time: with a key the mail is looked up in the mailbox's room and booked `existing` with its id; otherwise (or not found) the upload is discarded and the mail stays open for the next run, which then gets `mail.duplicate` |
 | `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`. `mtime`: sent once more with the file time of the original as `receivedAt`, counted as `no_date_mtime` |
 | `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.bad_params` | rejected |
 | `mail.not_a_mailbox` | the run stops (exit 3) |
@@ -307,7 +314,9 @@ original, `filename: archive.pdf`, and `tool`, `toolVersion`, `pdfA` from `sourc
 
 - A mail this run did not create is read first; when it already has an archive PDF nothing is
   stored. An archive PDF in the target is never replaced.
-- `mail.not_waiting` counts as `existing`. `mail.content_changed` (the mail's original is another
+- `mail.not_waiting`: the mail is read; it counts as `existing` only when it has an archive PDF
+  (`archivePdfAt`), else the archive PDF is rejected with `mail.not_waiting` (tried again with
+  `--retry-rejected`). `mail.content_changed` (the mail's original is another
   variant), `mail.not_a_pdf`, `mail.too_large` and other refusals reject the archive PDF (exit 1);
   ten in a row stop the archive step.
 - `mail.kernel_too_old` and `mail.not_archiver` stop the archive step for the rest of the run; the
@@ -332,7 +341,7 @@ The count report holds no plain names: `map_sha256`, `prediction` (`keys` or `no
 `target_unhashed`), `lines` (counts per map line), `unmapped` (folders, mails, bytes), `excluded`
 (mails and bytes per `skip`, `trash`, `junk`, `drafts`), `flags` (`set` per flag, `dropped`
 per `raw`, `unknown`, `not_boolean`), `received_at` (`from_metadata`, `left_to_module`,
-`unparsable`), `metadata_unreadable`, `hashing`, `archive_pdf` (when configured), and with keys `keys` (`sha256`, `rows`, `matched`,
+`unparsable`), `metadata_unreadable`, `metadata_absent`, `hashing`, `archive_pdf` (when configured), and with keys `keys` (`sha256`, `rows`, `matched`,
 `label`), `key_errors` (per error id) and `key_stale`. `entries` carry `path_hash`, `sha256`, `line`
 and `status`. Without a key table the duplicate counts are absent rather than 0, and the Markdown form
 says "Duplicates not predicted".
@@ -356,7 +365,7 @@ its output. Only the format is fixed here:
 
 - A line with another number of fields, a non-numeric `size`, or a `sha256` that is neither empty nor
   64 hex digits stops the command with `keys.invalid` and its line number; the line's content is
-  never printed. Empty lines are ignored.
+  never printed. Empty lines are ignored. A table larger than 2 GiB is `keys.invalid` at `(size)`.
 - Lines are matched to messages by the path of the original. A path below a configured
   `source.mirrors[].dir` is compared after that directory is resolved; other paths are compared as
   written. In `simulate` and in `apply` a key is used only when `size` and `sha256` equal the walk;

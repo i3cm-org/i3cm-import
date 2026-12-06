@@ -157,7 +157,11 @@ map:
 
 The approval is bound to `map_sha256`, the SHA-256 over the mapping: the map lines, the `include`
 switches, the mirror names in rank order, `source.no_date`, `source.flags_pointer` and
-`source.received_at_pointers`. Paths, limits and the approval itself are not part of it. `mail
+`source.received_at_pointers`, **and the list of mapped folders as found** (source, line, mailbox,
+target folder, kind). A folder that a line with `*` maps after the approval (a new account, a new
+folder) changes the value, so `apply` stops with `mail.mapping_changed` until the new mapping table is
+approved; a new folder that no line maps does not change it. Paths, limits and the approval itself are
+not part of it. `mail
 simulate` and `mail check` print it, and the mapping table names it.
 
 ## Overlap

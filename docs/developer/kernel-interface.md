@@ -192,7 +192,7 @@ parameter). Before: `GET /v1/objects/{mailbox}` for every mailbox of `map` (type
 |---|---|
 | `{mail, attachments, embedded, duplicateOf, warnings}` | `created`, or `duplicate_elsewhere` when `duplicateOf` is not null; `warnings` counted, kept in the state |
 | `mail.duplicate` | `existing`; `params.existing` names the mail |
-| `integrity.not_unique` | `existing` without id |
+| `integrity.not_unique` | with a key: look in a fresh mail snapshot and book `existing` with the id; else discard the upload and leave the entry open |
 | `mail.no_date` | rejected (`no_date: skip`), or once more with `receivedAt` = file time and the variant `mtime` in the idempotency key (`no_date: mtime`) |
 | upload gone | with a key, look in a fresh mail snapshot; else upload once more, else reject |
 | `mail.not_a_mailbox` | stop (exit 3) |
@@ -212,7 +212,7 @@ Idempotency key: `op_key("mail", tenant, mailbox, sha256 of the PDF, "archive", 
 | Answer | Result |
 |---|---|
 | `{mail, archivePdf, replaced}` | `stored` |
-| `mail.not_waiting` | `existing` (archived already, or its tries are over) |
+| `mail.not_waiting` | read the mail: `existing` when `archivePdfAt` is set, else rejected (`mail.not_waiting`) |
 | `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run; the mails go on |
 | `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, other 4xx | the archive PDF is rejected |
 

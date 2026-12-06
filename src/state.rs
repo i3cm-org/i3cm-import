@@ -298,12 +298,13 @@ impl State {
         Ok(n as u64)
     }
 
-    /// Number of entries in stage `imported` or `text` whose key ends with `suffix`.
+    /// Number of entries whose key ends with `suffix` and whose import created an object
+    /// (`created`, `duplicate_elsewhere`).
     pub fn imported_with_suffix(&self, suffix: &str) -> Result<u64, Fail> {
         let n: i64 = self
             .db
             .query_row(
-                "SELECT COUNT(*) FROM entry WHERE stage IN ('imported', 'text') AND substr(key, -length(?1)) = ?1",
+                "SELECT COUNT(*) FROM entry WHERE stage IN ('imported', 'text') AND import_result IN ('created', 'duplicate_elsewhere') AND substr(key, -length(?1)) = ?1",
                 [suffix],
                 |r| r.get(0),
             )

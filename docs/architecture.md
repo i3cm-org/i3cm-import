@@ -318,12 +318,13 @@ the state, the report writer and the per-entry upload step (`engine::Core`). Wha
   the `map` lines to mailboxes ([operator/configuration.md](operator/configuration.md#map-lines)).
   Only mapped folders are walked to their mail directories and only their files are opened.
   `simulate` writes a mapping table with plain names for the owner of the mail; `apply` needs an
-  approval bound to `map_sha256` ([0014](decisions/0014-mapping-approval-bound-to-hash.md)) and a
+  approval bound to `map_sha256` (the mapping and the mapped folders as found) ([0014](decisions/0014-mapping-approval-bound-to-hash.md)) and a
   bound on the first run into each mailbox.
 - **Entries.** An entry is one original for one mailbox (`<sha256>|<mailbox>`). Byte-identical
   originals for the same mailbox are one entry; the later ones are counted as `identical`.
 - **Duplicates.** Without a key table nothing is predicted: every new original is uploaded and the
-  kernel decides (`mail.duplicate`, `integrity.not_unique` → `existing`). With a key table the tool
+  kernel decides (`mail.duplicate` → `existing`; `integrity.not_unique` → `existing` when the mail is
+  found by its key, else the mail stays open). With a key table the tool
   reads every `mail:Mail` and compares the keys in the mailbox's room
   ([0009](decisions/0009-no-private-code-mail-keys-from-a-table.md)); keys are used only when size
   and SHA-256 of the table equal the walk.

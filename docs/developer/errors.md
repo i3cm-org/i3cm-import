@@ -76,9 +76,11 @@ Notes:
 | Rejected | `rights.denied`, `dms.bad_params`, `mail.bad_params`, `dms.stage_mismatch`, `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.no_content`, `dms.too_many_duplicates`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.no_date`, `upload.too_large`, `module.content_too_large`, `module.timeout` (after one repeat), any other 4xx | the entry (or text) is rejected; ten in a row, or three `rights.denied` in a row, stop the run |
 | Halt | 401, 403, `auth.*`, `upload.bad_token`, `upload.wrong_tenant`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`, `dms.bad_source`, `mail.not_a_mailbox`, `upload.unsupported_kernel`, `upload.param_unknown`, `upload.bad_address`, any other status | stop at once (exit 3) |
 
-The mail commands handle some ids before this classification: `mail.duplicate` and
-`integrity.not_unique` book `existing`; `mail.no_date` is rejected, or repeated once with the file
-time under `source.no_date: mtime`. In the archive step `mail.not_waiting` books `existing`, and
+The mail commands handle some ids before this classification: `mail.duplicate` books `existing`;
+`integrity.not_unique` books `existing` when the mail is found by its key in the mailbox's room, else
+the entry stays open; `mail.no_date` is rejected, or repeated once with the file
+time under `source.no_date: mtime`. In the archive step `mail.not_waiting` books `existing` only when the mail has an archive PDF (else it
+rejects the archive entry), and
 `mail.kernel_too_old` and `mail.not_archiver` stop the archive step only (the mails go on); other
 archive refusals (`mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`) reject the archive
 entry, and ten in a row stop the archive step, not the run.

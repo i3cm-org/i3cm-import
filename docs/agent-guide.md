@@ -105,7 +105,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `apply.text_race` | 3 | Five times in a row a freshly created document already had a text. | Coordinate with the operator of the rendering drones, then start again. |
 | `apply.rejected_in_a_row` | 3 | Ten entries (or three access denials) in a row were rejected. | Clear up the cause from the first error_id in the log. |
 | `apply.first_run_unbounded` | 2 | First mail run into a mailbox without a limit. | Start with a small --max-mails. |
-| `keys.invalid` | 2 | A line of the key table is malformed (the line number is named). | Generate the key table again. |
+| `keys.invalid` | 2 | A line of the key table is malformed (the line number is named), or the table is larger than 2 GiB. | Generate the key table again. |
 | `mail.mapping_not_approved` | 2 | The folder mapping is not approved. | Set approval after the owner's decision. |
 | `mail.mapping_changed` | 2 | The folder mapping differs from the approved one. | Have the changed mapping approved and set approval.map_sha256. |
 | `snapshot.no_room` | report error | A document of the target snapshot has no room. | Report it to the kernel maintainers; the classification cannot be trusted. |

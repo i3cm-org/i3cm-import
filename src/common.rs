@@ -263,10 +263,15 @@ pub(crate) fn hash_cached(env: &Env, state: &State, path: &Path, tally: &mut Has
         return Ok(None);
     };
     tally.read += 1;
-    // only a file that did not change while it was read goes into the cache
+    // only a file that did not change while it was read goes into the cache, and only when its
+    // times are not within 2 seconds of now: a change in the same clock tick would keep its stamp
+    let now_ns = env.clock.now().timestamp_nanos_opt().unwrap_or(i64::MAX);
+    let settled = |t: i64| t.abs_diff(now_ns) > 2_000_000_000;
     if let Ok(m) = f.metadata()
         && Stamp::of(&m) == stamp
         && n == stamp.size
+        && settled(stamp.mtime_ns)
+        && settled(stamp.ctime_ns)
     {
         state.cache_put(&key, &stamp, &h, &crate::log::rfc3339(env.clock.now()))?;
     }

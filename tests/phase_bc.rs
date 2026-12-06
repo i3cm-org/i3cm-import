@@ -147,7 +147,7 @@ limits:
     }
 
     fn map_sha(&self) -> String {
-        parse_mail(&self.text(), &self.root).unwrap().map_sha256()
+        i3cm_import::mail::map_sha256(&self.env(), &self.cfg).unwrap()
     }
 
     /// Sets the approval for the mapping as it is now.
@@ -441,7 +441,10 @@ fn case_43_walk() {
     let c = &h.latest("mail-simulate")["counts"];
     assert_eq!(c["seen"], 4, "{c}");
     assert_eq!(c["new"], 2);
-    assert_eq!(c["skipped"], json!({"too_large": 1, "no_original": 1, "unreadable": 0}));
+    assert_eq!(
+        c["skipped"],
+        json!({"too_large": 1, "no_original": 1, "unreadable": 0, "metadata_unreadable": 0})
+    );
     let rows = h.latest("mail-mapping")["rows"].as_array().unwrap().clone();
     assert!(rows.iter().all(|r| r["source"].as_str().unwrap().starts_with("current/")));
 }
@@ -677,7 +680,8 @@ fn case_51_reports() {
     let md = h.latest_md("mail-mapping");
     assert!(md.contains(&h.map_sha()) && md.contains("current/alice/INBOX"));
     // map_sha256 follows map, include, rank, no_date and the pointers, not the limits
-    let base = h.map_sha();
+    // the configuration part of map_sha256
+    let base = parse_mail(&h.text(), &h.root).unwrap().map_sha256();
     let y = h.yaml(MAP, "");
     for changed in [
         y.replace("folder: Sent", "folder: Gesendet"),
@@ -736,17 +740,60 @@ fn case_55_duplicate_and_not_unique() {
     h.mock.add_mail("00000000-0000-4000-9000-0000000000f1", ROOM_A, Some(&fake_mail_key(&a)));
     h.mock
         .rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::Respond(err(409, "integrity.not_unique"))]).with_body("upl_0002"));
-    assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
+    assert_eq!(approved_run(&h, 10), 1, "{}", h.err.text());
     let ea = h.entry(&a, MB_A);
     assert_eq!(ea.import_result.as_deref(), Some("existing"));
     assert_eq!(ea.object_id.as_deref(), Some("00000000-0000-4000-9000-0000000000f1"));
     assert!(ea.upload_id.is_none() && ea.upload_key.is_none());
+    // not found without a key: open, the upload discarded, tried again by the next run
     let eb = h.entry(&b, MB_A);
-    assert_eq!(eb.import_result.as_deref(), Some("existing"));
-    assert!(eb.object_id.is_none());
+    assert_eq!(eb.stage, "seen");
+    assert_eq!(eb.error_id.as_deref(), Some("integrity.not_unique"));
+    assert!(eb.import_result.is_none());
     let r = h.latest("mail-apply");
-    assert_eq!(r["results"]["existing"], 2);
+    assert_eq!(r["results"]["existing"], 1);
+    assert_eq!(r["results"]["open"], json!({"integrity.not_unique": 1}));
     assert_eq!(r["results"]["orphan_uploads"], 2, "kernel 0.11.0 cannot delete");
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply_n(5), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&b, MB_A).import_result.as_deref(), Some("created"));
+
+    // with a key the mail is looked up in the mailbox's room
+    let h = MH::new();
+    let c = eml("c");
+    let pc = h.mail(&h.cur, "alice/INBOX/2026-01-03_c", &c, None);
+    let keys = h.keys(&[&pc]);
+    let id = "00000000-0000-4000-9000-0000000000f9";
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::Hook(other_import_won)]));
+    h.approve();
+    assert_eq!(h.simulate_keys(&keys, None), 0);
+    let o = ApplyOpts {
+        keys: Some(keys.clone()),
+        max_mails: Some(5),
+        ..Default::default()
+    };
+    assert_eq!(h.apply(o), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&c, MB_A).object_id.as_deref(), Some(id));
+}
+
+/// Another import of the same mail wins at the same time: the mail exists, the answer is
+/// `integrity.not_unique`.
+fn other_import_won(f: &mut i3cm_import::transport::mock::Fake, req: &i3cm_import::transport::Request) -> Option<i3cm_import::transport::Response> {
+    let body: Value = serde_json::from_slice(&req.body).ok()?;
+    let data = f.uploads.get(body["upload"].as_str()?)?.data.clone()?;
+    let view = i3cm_import::transport::mock::object_view(
+        "00000000-0000-4000-9000-0000000000f9",
+        ROOM_A,
+        "mail:Mail",
+        "mail",
+        json!({"contentHash": fake_mail_key(&data)}),
+        Value::Null,
+        json!([]),
+    );
+    f.objects.insert("00000000-0000-4000-9000-0000000000f9".into(), view);
+    Some(i3cm_import::transport::mock::error_response(409, "integrity.not_unique", json!({})))
 }
 
 // ---------------------------------------------------------------- 56
@@ -1175,4 +1222,140 @@ fn archive_not_archiver_stops_only_the_step() {
     assert_eq!(res["created"], 3);
     assert_eq!(res["archive"]["stopped"], "mail.not_archiver");
     assert_eq!(h.stores().len(), 1);
+}
+
+// ---------------------------------------------------------------- review fixes
+
+#[test]
+fn unreadable_metadata_is_a_skip_absent_metadata_is_counted() {
+    let h = MH::new();
+    let a = eml("a");
+    let pa = h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a, None);
+    std::fs::write(pa.parent().unwrap().join("metadata.json"), b"{ not json").unwrap();
+    h.mail(&h.cur, "alice/INBOX/2026-01-02_b", &eml("b"), None);
+    h.mail(&h.cur, "alice/INBOX/2026-01-03_c", &eml("c"), Some(&meta(&["seen"])));
+    assert_eq!(h.simulate(), 0);
+    let r = h.latest("mail-simulate");
+    assert_eq!(r["counts"]["skipped"]["metadata_unreadable"], 1);
+    assert_eq!(r["metadata_absent"], 1);
+    assert_eq!(r["counts"]["new"], 2);
+    h.approve();
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply_n(5), 2);
+    assert!(h.err.text().contains("apply.skips"));
+    assert_eq!(
+        h.apply(ApplyOpts {
+            accept_skips: true,
+            max_mails: Some(5),
+            ..Default::default()
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.imports().len(), 2);
+}
+
+#[test]
+fn a_new_account_under_a_wildcard_needs_a_new_approval() {
+    let h = MH::new();
+    h.mail(&h.cur, "bob/INBOX/2026-01-01_a", &eml("a"), None);
+    h.approve();
+    assert_eq!(h.simulate(), 0);
+    // a new folder under */bob/*, mapped by the wildcard line, after the approval
+    h.mail(&h.cur, "bob/Archive/2026-01-02_b", &eml("b"), None);
+    assert_eq!(h.apply_n(5), 2);
+    assert!(h.err.text().contains("mail.mapping_changed"));
+    // a new folder no line maps does not change the approval
+    let h = MH::new();
+    h.mail(&h.cur, "bob/INBOX/2026-01-01_a", &eml("a"), None);
+    h.approve();
+    assert_eq!(h.simulate(), 0);
+    h.mail(&h.cur, "zed/INBOX/2026-01-02_b", &eml("b"), None);
+    assert_eq!(h.apply_n(5), 0, "{}", h.err.text());
+}
+
+#[test]
+fn first_run_bound_counts_only_created_mails() {
+    let h = MH::new();
+    let a = eml("a");
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a, None);
+    h.mock.add_mail("00000000-0000-4000-9000-0000000000f1", ROOM_A, Some(&fake_mail_key(&a)));
+    assert_eq!(approved_run(&h, 5), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&a, MB_A).import_result.as_deref(), Some("existing"));
+    h.mail(&h.cur, "alice/INBOX/2026-01-02_b", &eml("b"), None);
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply(ApplyOpts::default()), 2);
+    assert!(h.err.text().contains("apply.first_run_unbounded"));
+}
+
+#[test]
+fn archive_not_waiting_without_archive_is_rejected() {
+    let h = MH::new();
+    h.with_archive();
+    let a = eml("a");
+    let pa = h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a, None);
+    h.archive(&pa, &pdf_bytes("a"));
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        vec![Action::Respond(err(409, "mail.not_waiting"))],
+    ));
+    assert_eq!(approved_run(&h, 5), 1, "{}", h.err.text());
+    let res = &h.latest("mail-apply")["results"]["archive"];
+    assert_eq!(res["rejected"], json!({"mail.not_waiting": 1}), "{res}");
+    assert_eq!(res["existing"], 0);
+    // tried again on request
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(
+        h.apply(ApplyOpts {
+            archive_only: true,
+            retry_rejected: true,
+            max_mails: Some(5),
+            ..Default::default()
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.latest("mail-apply")["results"]["archive"]["stored"], 1);
+}
+
+#[test]
+fn drift_counts_duplicates_with_upload_all() {
+    let h = MH::new();
+    let mut paths = Vec::new();
+    for i in 0..4 {
+        let v1 = eml_variant(&format!("m{i}"), "1");
+        let v2 = eml_variant(&format!("m{i}"), "2");
+        paths.push(h.mail(&h.cur, &format!("alice/INBOX/2026-01-0{}_a", i + 1), &v1, None));
+        paths.push(h.mail(&h.old, &format!("alice/INBOX/2026-01-0{}_a", i + 1), &v2, None));
+    }
+    let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    let keys = h.keys(&refs);
+    h.approve();
+    assert_eq!(h.simulate_keys(&keys, None), 0);
+    let chunk = || ApplyOpts {
+        keys: Some(keys.clone()),
+        upload_all: true,
+        max_mails: Some(3),
+        ..Default::default()
+    };
+    assert_eq!(h.apply(chunk()), 0, "{}", h.err.text());
+    assert_eq!(h.apply(chunk()), 0, "{}", h.err.text());
+    assert_eq!(h.apply(chunk()), 0, "{}", h.err.text());
+    assert_eq!(h.uploads_started().len(), 8);
+}
+
+#[test]
+fn files_changed_just_now_are_not_cached() {
+    let mut h = MH::new();
+    h.clock = Rc::new(MockClock::new(chrono::Utc::now()));
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &eml("a"), None);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.advance(1);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.latest("mail-simulate")["hashing"], json!({"read": 1, "cached": 0}));
 }

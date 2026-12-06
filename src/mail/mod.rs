@@ -109,7 +109,6 @@ impl Local {
 fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, Fail> {
     let cfg = load_mail(config, &env.home)?;
     let config_sha = cfg.sha256();
-    let map_sha = cfg.map_sha256();
     let state_dir = resolve_path(&cfg.state_dir);
     let report_dir = resolve_path(&cfg.report_dir);
     let roots: Vec<PathBuf> = cfg.source.mirrors.iter().map(|m| resolve_path(&m.dir)).collect();
@@ -148,6 +147,7 @@ fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, 
             state: state_of(line, &cfg.include),
         });
     }
+    let map_sha = mapping_sha(&cfg, &folders);
     let unused: Vec<usize> = used.iter().enumerate().filter(|(_, u)| !**u).map(|(i, _)| i).collect();
     for i in &unused {
         env.log.event(
@@ -174,6 +174,38 @@ fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, 
         folders,
         unused,
     })
+}
+
+/// `map_sha256`: SHA-256 over the mapping of the configuration and the list of mapped folders as
+/// found (source, line, mailbox, target folder, kind). A folder that a wildcard line maps after the
+/// approval (a new account, say) changes it, so it needs a new approval; a new folder that no line
+/// maps does not.
+fn mapping_sha(cfg: &MailConfig, folders: &[Folder]) -> String {
+    use sha2::{Digest, Sha256};
+    let mapped: Vec<Value> = folders
+        .iter()
+        .filter_map(|f| match f.state {
+            FolderState::Mapped(i) => {
+                let l = &cfg.map[i];
+                Some(json!([
+                    format!("{}/{}/{}", cfg.source.mirrors[f.r.mirror].name, f.r.account, f.r.folder),
+                    i,
+                    l.mailbox,
+                    l.folder.clone().unwrap_or_else(|| f.r.folder.clone()),
+                    l.kind
+                ]))
+            }
+            _ => None,
+        })
+        .collect();
+    let v = json!({"mapping": cfg.mapping_canonical(), "folders": mapped});
+    crate::config::hex(&Sha256::digest(serde_json::to_string(&v).unwrap_or_default().as_bytes()))
+}
+
+/// `map_sha256` of a configuration and the mirror trees as they are now, without any request to the
+/// kernel (the value `check` and `simulate` print and `approval.map_sha256` must hold).
+pub fn map_sha256(env: &Env, config: &Path) -> Result<String, Fail> {
+    local_checks(env, config, None).map(|l| l.map_sha)
 }
 
 /// What the kernel checks found.
@@ -445,6 +477,7 @@ pub(crate) struct Counts {
     pub too_large: u64,
     pub no_original: u64,
     pub unreadable: u64,
+    pub metadata_unreadable: u64,
     pub bytes_new: u64,
 }
 
@@ -454,6 +487,7 @@ impl Counts {
         match s {
             Status::Skipped("too_large") => self.too_large += 1,
             Status::Skipped("no_original") => self.no_original += 1,
+            Status::Skipped("metadata_unreadable") => self.metadata_unreadable += 1,
             Status::Skipped(_) => self.unreadable += 1,
             Status::Identical => self.identical += 1,
             Status::Known => self.known += 1,
@@ -474,7 +508,7 @@ impl Counts {
     }
 
     fn skipped(&self) -> u64 {
-        self.too_large + self.no_original + self.unreadable
+        self.too_large + self.no_original + self.unreadable + self.metadata_unreadable
     }
 
     /// The counts as a report shows them; without a prediction the duplicate counts are absent.
@@ -482,7 +516,7 @@ impl Counts {
         let mut v = json!({
             "seen": self.seen, "new": self.new, "known": self.known, "rejected": self.rejected,
             "unpredicted": self.unpredicted, "identical": self.identical,
-            "skipped": {"too_large": self.too_large, "no_original": self.no_original, "unreadable": self.unreadable},
+            "skipped": {"too_large": self.too_large, "no_original": self.no_original, "unreadable": self.unreadable, "metadata_unreadable": self.metadata_unreadable},
         });
         if prediction {
             v["duplicate_mailbox"] = json!(self.duplicate_mailbox);
@@ -504,6 +538,7 @@ pub(crate) struct MetaTally {
     pub left_to_module: u64,
     pub unparsable: u64,
     pub metadata_unreadable: u64,
+    pub metadata_absent: u64,
 }
 
 /// The flags of a mail from its metadata: only keys of [`FLAG_TABLE`] whose value is JSON `true`,
@@ -550,20 +585,41 @@ pub(crate) fn received_at_of(meta: &Value, pointers: &[String]) -> (Option<Strin
     (None, unparsable)
 }
 
+/// The metadata of a mail directory.
+pub(crate) enum Metadata {
+    /// No metadata file: the mail is imported without flags and received time.
+    Absent,
+    /// Present but not readable, larger than [`METADATA_MAX`], or not JSON: the mail is skipped.
+    Unreadable,
+    Read(Value),
+}
+
 /// Reads the metadata of a mail directory (at most [`METADATA_MAX`] bytes, JSON).
-fn read_metadata(dir: &Path, name: &str) -> Option<Value> {
+fn read_metadata(dir: &Path, name: &str) -> Metadata {
     use std::io::Read;
-    let mut f = open_read(&dir.join(name)).ok()?;
-    let m = f.metadata().ok()?;
-    if !m.is_file() || m.len() > METADATA_MAX {
-        return None;
+    let path = dir.join(name);
+    if let Err(e) = std::fs::symlink_metadata(&path)
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return Metadata::Absent;
     }
-    let mut buf = Vec::with_capacity(m.len() as usize);
-    f.by_ref().take(METADATA_MAX + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > METADATA_MAX {
-        return None;
+    let read = || -> Option<Value> {
+        let mut f = open_read(&path).ok()?;
+        let m = f.metadata().ok()?;
+        if !m.is_file() || m.len() > METADATA_MAX {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(m.len() as usize);
+        f.by_ref().take(METADATA_MAX + 1).read_to_end(&mut buf).ok()?;
+        if buf.len() as u64 > METADATA_MAX {
+            return None;
+        }
+        serde_json::from_slice(&buf).ok()
+    };
+    match read() {
+        Some(v) => Metadata::Read(v),
+        None => Metadata::Unreadable,
     }
-    serde_json::from_slice(&buf).ok()
 }
 
 /// Per folder: the walk and the counts of its mails.
@@ -666,28 +722,36 @@ pub(crate) fn classify(
                 (None, d.size, Some(Status::Skipped("too_large")))
             } else {
                 match read_metadata(&d.dir, &cfg.source.metadata) {
-                    Some(m) => {
-                        flags = flags_of(&m, &cfg.source.flags_pointer, &mut meta);
-                        let (r, bad) = received_at_of(&m, &cfg.source.received_at_pointers);
-                        received_at = r;
-                        if bad {
-                            meta.unparsable += 1;
+                    // flags and received time would be lost for good with a frozen mail: skipped
+                    Metadata::Unreadable => {
+                        meta.metadata_unreadable += 1;
+                        (None, d.size, Some(Status::Skipped("metadata_unreadable")))
+                    }
+                    md => {
+                        if let Metadata::Read(m) = md {
+                            flags = flags_of(&m, &cfg.source.flags_pointer, &mut meta);
+                            let (r, bad) = received_at_of(&m, &cfg.source.received_at_pointers);
+                            received_at = r;
+                            if bad {
+                                meta.unparsable += 1;
+                            }
+                        } else {
+                            meta.metadata_absent += 1;
+                        }
+                        if received_at.is_some() {
+                            meta.from_metadata += 1;
+                        } else {
+                            meta.left_to_module += 1;
+                        }
+                        for fl in &flags {
+                            *meta.set.entry(fl).or_insert(0) += 1;
+                        }
+                        match hash_cached(env, state, &d.original, &mut hashing)? {
+                            None => (None, d.size, Some(Status::Skipped("unreadable"))),
+                            Some((n, _)) if n > cfg.limits.max_original_bytes => (None, n, Some(Status::Skipped("too_large"))),
+                            Some((n, h)) => (Some(h), n, None),
                         }
                     }
-                    None => meta.metadata_unreadable += 1,
-                }
-                if received_at.is_some() {
-                    meta.from_metadata += 1;
-                } else {
-                    meta.left_to_module += 1;
-                }
-                for fl in &flags {
-                    *meta.set.entry(fl).or_insert(0) += 1;
-                }
-                match hash_cached(env, state, &d.original, &mut hashing)? {
-                    None => (None, d.size, Some(Status::Skipped("unreadable"))),
-                    Some((n, _)) if n > cfg.limits.max_original_bytes => (None, n, Some(Status::Skipped("too_large"))),
-                    Some((n, h)) => (Some(h), n, None),
                 }
             };
             // the key of the table: valid when size and SHA-256 match the walk
@@ -893,6 +957,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "flags": {"set": set, "dropped": {"raw": m.raw, "unknown": m.unknown, "not_boolean": m.not_boolean}},
         "received_at": {"from_metadata": m.from_metadata, "left_to_module": m.left_to_module, "unparsable": m.unparsable},
         "metadata_unreadable": m.metadata_unreadable,
+        "metadata_absent": m.metadata_absent,
         "bytes_new": total.bytes_new,
         "hashing": {"read": c.hashing.read, "cached": c.hashing.cached},
         "results": null,
@@ -917,7 +982,9 @@ fn mapping_table(env: &Env, local: &Local, c: &Classified, prediction: bool) -> 
     let mut rows = Vec::new();
     let mut md = format!(
         "# Mapping table\n\nmap_sha256: `{}`\n\nDecide on every row, then set `approval.by`, `approval.date` and `approval.map_sha256` (the value above). \
-         Rows with the state `excluded` (trash, junk, drafts) are imported only when the matching `include` switch is `true`.{}\n\n\
+         Rows with the state `excluded` (trash, junk, drafts) are imported only when the matching `include` switch is `true`. \
+         The same bytes again for the same mailbox (also in another folder) are imported once, into the folder of the first one in rank order; the column Identical counts the others. \
+         A folder that a line with `*` maps later (a new account) changes map_sha256 and needs a new approval.{}\n\n\
          | Source | State | Line | Mailbox | Target folder | Kind | Mails | Bytes | From | To | Undated | New | Known | Rejected | Identical | Skipped |{}\n\
          |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{}\n",
         local.map_sha,

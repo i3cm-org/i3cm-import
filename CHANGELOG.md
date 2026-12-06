@@ -38,6 +38,13 @@ All notable changes to this project are documented in this file. The format foll
 - Texts that become usable later are attached to documents this tool created without a text
   (`texts.late`, `results.text.late`; decision 0027).
 - `examples/mail.yaml`; decision records 0025 to 0027.
+- Mail review fixes: unreadable metadata is a skip (`skipped:metadata_unreadable`), absent metadata
+  is counted (`metadata_absent`); `map_sha256` includes the mapped folders, so a new account under a
+  wildcard needs a new approval; `integrity.not_unique` is booked `existing` only with the mail's id;
+  `mail.not_waiting` counts as existing only when the mail has an archive PDF; the first-run bound
+  counts only mails this tool created; the drift rule counts duplicates under `--upload-all`; the key
+  table is bounded to 2 GiB; no cache row for files changed within 2 seconds; entries follow the path
+  of the current walk.
 
 ### Fixed
 

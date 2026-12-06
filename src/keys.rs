@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::config::hex;
 use crate::errors::Fail;
 
+/// Largest key table read (about eight million lines of usual length).
+pub const KEYS_MAX: u64 = 2 * 1024 * 1024 * 1024;
+
 /// One line of the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRow {
@@ -66,7 +69,14 @@ fn is_hex64(s: &str) -> bool {
 /// with the paths of the walk; other paths are compared as written. A malformed line is
 /// `keys.invalid` with its line number; its content is never shown.
 pub fn load(file: &Path, mirrors: &[(PathBuf, PathBuf)]) -> Result<Keys, Fail> {
-    let bytes = std::fs::read(file).map_err(|_| Fail::new("source.unreadable").at("--keys"))?;
+    use std::io::Read;
+    let unreadable = || Fail::new("source.unreadable").at("--keys");
+    let f = std::fs::File::open(file).map_err(|_| unreadable())?;
+    let mut bytes = Vec::new();
+    f.take(KEYS_MAX + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    if bytes.len() as u64 > KEYS_MAX {
+        return Err(Fail::new("keys.invalid").at("(size)"));
+    }
     let mut k = Keys {
         sha256: hex(&Sha256::digest(&bytes)),
         ..Default::default()

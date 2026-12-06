@@ -203,6 +203,13 @@ impl Run<'_> {
         }
         let found = it.found.clone();
         let size = it.size;
+        // the path of this walk is the one read (and dropped from the hash cache when it changed)
+        let current = found.abs.to_string_lossy().into_owned();
+        if e.path != current {
+            e.path = current;
+            e.path_hash = it.path_hash.clone();
+            self.save(&mut e)?;
+        }
         let late_item = it.late_text;
         let mut uploaded_now = false;
         let mut reuploads = 0;

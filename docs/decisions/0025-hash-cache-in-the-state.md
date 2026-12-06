@@ -18,9 +18,11 @@ the file decides wrongly about duplicates and texts.
 2. Every file is still opened (an unreadable file is found as before). The values are taken from the
    open file (`fstat`); when all of them equal the row, the cached hash is used, else the file is
    read and hashed.
-3. A hash is stored only when the values after reading equal those before: a file that changed while
-   it was read is not cached.
-4. A file the kernel finds changed after the upload (`skipped:changed`) loses its row.
+3. A hash is stored only when the values after reading equal those before (a file that changed while
+   it was read is not cached), and not when the modification or change time lies within 2 seconds of
+   now (a change in the same clock tick would keep the stamp).
+4. A file the kernel finds changed after the upload (`skipped:changed`) loses its row (the row of the
+   path read in this run).
 5. `--rehash` ignores the cache for one run and renews every row.
 6. Reports count `hashing.read` and `hashing.cached`. Point 2 of 0019 (no inventory database, no
    external list) stays in force: the cache is written only by the tool's own hashing.

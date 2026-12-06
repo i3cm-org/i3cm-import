@@ -227,7 +227,7 @@ pub const CODES: &[Code] = &[
     Code {
         id: "keys.invalid",
         severity: Exit2,
-        explanation: "A line of the key table is malformed (the line number is named).",
+        explanation: "A line of the key table is malformed (the line number is named), or the table is larger than 2 GiB.",
         remedy: "Generate the key table again.",
     },
     Code {
