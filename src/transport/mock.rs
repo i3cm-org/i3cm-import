@@ -1,0 +1,643 @@
+//! A fake kernel for tests: it logs every request (method, path, headers, body) and answers
+//! either from scripted rules or from a small model of the kernel 0.11 endpoints the tool uses
+//! (version, me, modules, uploads, `dms:import`, `dms:render`, objects, lists, batch reads).
+//!
+//! Error answers carry the marker words `MARKER-DESC` and `MARKER-HINT` in `description` and
+//! `hint`, and `MARKER-PARAM` in `params`, so tests can check that none of it leaks.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{NetworkError, Request, Response, Transport};
+use crate::config::hex;
+
+/// One logged request.
+#[derive(Clone, Debug)]
+pub struct Logged {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Logged {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+    pub fn is(&self, method: &str, prefix: &str) -> bool {
+        self.method == method && self.path.starts_with(prefix)
+    }
+}
+
+/// What a rule does with a matching request.
+#[derive(Clone, Debug)]
+pub enum Action {
+    /// Answer with this response (the model is not touched).
+    Respond(Response),
+    /// No answer at all.
+    Network,
+    /// Let the model answer.
+    Forward,
+    /// The model runs (and stores an idempotent answer), then the connection breaks.
+    ForwardThenNetwork,
+    /// The model runs, then the program "crashes" (panic; tests catch it).
+    ForwardThenPanic,
+    /// The program "crashes" before the request reaches the kernel.
+    Panic,
+    /// Changes the model; answers with the returned response, or lets the model answer.
+    Hook(fn(&mut Fake, &Request) -> Option<Response>),
+}
+
+/// A scripted rule: matches method, path prefix and optionally a body fragment; each match takes
+/// the next action; the rule is dropped when its actions are used up.
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub method: &'static str,
+    pub path: String,
+    pub body_contains: Option<String>,
+    pub actions: VecDeque<Action>,
+}
+
+impl Rule {
+    pub fn new(method: &'static str, path: &str, actions: Vec<Action>) -> Self {
+        Rule {
+            method,
+            path: path.to_string(),
+            body_contains: None,
+            actions: actions.into(),
+        }
+    }
+    pub fn with_body(mut self, frag: &str) -> Self {
+        self.body_contains = Some(frag.to_string());
+        self
+    }
+}
+
+/// An upload in the model.
+#[derive(Clone, Debug)]
+pub struct MockUpload {
+    pub state: String,
+    pub sha256: Option<String>,
+    pub parts: BTreeMap<u32, Vec<u8>>,
+    pub data: Option<Vec<u8>>,
+}
+
+/// The model of the kernel.
+pub struct Fake {
+    pub version: String,
+    pub revision: String,
+    pub tenant: String,
+    pub modules: Value,
+    /// Upload path of kernel 0.11 present.
+    pub v011: bool,
+    /// `DELETE /v1/uploads/{id}` present (kernel 0.11.1 and later).
+    pub delete: bool,
+    /// Upload tokens (kernel 0.12 step 3) present.
+    pub v012: bool,
+    pub source_id: String,
+    pub objects: BTreeMap<String, Value>,
+    /// Objects that answer 404 `rights.denied`.
+    pub unreadable: HashSet<String>,
+    /// Documents created through `dms:import` and the source they hang at.
+    pub doc_source: HashMap<String, String>,
+    pub uploads: BTreeMap<String, MockUpload>,
+    /// key → (scope, fingerprint, stored answer)
+    pub idem: HashMap<String, (String, String, Response)>,
+    pub next: u64,
+    /// `dms.duplicate` without `params.existing` (the caller may not read the document).
+    pub hide_existing: bool,
+    /// Texts written through `dms:render`: document → (md, mdplain).
+    pub md: HashMap<String, (String, String)>,
+    /// Answers for `GET /v1/objects/{id}/ends/room`, overriding the model.
+    pub ends_room: HashMap<String, Response>,
+    /// Ids that lists name but batch reads report as missing.
+    pub ghosts: Vec<String>,
+}
+
+pub struct Mock {
+    pub fake: RefCell<Fake>,
+    pub rules: RefCell<Vec<Rule>>,
+    pub log: RefCell<Vec<Logged>>,
+}
+
+/// A JSON answer.
+pub fn json_response(status: u16, v: Value) -> Response {
+    Response {
+        status,
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: serde_json::to_vec(&v).unwrap_or_default(),
+    }
+}
+
+/// An error answer in the kernel's form, with marker words in the texts.
+pub fn error_response(status: u16, id: &str, params: Value) -> Response {
+    let mut params = params;
+    if let Value::Object(m) = &mut params {
+        m.insert("marker".into(), json!("MARKER-PARAM"));
+    }
+    json_response(
+        status,
+        json!({"error_id": id, "description": "MARKER-DESC", "params": params, "hint": "MARKER-HINT"}),
+    )
+}
+
+fn sha(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+
+fn query(q: &str) -> HashMap<String, String> {
+    q.split('&')
+        .filter(|s| !s.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            (k.to_string(), decode(v))
+        })
+        .collect()
+}
+
+fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(x) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
+        {
+            out.push(x);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+impl Mock {
+    /// A kernel `0.11.0` with `dms` (operations `import`, `render`) and `mail`, without `DELETE` on
+    /// uploads, holding one scan source in room `room`.
+    pub fn new(tenant: &str, source: &str, room: &str) -> Self {
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            source.to_string(),
+            json!({"id": source, "room": room, "deleted": false,
+                   "types": [{"type": "dms:ScanSource", "implied": false, "displayName": "scanner"}],
+                   "parts": [{"type": "dms:ScanSource", "attributes": {"name": "scanner"}}],
+                   "content": null, "texts": [], "_version": 1}),
+        );
+        let fake = Fake {
+            version: "0.11.0".into(),
+            revision: "rev0".into(),
+            tenant: tenant.into(),
+            modules: json!([
+                {"name": "base", "active": true, "operations": []},
+                {"name": "dms", "active": true, "operations": ["import", "render", "createScanSource"]},
+                {"name": "mail", "active": true, "operations": ["import"]},
+            ]),
+            v011: true,
+            delete: false,
+            v012: false,
+            source_id: source.into(),
+            objects,
+            unreadable: HashSet::new(),
+            doc_source: HashMap::new(),
+            uploads: BTreeMap::new(),
+            idem: HashMap::new(),
+            next: 0,
+            hide_existing: false,
+            md: HashMap::new(),
+            ends_room: HashMap::new(),
+            ghosts: Vec::new(),
+        };
+        Mock {
+            fake: RefCell::new(fake),
+            rules: RefCell::new(Vec::new()),
+            log: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub fn rule(&self, r: Rule) {
+        self.rules.borrow_mut().push(r);
+    }
+
+    pub fn requests(&self) -> Vec<Logged> {
+        self.log.borrow().clone()
+    }
+
+    pub fn count(&self, method: &str, prefix: &str) -> usize {
+        self.log.borrow().iter().filter(|l| l.is(method, prefix)).count()
+    }
+
+    pub fn clear_log(&self) {
+        self.log.borrow_mut().clear();
+    }
+
+    /// Adds a document directly (as if it had been there before).
+    pub fn add_doc(&self, id: &str, room: Option<&str>, sha256: &str, has_md: bool, archive: bool) {
+        let mut attrs = json!({"contentHash": format!("sha256:{sha256}"), "title": "doc"});
+        if archive {
+            attrs["archiveId"] = json!("archive-1");
+        }
+        let mut obj = json!({"id": id, "deleted": false,
+            "types": [{"type": "dms:Document", "implied": false, "displayName": "doc"}],
+            "parts": [{"type": "dms:Document", "attributes": attrs}],
+            "content": {"sha256": sha256, "size": 1, "mediaType": "application/pdf", "filename": "doc.pdf"},
+            "texts": if has_md { json!(["dms:md"]) } else { json!([]) }, "_version": 1});
+        if let Some(r) = room {
+            obj["room"] = json!(r);
+        }
+        self.fake.borrow_mut().objects.insert(id.to_string(), obj);
+    }
+
+    /// Documents created by `dms:import`.
+    pub fn created_docs(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.fake.borrow().doc_source.keys().cloned().collect();
+        v.sort();
+        v
+    }
+}
+
+impl Transport for Mock {
+    fn send(&self, req: &Request) -> Result<Response, NetworkError> {
+        self.log.borrow_mut().push(Logged {
+            method: req.method.to_string(),
+            path: req.path.clone(),
+            headers: req.headers.clone(),
+            body: req.body.clone(),
+        });
+        let action = {
+            let mut rules = self.rules.borrow_mut();
+            let pos = rules.iter().position(|r| {
+                r.method == req.method
+                    && req.path.starts_with(&r.path)
+                    && r.body_contains.as_ref().is_none_or(|f| String::from_utf8_lossy(&req.body).contains(f.as_str()))
+            });
+            match pos {
+                Some(i) => {
+                    let a = rules[i].actions.pop_front();
+                    if rules[i].actions.is_empty() {
+                        rules.remove(i);
+                    }
+                    a.unwrap_or(Action::Forward)
+                }
+                None => Action::Forward,
+            }
+        };
+        match action {
+            Action::Respond(r) => Ok(r),
+            Action::Network => Err(NetworkError),
+            Action::Panic => panic!("simulated crash"),
+            Action::Forward => Ok(self.fake.borrow_mut().handle(req)),
+            Action::ForwardThenNetwork => {
+                let _ = self.fake.borrow_mut().handle(req);
+                Err(NetworkError)
+            }
+            Action::Hook(f) => {
+                let mut fake = self.fake.borrow_mut();
+                match f(&mut fake, req) {
+                    Some(r) => Ok(r),
+                    None => Ok(fake.handle(req)),
+                }
+            }
+            Action::ForwardThenPanic => {
+                let _ = self.fake.borrow_mut().handle(req);
+                panic!("simulated crash")
+            }
+        }
+    }
+}
+
+impl Fake {
+    fn id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        if prefix == "doc" {
+            format!("00000000-0000-4000-9000-{:012}", self.next)
+        } else {
+            format!("upl_{:04}", self.next)
+        }
+    }
+
+    /// Runs `work` under an idempotency key, storing successful answers.
+    fn idem(&mut self, req: &Request, scope: &str, fp: &str, work: impl FnOnce(&mut Fake) -> Response) -> Response {
+        let key = req
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, v)| v.clone());
+        if let Some(k) = &key
+            && let Some((s, f, r)) = self.idem.get(k)
+        {
+            if s == scope && f == fp {
+                let mut r = r.clone();
+                r.headers.push(("idempotent-replay".into(), "true".into()));
+                return r;
+            }
+            return error_response(409, "idempotency.conflict", json!({}));
+        }
+        let r = work(self);
+        if let Some(k) = key
+            && (200..300).contains(&r.status)
+        {
+            self.idem.insert(k, (scope.to_string(), fp.to_string(), r.clone()));
+        }
+        r
+    }
+
+    pub fn handle(&mut self, req: &Request) -> Response {
+        let (path, q) = req.path.split_once('?').unwrap_or((req.path.as_str(), ""));
+        let q = query(q);
+        let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let authed = req
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.starts_with("Bearer "));
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        match (req.method, seg.as_slice()) {
+            ("GET", ["v1", "version"]) => json_response(200, json!({"version": self.version, "revision": self.revision})),
+            _ if !authed => error_response(401, "auth.missing", json!({})),
+            ("GET", ["v1", "me"]) => json_response(
+                200,
+                json!({"id": "acc-1", "name": "importer", "_tenant": {"id": "t-1", "name": self.tenant, "development": false}}),
+            ),
+            ("GET", ["v1", "modules"]) => json_response(200, self.modules.clone()),
+            ("POST", ["v1", "upload-tokens"]) => {
+                if self.v012 {
+                    json_response(
+                        200,
+                        json!({"url": "http://core.example/upload/t", "token": "probe-token", "expires": "2026-01-01T00:00:00Z"}),
+                    )
+                } else {
+                    error_response(404, "request.unknown_path", json!({}))
+                }
+            }
+            (_, ["v1", "uploads", ..]) if !self.v011 => error_response(404, "request.unknown_path", json!({})),
+            ("GET", ["v1", "uploads", id]) => match self.uploads.get(*id) {
+                None => error_response(404, "upload.not_found", json!({})),
+                Some(u) => {
+                    let parts: Vec<Value> = if u.state == "open" {
+                        u.parts.iter().map(|(n, b)| json!({"part": n, "size": b.len(), "sha256": sha(b)})).collect()
+                    } else {
+                        vec![]
+                    };
+                    json_response(200, json!({"id": id, "state": u.state, "sha256": u.sha256, "parts": parts}))
+                }
+            },
+            ("DELETE", ["v1", "uploads", id]) => {
+                if !self.delete {
+                    return error_response(405, "request.method_not_allowed", json!({}));
+                }
+                match self.uploads.get(*id).map(|u| u.state.clone()) {
+                    None => error_response(404, "upload.not_found", json!({})),
+                    Some(s) if s == "consumed" => error_response(409, "upload.consumed", json!({})),
+                    Some(s) if s == "expired" => error_response(410, "upload.expired", json!({})),
+                    Some(_) => {
+                        self.uploads.remove(*id);
+                        Response {
+                            status: 204,
+                            headers: vec![],
+                            body: vec![],
+                        }
+                    }
+                }
+            }
+            ("POST", ["v1", "uploads"]) if q.get("single").is_some_and(|v| v == "1") => {
+                let actual = sha(&req.body);
+                let fp = format!(
+                    "{actual}\n{}\n{}",
+                    q.get("sha256").cloned().unwrap_or_default(),
+                    q.get("mediaType").cloned().unwrap_or_default()
+                );
+                let given = q.get("sha256").cloned();
+                let data = req.body.clone();
+                self.idem(req, "upload:single", &fp, move |f| {
+                    if given.as_ref().is_some_and(|g| *g != actual) {
+                        return error_response(422, "upload.checksum_mismatch", json!({}));
+                    }
+                    let id = f.id("upl");
+                    let size = data.len();
+                    f.uploads.insert(
+                        id.clone(),
+                        MockUpload {
+                            state: "complete".into(),
+                            sha256: Some(actual.clone()),
+                            parts: BTreeMap::new(),
+                            data: Some(data),
+                        },
+                    );
+                    json_response(200, json!({"id": id, "state": "complete", "sha256": actual, "size": size}))
+                })
+            }
+            ("POST", ["v1", "uploads"]) => {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                let given = body.get("sha256").and_then(Value::as_str).map(str::to_string);
+                self.idem(req, "upload:open", &fp, move |f| {
+                    let id = f.id("upl");
+                    f.uploads.insert(
+                        id.clone(),
+                        MockUpload {
+                            state: "open".into(),
+                            sha256: given,
+                            parts: BTreeMap::new(),
+                            data: None,
+                        },
+                    );
+                    json_response(200, json!({"id": id, "state": "open"}))
+                })
+            }
+            ("PUT", ["v1", "uploads", id, "parts", n]) => {
+                let n: u32 = n.parse().unwrap_or(0);
+                match self.uploads.get_mut(*id) {
+                    None => error_response(404, "upload.not_found", json!({})),
+                    Some(u) if u.state != "open" => error_response(409, &format!("upload.{}", u.state), json!({})),
+                    Some(u) => {
+                        if let Some(old) = u.parts.get(&n)
+                            && *old != req.body
+                        {
+                            return error_response(409, "upload.part_conflict", json!({}));
+                        }
+                        u.parts.insert(n, req.body.clone());
+                        json_response(200, json!({"id": id, "part": n, "size": req.body.len(), "sha256": sha(&req.body)}))
+                    }
+                }
+            }
+            ("POST", ["v1", "uploads", id, "complete"]) => {
+                let id = id.to_string();
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                let parts = body.get("parts").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let scope = format!("upload:complete:{id}");
+                self.idem(req, &scope, &fp, move |f| {
+                    let Some(u) = f.uploads.get_mut(&id) else {
+                        return error_response(404, "upload.not_found", json!({}));
+                    };
+                    if u.state == "complete" {
+                        return json_response(200, json!({"id": id, "state": "complete", "sha256": u.sha256}));
+                    }
+                    if u.state != "open" {
+                        return error_response(409, &format!("upload.{}", u.state), json!({}));
+                    }
+                    let missing: Vec<String> = (1..=parts).filter(|n| !u.parts.contains_key(n)).map(|n| n.to_string()).collect();
+                    if !missing.is_empty() {
+                        return error_response(422, "upload.incomplete", json!({"missing": missing.join(",")}));
+                    }
+                    let data: Vec<u8> = u.parts.values().flatten().copied().collect();
+                    let actual = sha(&data);
+                    if u.sha256.as_ref().is_some_and(|g| *g != actual) {
+                        return error_response(422, "upload.checksum_mismatch", json!({}));
+                    }
+                    u.state = "complete".into();
+                    u.sha256 = Some(actual.clone());
+                    u.data = Some(data);
+                    json_response(200, json!({"id": id, "state": "complete", "sha256": actual}))
+                })
+            }
+            ("POST", ["v1", "modules", "dms", "ops", "import"]) => {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                self.idem(req, "op:dms:import", &fp, move |f| f.dms_import(&body))
+            }
+            ("POST", ["v1", "modules", "dms", "ops", "render"]) => {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                self.idem(req, "op:dms:render", &fp, move |f| f.dms_render(&body))
+            }
+            ("POST", ["v1", "modules", ..]) => error_response(404, "module.unknown_operation", json!({})),
+            ("GET", ["v1", "objects", id]) => {
+                if self.unreadable.contains(*id) {
+                    return error_response(404, "rights.denied", json!({}));
+                }
+                match self.objects.get(*id) {
+                    Some(o) => json_response(200, o.clone()),
+                    None => error_response(404, "object.not_found", json!({})),
+                }
+            }
+            ("GET", ["v1", "objects", id, "ends", "room"]) => {
+                if let Some(r) = self.ends_room.get(*id) {
+                    return r.clone();
+                }
+                match self.objects.get(*id).and_then(|o| o.get("room").cloned()) {
+                    Some(room) => json_response(200, json!([{"id": room, "displayName": "room", "types": ["base:Room"]}])),
+                    None => json_response(200, json!([])),
+                }
+            }
+            ("GET", ["v1", "types", t, "objects"]) => {
+                let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100);
+                let after = q.get("after").cloned().unwrap_or_default();
+                let mut all: Vec<String> = self
+                    .objects
+                    .iter()
+                    .filter(|(id, o)| !self.unreadable.contains(id.as_str()) && o["types"].as_array().is_some_and(|ts| ts.iter().any(|x| x["type"] == *t)))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if *t == "dms:Document" {
+                    all.extend(self.ghosts.iter().cloned());
+                }
+                all.sort();
+                let ids: Vec<Value> = all
+                    .into_iter()
+                    .filter(|id| id.as_str() > after.as_str())
+                    .take(limit)
+                    .map(|id| json!({"id": id, "displayName": "doc", "types": [t]}))
+                    .collect();
+                json_response(200, Value::Array(ids))
+            }
+            ("POST", ["v1", "objects", "batch"]) => {
+                let ids: Vec<String> = body["ids"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                if ids.len() > 200 {
+                    return error_response(400, "objects.too_many", json!({}));
+                }
+                let mut objects = Vec::new();
+                let mut missing = Vec::new();
+                for id in ids {
+                    match self.objects.get(&id) {
+                        Some(o) if !self.unreadable.contains(&id) => objects.push(o.clone()),
+                        _ => missing.push(json!(id)),
+                    }
+                }
+                json_response(200, json!({"objects": objects, "missing": missing}))
+            }
+            _ => error_response(404, "request.unknown_path", json!({})),
+        }
+    }
+
+    fn dms_import(&mut self, body: &Value) -> Response {
+        let source = body["source"].as_str().unwrap_or("");
+        if source != self.source_id {
+            return error_response(404, "dms.bad_source", json!({}));
+        }
+        let Some(upl) = body["upload"].as_str() else {
+            return error_response(400, "dms.bad_params", json!({}));
+        };
+        let Some(u) = self.uploads.get(upl).cloned() else {
+            return error_response(404, "upload.not_found", json!({}));
+        };
+        match u.state.as_str() {
+            "complete" => {}
+            "consumed" => return error_response(409, "upload.consumed", json!({})),
+            "expired" => return error_response(410, "upload.expired", json!({})),
+            _ => return error_response(409, "upload.incomplete", json!({})),
+        }
+        let hash = u.sha256.clone().unwrap_or_default();
+        let ch = format!("sha256:{hash}");
+        let same: Vec<String> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o["parts"][0]["attributes"]["contentHash"] == ch.as_str())
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(existing) = same.iter().find(|id| self.doc_source.get(*id).is_some_and(|s| s == source)) {
+            let params = if self.hide_existing { json!({}) } else { json!({"existing": existing}) };
+            return error_response(409, "dms.duplicate", params);
+        }
+        let room = self.objects[source]["room"].clone();
+        let id = self.id("doc");
+        let filename = body["filename"].as_str().unwrap_or("").to_string();
+        self.objects.insert(
+            id.clone(),
+            json!({"id": id, "room": room, "deleted": false,
+                   "types": [{"type": "dms:Document", "implied": false, "displayName": filename}],
+                   "parts": [{"type": "dms:Document", "attributes": {"contentHash": ch, "title": filename}}],
+                   "content": {"sha256": hash, "size": u.data.as_ref().map(|d| d.len()).unwrap_or(0), "mediaType": body["mediaType"], "filename": filename},
+                   "texts": [], "_version": 1}),
+        );
+        self.doc_source.insert(id.clone(), source.to_string());
+        if let Some(x) = self.uploads.get_mut(upl) {
+            x.state = "consumed".into();
+        }
+        match same.first() {
+            Some(other) => json_response(200, json!({"id": id, "duplicateOf": other})),
+            None => json_response(200, json!({"id": id})),
+        }
+    }
+
+    fn dms_render(&mut self, body: &Value) -> Response {
+        let id = body["id"].as_str().unwrap_or("").to_string();
+        let Some(obj) = self.objects.get_mut(&id) else {
+            return error_response(404, "object.not_found", json!({}));
+        };
+        if obj["texts"].as_array().is_some_and(|t| t.iter().any(|x| x == "dms:md")) {
+            return error_response(409, "dms.md_present", json!({}));
+        }
+        if body["outcome"] != "ok" {
+            return error_response(400, "dms.bad_params", json!({}));
+        }
+        let md = body["md"].as_str().unwrap_or("");
+        let mdplain = body["mdplain"].as_str().unwrap_or("");
+        if md.is_empty() || mdplain.is_empty() {
+            return error_response(422, "dms.render_ok_without_texts", json!({}));
+        }
+        if md.contains("data:") {
+            return error_response(422, "dms.md_inline_image", json!({}));
+        }
+        obj["texts"] = json!(["dms:md"]);
+        self.md.insert(id.clone(), (md.to_string(), mdplain.to_string()));
+        json_response(200, json!({"id": id, "tries": 1}))
+    }
+}
