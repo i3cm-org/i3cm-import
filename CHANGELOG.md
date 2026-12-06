@@ -63,6 +63,14 @@ All notable changes to this project are documented in this file. The format foll
   errors, ignored derived files and stage families per media type; `--only`, `--max-docs`,
   `--max-bytes`, `--retry-rejected`; the request form follows the `dms` version (0.4.x and 0.5.x;
   `texts.render_contract_unknown` otherwise) (decision 0028).
+- `mail texts` review fixes: file types in reports only from a fixed list of extensions; `apply`
+  compares key table, kernel, `dms` version and render form with the report and has a drift rule
+  (it plans before it writes); `filename_pointer` refuses a response made for another file
+  (`name_mismatch`); a further mail directory of the same target mail is tried until one gave a
+  usable pair; after `version.changed` the document is read again; an odd attachment object is
+  counted (`target_attachments.malformed`) instead of stopping; five documents in a row left open
+  or locked stop the run (`apply.open_in_a_row`, `apply.locked_in_a_row`); the idempotency key of a
+  text includes a hash of its Markdown; `dms` pre-release versions are not guessed.
 
 ### Fixed
 

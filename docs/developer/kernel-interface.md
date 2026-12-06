@@ -269,7 +269,8 @@ text ([decisions/0027](../decisions/0027-late-texts-for-own-documents.md)). See 
 Before anything is read: `GET /v1/modules` must list `dms` active with `render`
 (`target.module_missing` at `dms`). The request form of `dms:render` is chosen by the version `dms`
 names: `0.4.x` → with `mdplain`, without `contentHash`; `0.5.x` → without `mdplain`, with
-`contentHash`; no version on a kernel `0.11.x` → as `0.4.x`; anything else →
+`contentHash`; no version on a kernel `0.11.x` → as `0.4.x`; anything else, also a version with a
+suffix (`0.5.0-rc1`) →
 `texts.render_contract_unknown` (exit 2). `mail texts` uploads nothing, so the ticket path needs no
 `target.ticket_param`.
 
@@ -290,9 +291,11 @@ The ids above in batches of 200. From each object:
 | `id` | document id |
 | `parts[].attributes.contentHash` | `sha256:<hex>` (case ignored) → the hash compared with the local file; another prefix → `target_attachments.unhashed`; missing → `content.sha256` is used |
 | `content.mediaType` | the stage family (parameters and case ignored) |
-| `texts` | `dms:md` present → `texts.already_text`, nothing is sent |
+| `texts` | `dms:md` present (as a name, or as an object with `type`, `textType` or `name`) → `texts.already_text`, nothing is sent |
 
-Ids in `missing` are counted as `target_attachments.missing`.
+Ids in `missing` are counted as `target_attachments.missing`; an object without `id`, `parts` or
+`texts` as `target_attachments.malformed` (left out, the run goes on). After `version.changed` the
+document is read again with `GET /v1/objects/{id}` (same fields) before the text is sent once more.
 
 ### `dms:render` for an attachment
 
@@ -303,7 +306,8 @@ Ids in `missing` are counted as `target_attachments.missing`.
 ```
 
 `contentHash` is the SHA-256 of the local file, which equals the document's `contentHash` (that is how
-the pair was made). Idempotency key: `op_key("mail-texts", tenant, document id, sha256, "render", "", "")`.
+the pair was made). Idempotency key: `op_key("mail-texts", tenant, document id, sha256, "render", "",
+<first 16 hex of sha256(md)>)`.
 The answers and results are listed in
 [../operator/running.md](../operator/running.md#which-mail-which-document-which-text); a success with
 `done` is booked as `done`, `dms.content_changed` as a rejected text.

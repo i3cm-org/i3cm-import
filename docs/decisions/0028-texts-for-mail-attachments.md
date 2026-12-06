@@ -31,7 +31,8 @@ question of replacing texts is avoided by never replacing one, and the mail impo
    Files without a document and documents without a file are counted.
 4. **Which text:** the response file beside the attachment is used only when it is JSON of at most
    `max_response_bytes`, the configured status pointer names the success value, the configured errors
-   pointer holds nothing, and the Markdown at the configured pointer is not empty and holds neither
+   pointer holds nothing, a file name the response names (configured pointer) is the attachment's,
+   and the Markdown at the configured pointer is not empty and holds neither
    `data:` addresses nor image references (the rules of the scan texts). Pointers, suffixes and the
    attachment directory are configuration; the tool knows no converter.
 5. **Which documents get a text:** only documents without `dms:md` when they are read, only when a
@@ -40,14 +41,21 @@ question of replacing texts is avoided by never replacing one, and the mail impo
    `dms:render` with `outcome: ok`. `dms.md_present` is booked and never answered with a replacement.
 6. The request form follows the `dms` version ([0024](0024-render-contract-follows-dms-version.md)):
    `mdplain` for 0.4.x, `contentHash` of the document for 0.5.x, no guess for any other version
-   (`texts.render_contract_unknown`). A kernel 0.11 that names no version carries `dms` 0.4.x.
+   (`texts.render_contract_unknown`), also not for pre-releases. A kernel 0.11 that names no version
+   carries `dms` 0.4.x.
 7. Each document is an entry of the state (`text|<sha256>|<document id>`), written before the request;
    a later run skips documents whose text was stored or found present, retries `lock.held` and
-   `version.changed` results, and sends rejected texts again only with `--retry-rejected`. The stop
-   rules of the scan text step apply (five texts present in a row, ten rejections or three access
-   denials in a row).
-8. `apply` needs a fresh simulate report of the same configuration and `--only`, the approval of the
-   mapping, and a bound (`--max-docs`) until the first text was stored.
+   `version.changed` results, and sends rejected texts again only with `--retry-rejected`. After
+   `version.changed` the document is read again; a text or other content ends the step for it. The
+   idempotency key includes a hash of the Markdown. The stop rules of the scan text step apply (five
+   texts present in a row, ten rejections or three access denials in a row), and five documents in a
+   row left open or locked stop the run too.
+8. `apply` needs a fresh simulate report of the same configuration, `--only`, key table, kernel and
+   `dms` version and render form, the approval of the mapping, and a bound (`--max-docs`) until the
+   first text was stored. It plans first and checks the plan against the report with the drift rule
+   of the mail import before it sends anything.
+9. Reports count file types only from a fixed list of known extensions; every other ending is
+   `(other)`.
 
 ## Alternatives considered
 

@@ -79,7 +79,7 @@ codes are listed here; the log line repeats explanation and remedy.
 
 The codes `config.map_ambiguous`, `config.map_unused`, `target.mailbox_not_readable`,
 `apply.first_run_unbounded`, `keys.invalid`, `mail.mapping_not_approved` and `mail.mapping_changed`
-belong to the mail commands; `texts.render_contract_unknown` to `mail texts`. A report error (`snapshot.*`)
+belong to the mail commands; `texts.render_contract_unknown`, `apply.open_in_a_row` and `apply.locked_in_a_row` to `mail texts`. A report error (`snapshot.*`)
 that occurs while `apply` draws the snapshot a second time stops the run with exit 3.
 
 | Code | Exit | Explanation | Remedy |
@@ -122,6 +122,8 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `response.malformed` | 3 | A successful kernel answer had an unexpected form (not JSON, a missing field, or cut off). | Check that the server runs a supported kernel version; report the log line to the kernel maintainers. |
 | `snapshot.malformed` | report error | A list or batch answer of the target snapshot had an unexpected form or paged inconsistently; the snapshot is incomplete. | Repeat simulate; if it stays, report it to the kernel maintainers. |
 | `snapshot.no_hash` | report error | A document in the room of the scan source has no contentHash. | Have the document clarified in the target; without the hash duplicates cannot be ruled out. |
+| `apply.open_in_a_row` | 3 | Five texts in a row were left open (still in progress or an idempotency conflict). | Wait for the kernel to finish the pending requests, then start again; check the first error_id in the log. |
+| `apply.locked_in_a_row` | 3 | Five documents in a row stayed locked by another account after the retries. | Coordinate with the operator of the rendering drones, then start again. |
 | `texts.render_contract_unknown` | 2 | The dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x). | Check the dms version with mail check; use a tool version that knows the contract. |
 
 ## Kernel errors during apply

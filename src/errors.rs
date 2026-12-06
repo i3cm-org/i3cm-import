@@ -273,6 +273,18 @@ pub const CODES: &[Code] = &[
         remedy: "Have the document clarified in the target; without the hash duplicates cannot be ruled out.",
     },
     Code {
+        id: "apply.open_in_a_row",
+        severity: Exit3,
+        explanation: "Five texts in a row were left open (still in progress or an idempotency conflict).",
+        remedy: "Wait for the kernel to finish the pending requests, then start again; check the first error_id in the log.",
+    },
+    Code {
+        id: "apply.locked_in_a_row",
+        severity: Exit3,
+        explanation: "Five documents in a row stayed locked by another account after the retries.",
+        remedy: "Coordinate with the operator of the rendering drones, then start again.",
+    },
+    Code {
         id: "texts.render_contract_unknown",
         severity: Exit2,
         explanation: "The dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x).",

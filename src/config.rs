@@ -662,6 +662,9 @@ pub struct AttachmentTexts {
     /// The value at `status_pointer` that means success.
     pub ok_status: Option<String>,
     pub errors_pointer: Option<String>,
+    /// JSON pointer to the file name the response was made for; when it names one, it must equal
+    /// the attachment's name (case ignored).
+    pub filename_pointer: Option<String>,
     /// `tool` and `toolVersion` of the render request.
     pub tool: String,
     pub tool_version: Option<String>,
@@ -697,7 +700,7 @@ impl AttachmentTexts {
         json!({
             "dir": self.dir, "response_suffix": self.response_suffix, "md_pointer": self.md_pointer,
             "status_pointer": self.status_pointer, "ok_status": self.ok_status, "errors_pointer": self.errors_pointer,
-            "tool": self.tool, "tool_version": self.tool_version, "ignore_suffixes": self.ignore_suffixes,
+            "filename_pointer": self.filename_pointer, "tool": self.tool, "tool_version": self.tool_version, "ignore_suffixes": self.ignore_suffixes,
             "stages": self.stages, "max_response_bytes": self.max_response_bytes,
         })
     }
@@ -727,6 +730,7 @@ fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<Atta
         "status_pointer",
         "ok_status",
         "errors_pointer",
+        "filename_pointer",
         "tool",
         "tool_version",
         "ignore_suffixes",
@@ -755,6 +759,7 @@ fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<Atta
         return Err(invalid(&n.key(if status_pointer.is_some() { "ok_status" } else { "status_pointer" })));
     }
     let errors_pointer = ptr_opt("errors_pointer")?;
+    let filename_pointer = ptr_opt("filename_pointer")?;
     let text_ok = |s: &str| s.len() <= 200 && !s.chars().any(char::is_control);
     let tool = n.str_req("tool")?;
     if !text_ok(&tool) {
@@ -802,6 +807,7 @@ fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<Atta
         status_pointer,
         ok_status,
         errors_pointer,
+        filename_pointer,
         tool,
         tool_version,
         ignore_suffixes,

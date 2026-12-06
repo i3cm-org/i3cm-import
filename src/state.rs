@@ -325,6 +325,20 @@ impl State {
         Ok(n as u64)
     }
 
+    /// Number of entries whose key starts with `prefix`, in stage `text`, changed since `since`
+    /// (texts finished since a report, for the drift rule of `mail texts apply`).
+    pub fn texts_done_since(&self, prefix: &str, since: &str) -> Result<u64, Fail> {
+        let n: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE substr(key, 1, length(?1)) = ?1 AND stage = 'text' AND updated_at >= ?2",
+                [prefix, since],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        Ok(n as u64)
+    }
+
     /// Writes all fields of an entry.
     pub fn put(&self, e: &Entry) -> Result<(), Fail> {
         self.db

@@ -43,8 +43,8 @@ Severity in `src/errors.rs`: `Exit2`, `Exit3`, `Warning` (logged, the run goes o
 | Mail: key table | `keys.invalid` | 2 |
 | Mail: preconditions of `apply` | `mail.mapping_not_approved`, `mail.mapping_changed` (before any request), `apply.first_run_unbounded` | 2 |
 | `mail texts`: configuration and kernel checks | `config.invalid` at `texts.attachments` (section missing), `texts.render_contract_unknown` | 2 |
-| `mail texts apply`: preconditions | `mail.mapping_not_approved`, `mail.mapping_changed`, `apply.no_report`, `apply.report_stale`, `apply.report_errors`, `apply.first_run_unbounded` | 2 |
-| `mail texts apply`: during the run | `apply.text_race`, `apply.rejected_in_a_row` (context `text`, `text rights.denied`), `snapshot.malformed` (an attachment list or batch of unexpected form) | 3 |
+| `mail texts apply`: preconditions | `mail.mapping_not_approved`, `mail.mapping_changed`, `apply.no_report` (also at `--keys`, `kernel`, `render_form`), `apply.report_stale`, `apply.report_errors`, `apply.drift`, `apply.first_run_unbounded` | 2 |
+| `mail texts apply`: during the run | `apply.text_race`, `apply.rejected_in_a_row` (context `text`, `text rights.denied`), `apply.open_in_a_row`, `apply.locked_in_a_row` | 3 |
 
 Notes:
 

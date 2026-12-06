@@ -422,7 +422,16 @@ nothing and imports no mail.
 3. `mail texts apply --max-docs 20` for the first run (until the first text was stored a bound is
    required: `apply.first_run_unbounded`), then `mail texts apply`. `apply` needs the approval of the
    mapping and a simulate report of the same configuration and the same `--only` that is younger than
-   `limits.report_max_age_h` and has no errors (as for `mail apply`; there is no drift rule).
+   `limits.report_max_age_h`, has no errors, and was made with the same key table (SHA-256 and lines,
+   or none on both sides), the same kernel version, `dms` version and render form
+   (`apply.no_report` at `--keys`, `kernel` or `render_form` otherwise).
+4. `apply` plans first, exactly as `simulate` does, and writes nothing while it plans. Errors in the
+   plan stop it (`apply.report_errors`). **Drift rule:** the texts planned now plus the texts finished
+   since the report (a text planned again after a rejection counts once) may differ from the report's
+   `texts.would_write` (plus `texts.rejected_before` with `--retry-rejected`) by at most
+   `ceil(would_write × limits.drift_percent / 100)`, else `apply.drift`. Each response is read again
+   just before its text is sent; one that is no longer usable is counted as
+   `results.response_changed` and skipped.
 
 | Flag | Effect |
 |---|---|
@@ -440,7 +449,10 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
 - **Mail:** a mail directory whose mail this tool imported (or found as existing) is matched through
   the state. Any other mail is found by its key in the room of its mailbox, with the key table and the
   mail snapshot as for the duplicate prediction. Without `--keys` such mails count as `unmatched`. A
-  second mail directory that leads to the same target mail is counted as `same_target` and skipped.
+  further mail directory that leads to the same target mail is counted as `same_target` and skipped
+  only after an earlier one gave at least one pair with a usable response; until then each one is
+  tried (its documents are then counted once per visit, a document decided with a usable response
+  only once).
 - **Document:** the attachments of the target mail are read
   (`GET /v1/objects/{mail}/ends/attachments`, batch reads). A local file and a document are paired
   only when the SHA-256 of the file equals the document's `contentHash` (`sha256:<hex>`). Names are
@@ -461,14 +473,18 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
 |---|---|
 | success | `ok`; with a `done` mark `done` (nothing stored, not repeated) |
 | `dms.md_present` | `present` (never replaced); five in a row → `apply.text_race` |
-| `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (retried by the next run) |
-| `version.changed` | at most two tries, then `skipped:conflict` (retried by the next run) |
-| `idempotency.in_progress` (after its repeats), `idempotency.conflict` | left open, retried by the next run |
+| `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (retried by the next run); five documents in a row → `apply.locked_in_a_row` |
+| `version.changed` | the document is read again: with a text now → `present`; with other content → `skipped:changed` (counted as `results.changed`); unchanged → sent once more; a second `version.changed` → `skipped:conflict` (retried by the next run) |
+| `idempotency.in_progress` (after its repeats), `idempotency.conflict` | left open, retried by the next run; five in a row → `apply.open_in_a_row` |
 | `dms.content_changed`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | rejected (`skipped:<error_id>`); sent again only with `--retry-rejected`; ten rejections or three `rights.denied` in a row → `apply.rejected_in_a_row` |
 | network, 5xx, 401/403 without `rights.denied` | stop as for the other commands |
 
 The idempotency key of a text is
-`op_key("mail-texts", tenant, document id, sha256, "render", "", "")`.
+`op_key("mail-texts", tenant, document id, sha256, "render", "", <first 16 hex of sha256(md)>)`: a
+changed response is a new request, not an idempotency conflict.
+
+Only plain releases count as known `dms` versions (`0.4.3`, `v0.5.0`); a version with a suffix such
+as `0.5.0-rc1` stops the command with `texts.render_contract_unknown`.
 
 ### Report of `mail texts`
 
@@ -478,14 +494,15 @@ salted hash as in the mail reports):
 | Part | Counts |
 |---|---|
 | `render_form` | `dms-0.4` or `dms-0.5` |
+| `keys` | SHA-256 and lines of the key table, or null |
 | `mails` | `walked`, `skipped`, `identical`, `matched_state`, `matched_key`, `unmatched`, `same_target`, `target_unreadable`, `no_attachment_dir`, `attachment_dir_unreadable` |
 | `attachments` | `local` (attachment files of every walked mail), `of_unmatched_mails`, `checked` (of matched mails), `unreadable`, `with_response`, `no_response`, `usable`, `unusable` (per reason), `ignored` (per configured suffix), `other_entries` |
-| `target_attachments` | `read`, `missing` (listed but not readable), `unhashed` |
+| `target_attachments` | `read`, `missing` (listed but not readable), `malformed` (an object without `id`, `parts` or `texts`: counted and left out), `unhashed` |
 | `pairing` | `paired` (documents), `unpaired_local`, `unpaired_target` |
 | `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `bytes_md` |
-| `by_extension` | per file type (lower-case extension, `(none)`, `(other)`): `local`, `paired`, `would_write` |
+| `by_extension` | per file type: a known lower-case extension from a fixed list (office, text, image, archive and mail types), `(none)`, or `(other)` for every other ending, so no part of a file name that merely contains a dot reaches a report: `local`, `paired`, `would_write` |
 | `hashing` | `originals` and `attachments`: `read`, `cached` |
-| `results` (`apply`) | `ok`, `present`, `done`, `locked`, `conflict`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `stopped` |
+| `results` (`apply`) | `ok`, `present`, `done`, `locked`, `conflict`, `changed`, `response_changed`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `drift` (`would_write_report`, `would_write_now`, `finished_since_report`), `stopped` |
 
 Response files are evaluated and attachment files hashed only for mails whose target mail was found;
 `attachments.local` and `by_extension.*.local` count the files of all walked mails.

@@ -155,6 +155,7 @@ A response is a JSON document; the pointers say where the Markdown and the outco
 | `texts.attachments.status_pointer` | pointer | no | none | JSON pointer to the outcome; when set, a response is usable only when the value there is the string `ok_status` |
 | `texts.attachments.ok_status` | string | with `status_pointer` | — | the value of success; required exactly when `status_pointer` is set |
 | `texts.attachments.errors_pointer` | pointer | no | none | JSON pointer to the errors of the conversion; a response is usable only when nothing is there, or an empty list or string |
+| `texts.attachments.filename_pointer` | pointer | no | none | JSON pointer to the file name the response was made for; when the response names one (not empty), its last path component must equal the attachment's name, case ignored, else `name_mismatch` (guards against a stale response beside a replaced file) |
 | `texts.attachments.tool` | string | yes | — | sent as `tool` with `dms:render`; at most 200 bytes |
 | `texts.attachments.tool_version` | string | no | none | sent as `toolVersion` when set; at most 200 bytes |
 | `texts.attachments.ignore_suffixes` | list of strings | no | `[]` | ends of names of other derived files; counted per suffix, never read; not equal to `response_suffix` |
@@ -163,8 +164,9 @@ A response is a JSON document; the pointers say where the Markdown and the outco
 
 A response is usable when it is JSON, the status and errors pointers (when set) say success, and the
 Markdown is not empty (also after reduction to plain text), holds no `data:` address and no image
-reference (`![`). Otherwise its reason is counted: `unreadable`, `too_large`, `not_json`, `status`,
-`errors`, `empty`, `data_image`, `image_ref`; an attachment without a response counts as
+reference (`![`), and (with `filename_pointer`) names the attachment's file. Otherwise its reason is
+counted: `unreadable`, `too_large`, `not_json`, `status`, `errors`, `name_mismatch`, `empty`,
+`data_image`, `image_ref`; an attachment without a response counts as
 `no_response`.
 
 Example for the JSON answer of docling-serve (`{document: {md_content, …}, status, errors, …}`), with
@@ -179,6 +181,7 @@ texts:
     status_pointer: /status
     ok_status: success
     errors_pointer: /errors
+    filename_pointer: /document/filename
     tool: docling-serve
     ignore_suffixes: ["-import.md", ".error.md"]
 ```

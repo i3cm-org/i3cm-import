@@ -71,7 +71,9 @@ response is unusable, ignored derived files, mails found through the state and t
 read-only `simulate`, reports without names, the first-run bound and resuming, both `dms:render`
 forms (`dms` 0.4 and 0.5, the latter checked by the fake kernel), a configured image stage, an
 unknown `dms` version, rejected texts and `--retry-rejected`, `dms.md_present`, `--only`, the hash
-cache for attachments and three access denials in a row.
+cache for attachments, three access denials in a row, the apply gate (key table, drift), five locked
+or open documents in a row, `version.changed` with the document read again, an attachment object of
+odd form, and a second mail directory of the same mail.
 
 | Cases | Topic |
 |---|---|

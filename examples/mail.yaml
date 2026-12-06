@@ -62,6 +62,9 @@ texts:
     status_pointer: /status
     ok_status: success
     errors_pointer: /errors
+    # the file the response was made for must be the attachment (a stale response is not taken);
+    # if simulate counts name_mismatch for every file, the converter names files differently: drop it
+    filename_pointer: /document/filename
     tool: docling-serve
     # tool_version: "1.0.0"
     # other derived files beside the attachments: counted, never read

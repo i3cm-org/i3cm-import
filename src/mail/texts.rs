@@ -5,21 +5,28 @@
 //! A local attachment file and a target document are paired only by the SHA-256 of the bytes equal
 //! to the document's `contentHash`; nothing is paired by name. Only documents without a text get
 //! one; an existing text is never replaced.
+//!
+//! Both commands first plan: walk, pair and decide per document, without writing. `apply` then
+//! checks the plan against the simulate report (drift) and sends the planned texts.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{Classified, Item, Local, Remote, Status, TextsOpts, classify, load_keys, only_key, open_state};
 use crate::api::{Api, ApiError, Class, Client, KernelApi, op_key};
 use crate::common::{Env, HashTally, TOOL_NAME, TOOL_VERSION, hash_cached, kernel_json, min_limit, stop};
-use crate::config::AttachmentTexts;
+use crate::config::{AttachmentTexts, hex};
 use crate::engine::{Core, Stop, bump};
 use crate::errors::Fail;
+use crate::keys::Keys;
 use crate::log::{Event, Progress, rfc3339};
 use crate::paths::path_hash;
 use crate::render::{self, Form};
@@ -32,12 +39,25 @@ const KEY_PREFIX: &str = "text|";
 /// Report name prefixes.
 const SIMULATE: &str = "mail-texts-simulate";
 const APPLY: &str = "mail-texts-apply";
+/// Results in a row that stop `apply` (left open; locked after the retries).
+const OPEN_IN_A_ROW: u32 = 5;
+const LOCKED_IN_A_ROW: u32 = 5;
+
+/// File types counted by name in reports; every other extension is `(other)`, so that no part of a
+/// file name that merely contains a dot reaches a report.
+const KNOWN_EXT: &[&str] = &[
+    "pdf", "doc", "docx", "docm", "dot", "dotx", "xls", "xlsx", "xlsm", "ppt", "pptx", "pps", "ppsx", "odt", "ods", "odp", "rtf", "txt", "csv", "tsv", "htm",
+    "html", "xml", "json", "md", "eml", "msg", "ics", "vcf", "jpg", "jpeg", "png", "gif", "tif", "tiff", "bmp", "heic", "heif", "webp", "svg", "zip", "7z",
+    "rar", "gz", "tar", "p7s", "p7m", "asc", "sig", "dat", "pages", "numbers", "key",
+];
 
 /// An attachment file of a mail directory.
 #[derive(Clone, Debug)]
 pub(crate) struct LocalFile {
     pub path: PathBuf,
-    /// File type for the counts: the lower-case extension, `(none)` or `(other)`.
+    /// The file name as bytes (compared with a file name the response names).
+    pub name: Vec<u8>,
+    /// File type for the counts: a known lower-case extension, `(none)` or `(other)`.
     pub ext: String,
     /// The response file beside it, if there is one.
     pub response: Option<PathBuf>,
@@ -59,16 +79,13 @@ pub(crate) enum DirState {
     Listed(Listed),
 }
 
-/// The file type of a name for the counts (never the name itself).
+/// The file type of a name for the counts (never a part of the name itself): a known extension,
+/// `(none)` or `(other)`.
 pub(crate) fn ext_of(name: &[u8]) -> String {
     match name.iter().rposition(|b| *b == b'.') {
         Some(p) if p > 0 && p + 1 < name.len() => {
-            let e = &name[p + 1..];
-            if e.len() <= 10 && e.iter().all(u8::is_ascii_alphanumeric) {
-                String::from_utf8_lossy(e).to_ascii_lowercase()
-            } else {
-                "(other)".to_string()
-            }
+            let e = String::from_utf8_lossy(&name[p + 1..]).to_ascii_lowercase();
+            if KNOWN_EXT.contains(&e.as_str()) { e } else { "(other)".to_string() }
         }
         _ => "(none)".to_string(),
     }
@@ -112,9 +129,10 @@ pub(crate) fn list_dir(dir: &Path, tc: &AttachmentTexts) -> DirState {
         }
         let mut rn = b.to_vec();
         rn.extend_from_slice(suffix);
-        let response = set.contains(rn.as_slice()).then(|| dir.join(std::ffi::OsStr::from_bytes(&rn)));
+        let response = set.contains(rn.as_slice()).then(|| dir.join(OsStr::from_bytes(&rn)));
         l.files.push(LocalFile {
             path: dir.join(n),
+            name: b.to_vec(),
             ext: ext_of(b),
             response,
         });
@@ -122,8 +140,8 @@ pub(crate) fn list_dir(dir: &Path, tc: &AttachmentTexts) -> DirState {
     DirState::Listed(l)
 }
 
-/// The Markdown of a response, or the reason it is not usable.
-pub(crate) fn evaluate_json(v: &Value, tc: &AttachmentTexts) -> Result<String, &'static str> {
+/// The Markdown of a response for the attachment named `name`, or the reason it is not usable.
+pub(crate) fn evaluate_json(v: &Value, tc: &AttachmentTexts, name: &[u8]) -> Result<String, &'static str> {
     if let (Some(p), Some(ok)) = (&tc.status_pointer, &tc.ok_status)
         && v.pointer(p).and_then(Value::as_str) != Some(ok.as_str())
     {
@@ -135,6 +153,15 @@ pub(crate) fn evaluate_json(v: &Value, tc: &AttachmentTexts) -> Result<String, &
             Some(Value::Array(a)) if a.is_empty() => {}
             Some(Value::String(s)) if s.trim().is_empty() => {}
             Some(_) => return Err("errors"),
+        }
+    }
+    // a response made for another file (a stale one, say) is not taken
+    if let Some(p) = &tc.filename_pointer
+        && let Some(named) = v.pointer(p).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        let base = named.rsplit(['/', '\\']).next().unwrap_or(named);
+        if base.to_lowercase() != String::from_utf8_lossy(name).to_lowercase() {
+            return Err("name_mismatch");
         }
     }
     let md = v.pointer(&tc.md_pointer).and_then(Value::as_str).unwrap_or("");
@@ -151,7 +178,7 @@ pub(crate) fn evaluate_json(v: &Value, tc: &AttachmentTexts) -> Result<String, &
 }
 
 /// Reads a response file (at most `max_response_bytes`) and evaluates it.
-pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts) -> Result<String, &'static str> {
+pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts, name: &[u8]) -> Result<String, &'static str> {
     let mut f = open_read(path).map_err(|_| "unreadable")?;
     let m = f.metadata().map_err(|_| "unreadable")?;
     if !m.is_file() {
@@ -166,7 +193,7 @@ pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts) -> Result<String, &'st
         return Err("too_large");
     }
     let v: Value = serde_json::from_slice(&buf).map_err(|_| "not_json")?;
-    evaluate_json(&v, tc)
+    evaluate_json(&v, tc, name)
 }
 
 /// A `sha256:<hex>` content hash (or bare hex) in its normalised form: 64 lower-case hex digits.
@@ -185,13 +212,46 @@ struct TargetDoc {
     media_type: String,
 }
 
+/// Whether a `texts` list names `dms:md`: entries as names, or as objects with `type`, `textType`
+/// or `name`.
+fn names_md(texts: &[Value]) -> bool {
+    texts
+        .iter()
+        .any(|x| x.as_str() == Some("dms:md") || ["type", "textType", "name"].iter().any(|k| x.get(k).and_then(Value::as_str) == Some("dms:md")))
+}
+
+/// One object view as an attachment document; `None` when it lacks `id`, `parts` or `texts`.
+fn parse_doc(o: &Value) -> Option<TargetDoc> {
+    let id = o.get("id").and_then(Value::as_str)?;
+    let parts = o.get("parts").and_then(Value::as_array)?;
+    let texts = o.get("texts").and_then(Value::as_array)?;
+    let attr = parts
+        .iter()
+        .find_map(|p| p.pointer("/attributes/contentHash").filter(|v| !v.is_null()))
+        .and_then(Value::as_str);
+    let sha = match attr {
+        Some(h) if h.trim().to_ascii_lowercase().starts_with("sha256:") => norm_hash(h),
+        Some(_) => None,
+        None => o.pointer("/content/sha256").and_then(Value::as_str).and_then(norm_hash),
+    };
+    Some(TargetDoc {
+        id: id.to_string(),
+        sha,
+        has_md: names_md(texts),
+        media_type: o.pointer("/content/mediaType").and_then(Value::as_str).unwrap_or("").to_string(),
+    })
+}
+
 enum TargetRead {
     Docs {
         docs: Vec<TargetDoc>,
         missing: u64,
+        /// Objects of unexpected form (counted, left out).
+        malformed: u64,
     },
     /// Not readable by this account (or gone).
     Unreadable,
+    /// The list or batch answer itself had an unexpected form.
     Malformed,
 }
 
@@ -211,41 +271,24 @@ fn read_target(api: &dyn Api, mail: &str) -> Result<TargetRead, Fail> {
         Err(e) => return soft(e),
     };
     let mut docs = Vec::new();
-    let mut found = 0u64;
+    let (mut objects_n, mut malformed) = (0u64, 0u64);
     for chunk in ids.chunks(200) {
         let objects = match api.batch(chunk) {
             Ok(o) => o,
             Err(e) => return soft(e),
         };
         for o in objects {
-            let Some(id) = o.get("id").and_then(Value::as_str) else {
-                return Ok(TargetRead::Malformed);
-            };
-            let (Some(parts), Some(texts)) = (o.get("parts").and_then(Value::as_array), o.get("texts").and_then(Value::as_array)) else {
-                return Ok(TargetRead::Malformed);
-            };
-            let attr = parts
-                .iter()
-                .find_map(|p| p.pointer("/attributes/contentHash").filter(|v| !v.is_null()))
-                .and_then(Value::as_str);
-            let sha = match attr {
-                Some(h) if h.trim().to_ascii_lowercase().starts_with("sha256:") => norm_hash(h),
-                Some(_) => None,
-                None => o.pointer("/content/sha256").and_then(Value::as_str).and_then(norm_hash),
-            };
-            let media_type = o.pointer("/content/mediaType").and_then(Value::as_str).unwrap_or("").to_string();
-            found += 1;
-            docs.push(TargetDoc {
-                id: id.to_string(),
-                sha,
-                has_md: texts.iter().any(|x| x.as_str() == Some("dms:md")),
-                media_type,
-            });
+            objects_n += 1;
+            match parse_doc(&o) {
+                Some(d) => docs.push(d),
+                None => malformed += 1,
+            }
         }
     }
     Ok(TargetRead::Docs {
         docs,
-        missing: ids.len() as u64 - found.min(ids.len() as u64),
+        missing: (ids.len() as u64).saturating_sub(objects_n),
+        malformed,
     })
 }
 
@@ -257,7 +300,7 @@ struct ExtCount {
     would_write: u64,
 }
 
-/// Every counter of the step.
+/// Every counter of the plan.
 #[derive(Debug, Default)]
 struct Tally {
     // mails
@@ -285,6 +328,7 @@ struct Tally {
     // target
     target_docs: u64,
     target_missing: u64,
+    target_malformed: u64,
     target_unhashed: u64,
     // pairing
     paired: u64,
@@ -302,6 +346,17 @@ struct Tally {
     hashing: HashTally,
 }
 
+/// A text the plan would send.
+struct Work {
+    doc: TargetDoc,
+    file: LocalFile,
+    size: u64,
+    sha: String,
+    stage: String,
+    key: String,
+    existing: Option<Entry>,
+}
+
 /// The results of `apply`.
 #[derive(Debug, Default)]
 struct Results {
@@ -310,6 +365,10 @@ struct Results {
     done: u64,
     locked: u64,
     conflict: u64,
+    /// The document changed (other content) while the text was being sent.
+    changed: u64,
+    /// The response was no longer usable when it was read again for sending.
+    response_changed: u64,
     rejected: BTreeMap<String, u64>,
     open: BTreeMap<String, u64>,
     sent: u64,
@@ -329,6 +388,8 @@ struct Writer<'a> {
     present_row: u32,
     rejected_row: u32,
     denied_row: u32,
+    open_row: u32,
+    locked_row: u32,
     r: Results,
 }
 
@@ -364,12 +425,36 @@ impl Writer<'_> {
         );
     }
 
+    /// Books a final result; every result but `skipped:locked` ends a run of locked documents.
     fn finish(&mut self, e: &mut Entry, result: &str) -> Result<(), Stop> {
         e.stage = "text".into();
         e.text_result = Some(result.to_string());
         e.error_id = None;
         e.http_status = None;
+        self.open_row = 0;
+        if result != "skipped:locked" {
+            self.locked_row = 0;
+        }
         self.save(e)
+    }
+
+    /// After `version.changed`: the document as it is now. `Some(result)` ends the step for it
+    /// (it has a text now, or other content); `None` lets the text be sent again.
+    fn recheck(&mut self, e: &Entry, doc: &TargetDoc) -> Result<Option<&'static str>, Stop> {
+        match self.api.get_object(&doc.id) {
+            Ok(o) => match parse_doc(&o) {
+                Some(now) if now.has_md => Ok(Some("present")),
+                Some(now) if now.sha.as_deref() != Some(e.sha256.as_str()) => Ok(Some("skipped:changed")),
+                Some(_) => Ok(None),
+                None => Ok(Some("skipped:conflict")),
+            },
+            Err(err) => {
+                if let Some(s) = Core::fatal(&err) {
+                    return Err(s);
+                }
+                Ok(Some("skipped:conflict"))
+            }
+        }
     }
 
     /// `dms:render` with `outcome: ok` for one document.
@@ -398,7 +483,9 @@ impl Writer<'_> {
                 content_sha256: &sha,
             },
         );
-        let key = op_key("mail-texts", self.tenant, &doc.id, &sha, "render", "", "");
+        // the Markdown is part of the key: a changed response is a new request, not a conflict
+        let md_hash = hex(&Sha256::digest(md.as_bytes()));
+        let key = op_key("mail-texts", self.tenant, &doc.id, &sha, "render", "", &md_hash[..16]);
         let (mut locks, mut conflicts) = (0, 0);
         loop {
             match self.api.module_op("dms", "render", &body, &key) {
@@ -434,15 +521,36 @@ impl Writer<'_> {
                     locks += 1;
                     if locks >= 3 {
                         self.r.locked += 1;
-                        return self.finish(e, "skipped:locked");
+                        self.finish(e, "skipped:locked")?;
+                        self.locked_row += 1;
+                        if self.locked_row >= LOCKED_IN_A_ROW {
+                            return Err(Stop::Fail(Fail::new("apply.locked_in_a_row")));
+                        }
+                        return Ok(());
                     }
                     self.env.clock.sleep(Duration::from_secs(20));
                 }
                 Err(err) if err.is("version.changed") => {
                     conflicts += 1;
-                    if conflicts >= 2 {
-                        self.r.conflict += 1;
-                        return self.finish(e, "skipped:conflict");
+                    // the document changed: read it again before anything is sent again
+                    match self.recheck(e, doc)? {
+                        Some("present") => {
+                            self.r.present += 1;
+                            return self.finish(e, "present");
+                        }
+                        Some("skipped:changed") => {
+                            self.r.changed += 1;
+                            return self.finish(e, "skipped:changed");
+                        }
+                        Some(r) => {
+                            self.r.conflict += 1;
+                            return self.finish(e, r);
+                        }
+                        None if conflicts >= 2 => {
+                            self.r.conflict += 1;
+                            return self.finish(e, "skipped:conflict");
+                        }
+                        None => {}
                     }
                 }
                 Err(err) => {
@@ -456,12 +564,16 @@ impl Writer<'_> {
                         e.detail = Some(err.detail().to_string());
                         self.save(e)?;
                         bump(&mut self.r.open, &err.code());
+                        self.locked_row = 0;
+                        self.open_row += 1;
+                        if self.open_row >= OPEN_IN_A_ROW {
+                            return Err(Stop::Fail(Fail::new("apply.open_in_a_row")));
+                        }
                         return Ok(());
                     }
                     self.log("WARN", "text_rejected", e, Some(&err));
                     let code = err.code();
-                    e.stage = "text".into();
-                    e.text_result = Some(format!("skipped:{code}"));
+                    self.finish(e, &format!("skipped:{code}"))?;
                     e.error_id = Some(code.clone());
                     e.http_status = err.status;
                     e.detail = Some(err.detail().to_string());
@@ -486,9 +598,15 @@ impl Writer<'_> {
     }
 }
 
+/// The key table as the report names it: SHA-256 and lines, or null.
+fn keys_json(keys: Option<&Keys>) -> Value {
+    keys.map(|k| json!({"sha256": k.sha256, "rows": k.lines})).unwrap_or(Value::Null)
+}
+
 /// The report preconditions of `apply`: the newest simulate report of this configuration with the
-/// same `--only`, young enough and without errors.
-fn check_report(env: &Env, local: &Local, salt: &[u8]) -> Result<(), Fail> {
+/// same `--only`, young enough and without errors, made with the same key table against the same
+/// kernel, `dms` version and render form. Returns the report and its time.
+fn check_report(env: &Env, local: &Local, remote: &Remote, salt: &[u8], keys: Option<&Keys>, form: Form) -> Result<(Value, DateTime<Utc>), Fail> {
     let want = only_key(salt, local.only.as_deref());
     let same_config = |r: &Value| r.get("config_sha256").and_then(Value::as_str) == Some(local.config_sha.as_str());
     let rep = match crate::report::latest_where(&local.report_dir, SIMULATE, |r| {
@@ -512,7 +630,19 @@ fn check_report(env: &Env, local: &Local, salt: &[u8]) -> Result<(), Fail> {
     if rep.get("errors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
         return Err(Fail::new("apply.report_errors"));
     }
-    Ok(())
+    if rep.get("keys").unwrap_or(&Value::Null) != &keys_json(keys) {
+        return Err(Fail::new("apply.no_report").at("--keys"));
+    }
+    if rep.get("render_form").and_then(Value::as_str) != Some(form.label()) {
+        return Err(Fail::new("apply.no_report").at("render_form"));
+    }
+    let dms_now = remote.modules.get("dms").map(String::as_str);
+    if rep.pointer("/kernel/version").and_then(Value::as_str) != Some(remote.found.kernel.version.as_str())
+        || rep.pointer("/modules/dms").and_then(Value::as_str) != dms_now
+    {
+        return Err(Fail::new("apply.no_report").at("kernel"));
+    }
+    Ok((rep, rep_at))
 }
 
 /// The mail of the target for a walked mail: from the state (imported by this tool, or found as
@@ -534,61 +664,32 @@ fn target_mail(state: &State, c: &Classified, remote: &Remote, it: &Item) -> Res
     Ok(None)
 }
 
-pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &TextsOpts, apply: bool) -> Result<i32, Fail> {
-    let tc = local.cfg.texts.as_ref().ok_or_else(|| Fail::new("config.invalid").at("texts.attachments"))?;
-    if !remote.found.has("dms", &["render"]) {
-        return Err(Fail::new("target.module_missing").at("dms"));
-    }
-    let form = render::form_of(&remote.found).ok_or_else(|| Fail::new("texts.render_contract_unknown"))?;
-    if apply && !local.state_dir.join("state.sqlite").exists() {
-        return Err(Fail::new("apply.no_report"));
-    }
-    let state = open_state(env, local)?;
-    if apply {
-        check_report(env, local, &state.salt)?;
-    }
-    let keys = load_keys(local)?;
-    let api = KernelApi { c: client };
-    let c = classify(env, &api, local, remote, &state, keys.as_ref(), false, false)?;
-    let mut errors: Vec<Value> = c.snapshot.as_ref().map(|s| s.errors.clone()).unwrap_or_default();
-    for d in &c.unreadable_dirs {
-        errors.push(json!({"code": "source.dir_unreadable", "path_hash": path_hash(&state.salt, d)}));
-    }
-    if apply && !errors.is_empty() {
-        return Err(Fail::new("apply.report_errors").at("snapshot"));
-    }
-    let max_docs = min_limit(0, opts.max_docs);
-    if apply && max_docs == 0 && state.texts_stored(KEY_PREFIX)? == 0 {
-        return Err(Fail::new("apply.first_run_unbounded"));
-    }
-
-    let mut t = Tally {
-        ignored: vec![0; tc.ignore_suffixes.len()],
-        ..Default::default()
-    };
-    let mut w = Writer {
-        env,
-        state: &state,
-        api: &api,
-        tenant: &local.cfg.target.tenant,
-        tc,
-        form,
-        max_docs,
-        max_bytes: min_limit(0, opts.max_bytes),
-        present_row: 0,
-        rejected_row: 0,
-        denied_row: 0,
-        r: Results::default(),
-    };
+/// The plan: walk, pair, decide; nothing is written to the target.
+#[allow(clippy::too_many_arguments)]
+fn plan(
+    env: &Env,
+    api: &dyn Api,
+    state: &State,
+    c: &Classified,
+    remote: &Remote,
+    tc: &AttachmentTexts,
+    retry_rejected: bool,
+    t: &mut Tally,
+    errors: &mut Vec<Value>,
+) -> Result<Vec<Work>, Fail> {
     let progress = Progress::new();
-    let mut seen_mails: HashSet<String> = HashSet::new();
-    let mut stopped: Option<Stop> = None;
+    let mut work = Vec::new();
+    // target mails whose attachments gave at least one usable pairing; a later mail directory of
+    // the same target mail is skipped only then
+    let mut done_targets: HashSet<String> = HashSet::new();
+    // documents decided with a usable response (also when visited again)
+    let mut decided: HashSet<String> = HashSet::new();
     for it in &c.items {
         progress.tick(
             &env.log,
             env.clock.now(),
             "texts",
-            &format!("mails={} paired={} written={}", t.mails, t.paired, w.r.ok),
+            &format!("mails={} paired={} planned={}", t.mails, t.paired, work.len()),
         );
         t.mails += 1;
         match it.status {
@@ -606,9 +707,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             t.mails_skipped += 1;
             continue;
         }
-        let target = target_mail(&state, &c, remote, it)?;
+        let target = target_mail(state, c, remote, it)?;
         if let Some((id, _)) = &target
-            && !seen_mails.insert(id.clone())
+            && done_targets.contains(id)
         {
             t.same_target += 1;
             continue;
@@ -656,7 +757,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         let mut locals: Vec<(&LocalFile, u64, String, Result<String, &'static str>)> = Vec::new();
         for f in &listed.files {
             t.checked += 1;
-            let Some((size, sha)) = hash_cached(env, &state, &f.path, &mut t.hashing)? else {
+            let Some((size, sha)) = hash_cached(env, state, &f.path, &mut t.hashing)? else {
                 t.unreadable += 1;
                 continue;
             };
@@ -667,7 +768,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
                 }
                 Some(p) => {
                     t.with_response += 1;
-                    let r = evaluate(p, tc);
+                    let r = evaluate(p, tc, &f.name);
                     match &r {
                         Ok(_) => t.usable += 1,
                         Err(reason) => bump(&mut t.unusable, reason),
@@ -678,9 +779,10 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             locals.push((f, size, sha, resp));
         }
         // target side
-        let docs = match read_target(&api, &mail_id)? {
-            TargetRead::Docs { docs, missing } => {
+        let docs = match read_target(api, &mail_id)? {
+            TargetRead::Docs { docs, missing, malformed } => {
                 t.target_missing += missing;
+                t.target_malformed += malformed;
                 docs
             }
             TargetRead::Unreadable => {
@@ -688,10 +790,6 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
                 continue;
             }
             TargetRead::Malformed => {
-                if apply {
-                    stopped = Some(Stop::Fail(Fail::halt("snapshot.malformed", None)));
-                    break;
-                }
                 errors.push(json!({"code": "snapshot.malformed", "context": "attachments"}));
                 continue;
             }
@@ -703,6 +801,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         for (i, l) in locals.iter().enumerate() {
             by_sha.entry(l.2.as_str()).or_default().push(i);
         }
+        let mut usable_pairing = false;
         for doc in &docs {
             let Some(sha) = &doc.sha else {
                 t.target_unhashed += 1;
@@ -712,12 +811,18 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
                 t.unpaired_target += 1;
                 continue;
             };
+            if decided.contains(&doc.id) {
+                continue;
+            }
             t.paired += 1;
             // equal bytes: the first candidate with a usable response, else the first
             let pick = cands.iter().copied().find(|&i| locals[i].3.is_ok()).unwrap_or(cands[0]);
             let (f, size, _, resp) = &locals[pick];
-            let ext = t.by_ext.entry(f.ext.clone()).or_default();
-            ext.paired += 1;
+            t.by_ext.entry(f.ext.clone()).or_default().paired += 1;
+            if resp.is_ok() {
+                usable_pairing = true;
+                decided.insert(doc.id.clone());
+            }
             if doc.has_md {
                 t.already_text += 1;
                 continue;
@@ -740,7 +845,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
                     t.known += 1;
                     continue;
                 }
-                Some(r) if text_rejected(r) && !opts.retry_rejected => {
+                Some(r) if text_rejected(r) && !retry_rejected => {
                     t.rejected_before += 1;
                     continue;
                 }
@@ -749,27 +854,129 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             t.would_write += 1;
             t.bytes_md += md.len() as u64;
             t.by_ext.entry(f.ext.clone()).or_default().would_write += 1;
-            if !apply {
-                continue;
-            }
-            let mut e = existing.unwrap_or_else(|| Entry {
-                key: key.clone(),
+            work.push(Work {
+                doc: doc.clone(),
+                file: (*f).clone(),
+                size: *size,
+                sha: sha.clone(),
+                stage: stage.to_string(),
+                key,
+                existing,
+            });
+        }
+        if usable_pairing {
+            done_targets.insert(mail_id);
+        }
+    }
+    Ok(work)
+}
+
+pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &TextsOpts, apply: bool) -> Result<i32, Fail> {
+    let tc = local.cfg.texts.as_ref().ok_or_else(|| Fail::new("config.invalid").at("texts.attachments"))?;
+    if !remote.found.has("dms", &["render"]) {
+        return Err(Fail::new("target.module_missing").at("dms"));
+    }
+    let form = render::form_of(&remote.found).ok_or_else(|| Fail::new("texts.render_contract_unknown"))?;
+    if apply && !local.state_dir.join("state.sqlite").exists() {
+        return Err(Fail::new("apply.no_report"));
+    }
+    let state = open_state(env, local)?;
+    let keys = load_keys(local)?;
+    let report_ref = if apply {
+        Some(check_report(env, local, remote, &state.salt, keys.as_ref(), form)?)
+    } else {
+        None
+    };
+    let api = KernelApi { c: client };
+    let c = classify(env, &api, local, remote, &state, keys.as_ref(), false, false)?;
+    let mut errors: Vec<Value> = c.snapshot.as_ref().map(|s| s.errors.clone()).unwrap_or_default();
+    for d in &c.unreadable_dirs {
+        errors.push(json!({"code": "source.dir_unreadable", "path_hash": path_hash(&state.salt, d)}));
+    }
+    if apply && !errors.is_empty() {
+        return Err(Fail::new("apply.report_errors").at("snapshot"));
+    }
+    let max_docs = min_limit(0, opts.max_docs);
+    if apply && max_docs == 0 && state.texts_stored(KEY_PREFIX)? == 0 {
+        return Err(Fail::new("apply.first_run_unbounded"));
+    }
+
+    let mut t = Tally {
+        ignored: vec![0; tc.ignore_suffixes.len()],
+        ..Default::default()
+    };
+    let work = plan(env, &api, &state, &c, remote, tc, opts.retry_rejected, &mut t, &mut errors)?;
+
+    let mut w = Writer {
+        env,
+        state: &state,
+        api: &api,
+        tenant: &local.cfg.target.tenant,
+        tc,
+        form,
+        max_docs,
+        max_bytes: min_limit(0, opts.max_bytes),
+        present_row: 0,
+        rejected_row: 0,
+        denied_row: 0,
+        open_row: 0,
+        locked_row: 0,
+        r: Results::default(),
+    };
+    let mut stopped: Option<Stop> = None;
+    let mut drift = Value::Null;
+    if let Some((rep, rep_at)) = &report_ref {
+        if !errors.is_empty() {
+            return Err(Fail::new("apply.report_errors").at("attachments"));
+        }
+        // drift: texts planned now plus texts finished since the report, against the report
+        let n = |k: &str| rep.pointer(&format!("/texts/{k}")).and_then(Value::as_u64).unwrap_or(0);
+        let mut expected = n("would_write");
+        if opts.retry_rejected {
+            expected += n("rejected_before");
+        }
+        let since = rfc3339(*rep_at);
+        let finished = state.texts_done_since(KEY_PREFIX, &since)?;
+        // planned again although finished since the report (a rejected text sent again): once
+        let again = work
+            .iter()
+            .filter(|x| x.existing.as_ref().is_some_and(|e| e.stage == "text" && e.updated_at >= since))
+            .count() as u64;
+        let actual = work.len() as u64 + finished - again.min(finished);
+        let allowed = if expected == 0 {
+            0
+        } else {
+            (expected * local.cfg.limits.drift_percent).div_ceil(100)
+        };
+        drift = json!({"would_write_report": expected, "would_write_now": work.len(), "finished_since_report": finished});
+        if actual.abs_diff(expected) > allowed {
+            return Err(Fail::new("apply.drift"));
+        }
+        for x in &work {
+            // read again: the response may have changed since the plan
+            let md = match evaluate(x.file.response.as_deref().unwrap_or(Path::new("")), tc, &x.file.name) {
+                Ok(md) => md,
+                Err(_) => {
+                    w.r.response_changed += 1;
+                    continue;
+                }
+            };
+            let mut e = x.existing.clone().unwrap_or_else(|| Entry {
+                key: x.key.clone(),
                 ..Default::default()
             });
-            e.path = f.path.to_string_lossy().into_owned();
-            e.path_hash = path_hash(&state.salt, &f.path);
-            e.size = *size;
-            e.sha256 = sha.clone();
-            e.object_id = Some(doc.id.clone());
-            if let Err(s) = w.write(&mut e, doc, stage, md) {
+            e.path = x.file.path.to_string_lossy().into_owned();
+            e.path_hash = path_hash(&state.salt, &x.file.path);
+            e.size = x.size;
+            e.sha256 = x.sha.clone();
+            e.object_id = Some(x.doc.id.clone());
+            if let Err(s) = w.write(&mut e, &x.doc, &x.stage, &md) {
                 stopped = Some(s);
                 break;
             }
         }
-        if stopped.is_some() {
-            break;
-        }
     }
+
     let (stopped_code, exit) = match &stopped {
         None => (Value::Null, None),
         Some(Stop::Limit(what)) => (json!(what), None),
@@ -797,6 +1004,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         "target": {"tenant": local.cfg.target.tenant},
         "errors": errors,
         "prediction": if keys.is_some() { "keys" } else { "none" },
+        "keys": keys_json(keys.as_ref()),
         "mails": {
             "walked": t.mails, "skipped": t.mails_skipped, "identical": t.identical,
             "matched_state": t.matched_state, "matched_key": t.matched_key, "unmatched": t.unmatched,
@@ -808,7 +1016,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             "with_response": t.with_response, "no_response": t.no_response, "usable": t.usable, "unusable": t.unusable,
             "ignored": ignored, "other_entries": t.other_entries,
         },
-        "target_attachments": {"read": t.target_docs, "missing": t.target_missing, "unhashed": t.target_unhashed},
+        "target_attachments": {"read": t.target_docs, "missing": t.target_missing, "malformed": t.target_malformed, "unhashed": t.target_unhashed},
         "pairing": {"paired": t.paired, "unpaired_local": t.unpaired_local, "unpaired_target": t.unpaired_target},
         "texts": {
             "already_text": t.already_text, "no_text": t.no_text, "stage_unsupported": t.stage_unsupported,
@@ -825,8 +1033,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         let r = &w.r;
         report["results"] = json!({
             "ok": r.ok, "present": r.present, "done": r.done, "locked": r.locked, "conflict": r.conflict,
+            "changed": r.changed, "response_changed": r.response_changed,
             "rejected": r.rejected, "open": r.open, "sent": r.sent, "bytes_sent": r.bytes_sent,
-            "retry_rejected": opts.retry_rejected, "stopped": stopped_code,
+            "retry_rejected": opts.retry_rejected, "drift": drift, "stopped": stopped_code,
         });
     }
     let n_errors = report["errors"].as_array().map(Vec::len).unwrap_or(0);
@@ -862,6 +1071,7 @@ mod tests {
             status_pointer: Some("/status".into()),
             ok_status: Some("success".into()),
             errors_pointer: Some("/errors".into()),
+            filename_pointer: None,
             tool: "converter".into(),
             tool_version: None,
             ignore_suffixes: vec!["-import.md".into(), ".error.md".into()],
@@ -873,23 +1083,36 @@ mod tests {
     #[test]
     fn responses() {
         let c = tc();
-        let ok = json!({"document": {"md_content": "# Title\n\nText"}, "status": "success", "errors": []});
-        assert_eq!(evaluate_json(&ok, &c).unwrap(), "# Title\n\nText");
+        let n = b"a.pdf";
+        let ok = json!({"document": {"md_content": "# Title\n\nText", "filename": "A.PDF"}, "status": "success", "errors": []});
+        assert_eq!(evaluate_json(&ok, &c, n).unwrap(), "# Title\n\nText");
         let mut v = ok.clone();
         v["status"] = json!("failure");
-        assert_eq!(evaluate_json(&v, &c), Err("status"));
+        assert_eq!(evaluate_json(&v, &c, n), Err("status"));
         let mut v = ok.clone();
         v["errors"] = json!([{"x": 1}]);
-        assert_eq!(evaluate_json(&v, &c), Err("errors"));
+        assert_eq!(evaluate_json(&v, &c, n), Err("errors"));
         let mut v = ok.clone();
         v["document"]["md_content"] = json!("  ");
-        assert_eq!(evaluate_json(&v, &c), Err("empty"));
+        assert_eq!(evaluate_json(&v, &c, n), Err("empty"));
         let mut v = ok.clone();
         v["document"]["md_content"] = json!("a ![x](data:image/png;base64,AA)");
-        assert_eq!(evaluate_json(&v, &c), Err("data_image"));
-        let mut v = ok;
+        assert_eq!(evaluate_json(&v, &c, n), Err("data_image"));
+        let mut v = ok.clone();
         v["document"]["md_content"] = json!("a ![x](pic.png)");
-        assert_eq!(evaluate_json(&v, &c), Err("image_ref"));
+        assert_eq!(evaluate_json(&v, &c, n), Err("image_ref"));
+        // the file name the response names must be the attachment's (case ignored)
+        let c = AttachmentTexts {
+            filename_pointer: Some("/document/filename".into()),
+            ..tc()
+        };
+        assert!(evaluate_json(&ok, &c, n).is_ok());
+        assert_eq!(evaluate_json(&ok, &c, b"b.pdf"), Err("name_mismatch"));
+        let mut v = ok.clone();
+        v["document"]["filename"] = json!("/tmp/upload/a.pdf");
+        assert!(evaluate_json(&v, &c, n).is_ok());
+        v["document"]["filename"] = json!("");
+        assert!(evaluate_json(&v, &c, n).is_ok(), "an empty name is no claim");
     }
 
     #[test]
@@ -901,7 +1124,7 @@ mod tests {
         }
         std::fs::create_dir(p.join("sub")).unwrap();
         let DirState::Listed(l) = list_dir(p, &tc()) else { panic!("listed") };
-        let names: Vec<String> = l.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = l.files.iter().map(|f| String::from_utf8_lossy(&f.name).into_owned()).collect();
         assert_eq!(names, vec!["a.pdf", "b.jpg", "c", "notes.md"]);
         assert!(l.files[0].response.is_some() && l.files[1].response.is_none());
         assert_eq!(l.ignored, vec![1, 1]);
@@ -911,12 +1134,26 @@ mod tests {
     }
 
     #[test]
-    fn hashes() {
+    fn hashes_and_types() {
         let h = "AB".repeat(32);
         assert_eq!(norm_hash(&format!("sha256:{h}")), Some("ab".repeat(32)));
         assert_eq!(norm_hash("sha256:abc"), None);
         assert_eq!(ext_of(b".hidden"), "(none)");
         assert_eq!(ext_of(b"x.tar.GZ"), "gz");
         assert_eq!(ext_of(b"x.a b"), "(other)");
+        // a dot inside a name gives no part of the name to a report
+        assert_eq!(ext_of(b"a.Meier"), "(other)");
+        assert_eq!(ext_of(b"invoice.12345"), "(other)");
+        assert_eq!(ext_of(b"Scan.PDF"), "pdf");
+    }
+
+    #[test]
+    fn documents_of_odd_form() {
+        let ok = json!({"id": "d", "parts": [{"attributes": {"contentHash": format!("sha256:{}", "a".repeat(64))}}],
+                        "texts": [{"type": "dms:md"}], "content": {"mediaType": "application/pdf"}});
+        let d = parse_doc(&ok).unwrap();
+        assert!(d.has_md && d.sha.is_some());
+        assert!(parse_doc(&json!({"id": "d", "texts": []})).is_none());
+        assert!(parse_doc(&json!({"parts": [], "texts": []})).is_none());
     }
 }

@@ -646,3 +646,191 @@ fn example_config_has_attachment_texts() {
     let a = i3cm_import::config::parse_mail(&without, Path::new("/home/someone")).unwrap();
     assert!(a.texts.is_none());
 }
+
+/// A mail of bob imported by another importer with `n` attachments that each have a usable text;
+/// returns the key table.
+fn bob_with(h: &DH, mail: &str, n: usize) -> PathBuf {
+    let m = eml(mail);
+    let d = h.mail(&format!("bob/INBOX/2026-01-05_{}", &mail[mail.len() - 4..]), &m);
+    h.mock.add_mail(mail, ROOM_B, Some(&fake_mail_key(&m)));
+    for i in 0..n {
+        let tag = format!("{mail}-{i}");
+        h.file(&d, &format!("f{i}.pdf"), &att(&tag));
+        h.file(&d, &format!("f{i}.pdf.md"), &ok_response(&format!("Text {i}")));
+        h.mock.add_attachment(
+            mail,
+            &format!("00000000-0000-4000-a000-{:012}", 100 + i),
+            ROOM_B,
+            &sha(&att(&tag)),
+            "application/pdf",
+            false,
+        );
+    }
+    let keys = h.keys(&[&d.join("original.eml")]);
+    h.approve();
+    keys
+}
+
+#[test]
+fn apply_gate_compares_key_table_and_drift() {
+    let s = scene();
+    let h = &s.h;
+    // simulated without the key table, applied with it
+    assert_eq!(h.simulate(TextsOpts::default()), 0);
+    let o = TextsOpts {
+        max_docs: Some(10),
+        ..with_keys(&s.keys)
+    };
+    assert_eq!(h.apply(o.clone()), 2);
+    assert!(h.err.text().contains("apply.no_report"));
+    assert!(h.renders().is_empty());
+    // two more texts appear after the report: more than drift_percent allows
+    assert_eq!(h.simulate(with_keys(&s.keys)), 0);
+    let d2 = h.cur.join("bob/INBOX/2026-01-02_two");
+    for tag in ["x1", "x2"] {
+        h.file(&d2, &format!("{tag}.pdf"), &att(tag));
+        h.file(&d2, &format!("{tag}.pdf.md"), &ok_response("More"));
+        h.mock.add_attachment(
+            "00000000-0000-4000-9000-0000000000e2",
+            &format!("00000000-0000-4000-a000-0000000000{tag}"),
+            ROOM_B,
+            &sha(&att(tag)),
+            "application/pdf",
+            false,
+        );
+    }
+    assert_eq!(h.apply(o.clone()), 2);
+    assert!(h.err.text().contains("apply.drift"));
+    assert!(h.renders().is_empty());
+    // a fresh report fits
+    assert_eq!(h.simulate(with_keys(&s.keys)), 0);
+    assert_eq!(h.apply(o), 0, "{}", h.err.text());
+    assert_eq!(h.renders().len(), 4);
+}
+
+#[test]
+fn five_locked_or_open_documents_in_a_row_stop() {
+    let h = DH::new();
+    let keys = bob_with(&h, "00000000-0000-4000-9000-0000000000e5", 6);
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        (0..15).map(|_| Action::Respond(err(423, "lock.held"))).collect(),
+    ));
+    let o = TextsOpts {
+        max_docs: Some(10),
+        ..with_keys(&keys)
+    };
+    assert_eq!(h.apply(o.clone()), 3, "{}", h.err.text());
+    assert!(h.err.text().contains("apply.locked_in_a_row"));
+    assert_eq!(h.renders().len(), 15);
+    assert_eq!(h.latest("mail-texts-apply")["results"]["locked"], 5);
+    // left open five times in a row
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        (0..5).map(|_| Action::Respond(err(409, "idempotency.conflict"))).collect(),
+    ));
+    assert_eq!(h.apply(o), 3, "{}", h.err.text());
+    assert!(h.err.text().contains("apply.open_in_a_row"));
+    assert_eq!(h.latest("mail-texts-apply")["results"]["open"], json!({"idempotency.conflict": 5}));
+}
+
+/// The document gets a text from elsewhere while the request is on its way.
+fn text_arrives(f: &mut i3cm_import::transport::mock::Fake, req: &i3cm_import::transport::Request) -> Option<i3cm_import::transport::Response> {
+    let body: Value = serde_json::from_slice(&req.body).ok()?;
+    let o = f.objects.get_mut(body["id"].as_str()?)?;
+    o["texts"] = json!(["dms:md"]);
+    Some(err(409, "version.changed"))
+}
+
+/// The document gets other content while the request is on its way.
+fn content_changes(f: &mut i3cm_import::transport::mock::Fake, req: &i3cm_import::transport::Request) -> Option<i3cm_import::transport::Response> {
+    let body: Value = serde_json::from_slice(&req.body).ok()?;
+    let o = f.objects.get_mut(body["id"].as_str()?)?;
+    o["parts"][0]["attributes"]["contentHash"] = json!(format!("sha256:{}", "0".repeat(64)));
+    Some(err(409, "version.changed"))
+}
+
+#[test]
+fn version_changed_reads_the_document_again() {
+    let h = DH::new();
+    let keys = bob_with(&h, "00000000-0000-4000-9000-0000000000e6", 3);
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        vec![
+            Action::Hook(text_arrives),
+            Action::Hook(content_changes),
+            Action::Respond(err(409, "version.changed")),
+        ],
+    ));
+    assert_eq!(
+        h.apply(TextsOpts {
+            max_docs: Some(10),
+            ..with_keys(&keys)
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    let r = h.latest("mail-texts-apply");
+    assert_eq!(r["results"]["present"], 1, "{r}");
+    assert_eq!(r["results"]["changed"], 1);
+    // unchanged after the conflict: sent once more and stored
+    assert_eq!(r["results"]["ok"], 1);
+    assert_eq!(h.renders().len(), 4);
+    assert!(h.mock.count("GET", "/v1/objects/00000000-0000-4000-a000-") >= 3);
+}
+
+#[test]
+fn an_odd_attachment_object_is_counted_not_fatal() {
+    let h = DH::new();
+    let mail = "00000000-0000-4000-9000-0000000000e7";
+    let keys = bob_with(&h, mail, 1);
+    {
+        let mut f = h.mock.fake.borrow_mut();
+        let odd = "00000000-0000-4000-a000-0000000000ff";
+        f.objects
+            .insert(odd.into(), json!({"id": odd, "room": ROOM_B, "types": [{"type": "mail:MailAttachment"}]}));
+        f.ends.get_mut(&(mail.to_string(), "attachments".to_string())).unwrap().push(odd.into());
+    }
+    assert_eq!(h.simulate(with_keys(&keys)), 0, "{}", h.err.text());
+    let r = h.latest("mail-texts-simulate");
+    assert_eq!(r["errors"], json!([]));
+    assert_eq!(r["target_attachments"]["malformed"], 1);
+    assert_eq!(r["texts"]["would_write"], 1);
+}
+
+#[test]
+fn a_second_mail_directory_of_the_same_mail_is_tried_when_the_first_gave_nothing() {
+    let h = DH::new();
+    let mail = "00000000-0000-4000-9000-0000000000e8";
+    let a = eml("same");
+    let mut b = b"X-Variant: older\r\n".to_vec();
+    b.extend(eml("same"));
+    // the first copy has no attachment directory, the second one has the texts
+    let da = h.mail("bob/INBOX/2026-01-06_a", &a);
+    let db = h.mail("bob/INBOX/2026-01-06_b", &b);
+    h.mock.add_mail(mail, ROOM_B, Some(&fake_mail_key(&a)));
+    h.file(&db, "p.pdf", &att("p"));
+    h.file(&db, "p.pdf.md", &ok_response("Paper"));
+    h.mock
+        .add_attachment(mail, "00000000-0000-4000-a000-000000000031", ROOM_B, &sha(&att("p")), "application/pdf", false);
+    let key = fake_mail_key(&a);
+    let mut rows = String::new();
+    for (p, data) in [(da.join("original.eml"), &a), (db.join("original.eml"), &b)] {
+        rows.push_str(&format!("{}\t{}\t{}\t{}\t\n", p.display(), data.len(), sha(data), key));
+    }
+    let keys = h.root.join("keys.tsv");
+    std::fs::write(&keys, rows).unwrap();
+    h.approve();
+    assert_eq!(h.simulate(with_keys(&keys)), 0, "{}", h.err.text());
+    let r = h.latest("mail-texts-simulate");
+    assert_eq!(r["mails"]["matched_key"], 2);
+    assert_eq!(r["mails"]["same_target"], 0);
+    assert_eq!(r["texts"]["would_write"], 1);
+}
