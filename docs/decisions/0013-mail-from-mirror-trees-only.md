@@ -1,6 +1,6 @@
 # 0013 — Mail import reads mirror trees only; Maildir and mbox are not supported
 
-- Status: proposed (the mail import is planned, not built)
+- Status: proposed (built)
 - Date: 2026-12-06
 
 ## Context

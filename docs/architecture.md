@@ -2,7 +2,7 @@
 
 `i3cm-import` is a single synchronous command line program in Rust. It reads a directory tree,
 compares it with what the target tenant already holds and brings what is missing into the tenant
-through the operations of the `dms` module. It never talks to a database and never writes to the
+through the operations of the `dms` module (scans) or of the `mail` module (mails from mirror trees). It never talks to a database and never writes to the
 source; everything it does in the target goes through the kernel's HTTP API under the rights of one
 account.
 
@@ -20,6 +20,7 @@ flowchart LR
     API["/v1 API"]
     Up["upload path<br/>/v1/uploads (0.11)<br/>/upload/&lt;tenant&gt; (tickets)"]
     DMS["module dms<br/>import, render"]
+    MAIL["module mail<br/>import, storeArchivePdf"]
   end
   Src --> Tool
   Txt --> Tool
@@ -29,22 +30,33 @@ flowchart LR
   Tool -->|"read: version, me, modules,<br/>objects, lists, batch"| API
   Tool -->|"file bytes"| Up
   Tool -->|"dms:import, dms:render"| DMS
+  Tool -->|"mail:import, mail:storeArchivePdf"| MAIL
 ```
+
+The source of the mail commands is one or more mirror trees
+(`<mirror>/<account>/<folder>/…/<mail directory>/` with `original.eml`, `metadata.json` and
+optionally an archive PDF) and, for duplicate prediction, a key table made by an external tool.
 
 ## Modules
 
 | Module | Responsibility |
 |---|---|
-| `main.rs` | Command line (`clap`): `scan check`, `scan simulate`, `scan apply` and the apply flags; maps the result to the exit code. |
+| `main.rs` | Command line (`clap`): `scan check|simulate|apply`, `mail check|simulate|apply` and their flags; maps the result to the exit code. |
 | `config` | Reads and checks `import.yaml`: fixed keys, unknown keys are errors, defaults resolved, `~` expanded. Computes `config_sha256` over a canonical form (run limits excluded). Errors name the key path, never a value. |
 | `paths` | Path resolution (`realpath`, also for paths that do not exist yet), the overlap guard between output and source paths, salted path hashes. |
-| `source` | The read-only walk: `lstat` per entry, symbolic links never followed, files opened only through one function (`O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC`, `O_NOATIME` where permitted); SHA-256 of each file. |
-| `textindex` | Index of existing texts by file hash: flat directories with `<x>.md` and a sidecar `<x>.json` that names the SHA-256 and size of the file the text was made from. Decides whether a text is usable. |
-| `state` | The local state: SQLite in `state_dir` (WAL, `synchronous=FULL`), an exclusive `flock` per state, owner check (kind, tenant, target), the salt for path hashes. |
+| `source` | The read-only walk: `lstat` per entry, symbolic links never followed, files opened only through one function (`O_RDONLY`, `O_NOFOLLOW`, `O_CLOEXEC`, `O_NOATIME` where permitted); SHA-256 of each file and the identity and times used by the hash cache. |
+| `textindex` | Index of existing texts by file hash: flat directories with `<x>.md` and a sidecar `<x>.json` (or another configured suffix) that names the SHA-256 and size of the file the text was made from. Decides whether a text is usable. |
+| `state` | The local state: SQLite in `state_dir` (WAL, `synchronous=FULL`), an exclusive `flock` per state, owner check (kind, tenant, target), the salt for path hashes, the hash cache. |
 | `transport` | One HTTP request, one response. `http` is the real transport (`ureq` with rustls, redirects off, answers over 64 MiB refused); `mock` is a scripted fake kernel for the tests. |
 | `api` | The kernel API over a transport: reads, module operations, the classification of kernel errors, retries, idempotency keys. No upload call lives here. |
 | `upload` | All upload calls, behind the trait `Uploader`, with two implementations: `UploaderV011` (`POST /v1/uploads`, kernel 0.11) and `UploaderV012` (upload tokens and pickup tickets, later kernels). Also checks the upload address the kernel names. |
 | `errors` | The tool's own error codes, each with a fixed exit code, explanation and remedy. |
+| `common` | What both command families share: the environment, the overlap and token checks, the kernel checks and the detection of the upload path, the choice of uploader, hashing through the hash cache. |
+| `engine` | The upload step of an entry shared by both families (`Core`): run limits, the bound on open uploads, upload keys, resume, discarding uploads, rejected and open entries, the stop rules. |
+| `mirror` | Listing of mirror trees (two levels: account, folder) and the walk of a folder to its mail directories; opens no file. |
+| `mailmap` | Which `map` line applies to a folder (fewest `*` wins; ties are errors) and what follows from it (mapped, skip, excluded, unmapped). |
+| `keys` | Reads the key table; the normalised form of duplicate keys. |
+| `mail` | The mail commands: local and kernel checks, the mailbox checks, the mail snapshot, metadata (flags, received time), classification, the count report and the mapping table. `mail::apply` holds the approval, the per-mail import and the archive step. |
 | `scan` | The commands: local checks, kernel checks (with detection of the upload path), the target snapshot, the walk-hash-classify step shared by `simulate` and `apply`, the report. `scan::apply` holds the per-entry state machine. |
 | `report` | Writes reports as JSON and Markdown (files 600 in a directory 700); finds the latest simulate report. |
 | `log` | The event log on stderr (one line per event, never paths, file names, tokens or kernel texts), command output on stdout, progress lines, the clock (a mock clock in tests). |
@@ -80,7 +92,7 @@ Then:
 - **`check`** prints what it found (kernel version, upload path, ticket parameter, whether uploads can
   be deleted, the versions of `dms` and `mail`, the room of the scan source) and ends. It opens no
   state and creates no file.
-- **`simulate`** opens the state, walks the source, hashes every file, draws a snapshot of the
+- **`simulate`** opens the state, walks the source, hashes every file (through the hash cache), draws a snapshot of the
   target, classifies each file and writes a report. It records new files in the state (stage
   `seen`) but writes nothing to the target.
 - **`apply`** first checks the latest simulate report (same `config_sha256`, younger than
@@ -279,9 +291,12 @@ an error on the chosen path is handled on that path or stops the run (see
 - It never prints paths, file names, tokens or kernel texts (`description`, `hint`, `params`).
 - It never guesses: an unknown kernel, module, upload path, ticket parameter or answer form stops the
   run instead of falling back to a default.
-- It never computes texts, never reads the content back from the kernel, and keeps no hash cache
-  between runs: every run hashes every file again; it reads no inventory of the holdings
-  ([decisions/0019](decisions/0019-no-hash-cache-no-inventory.md)).
+- It never computes texts and never reads the content back from the kernel. It reuses a file's hash
+  only from its own hash cache, when size, times, device and inode are unchanged
+  ([decisions/0025](decisions/0025-hash-cache-in-the-state.md)); it reads no inventory of the
+  holdings ([decisions/0019](decisions/0019-no-hash-cache-no-inventory.md)).
+- It never replaces an archive PDF that a mail has already, and never imports a mail without an
+  approved mapping.
 
 ## Text step and the `dms` version
 
@@ -294,14 +309,34 @@ chosen by the `dms` version that `GET /v1/modules` names, is planned
 paused; five texts already present on documents the run has just created stop it
 ([decisions/0023](decisions/0023-renderers-keep-running.md)).
 
-## Planned: mail import
+## Mail import
 
-The mail commands are planned, not built. Their design is recorded in the decisions:
-mirror trees only ([0013](decisions/0013-mail-from-mirror-trees-only.md)), an approval bound to the
-hash of the mapping and a bounded first run per mailbox
-([0014](decisions/0014-mapping-approval-bound-to-hash.md)), irreversible imports
-([0015](decisions/0015-mails-frozen-on-import.md)), trash, junk, drafts and spam (open question,
-[0016](decisions/0016-folder-exclusions-and-spam.md)), flags and dates
-([0017](decisions/0017-mail-metadata-flags-and-dates.md)), duplicate keys from an external table
-([0009](decisions/0009-no-private-code-mail-keys-from-a-table.md)), and texts for attachments as a
-later step ([0018](decisions/0018-texts-for-attachments-later-step.md)).
+The mail commands follow the same check → simulate → apply flow and reuse the uploaders, the client,
+the state, the report writer and the per-entry upload step (`engine::Core`). What differs:
+
+- **Mapping.** Folders are found two levels below each mirror (`<account>/<folder>`) and mapped by
+  the `map` lines to mailboxes ([operator/configuration.md](operator/configuration.md#map-lines)).
+  Only mapped folders are walked to their mail directories and only their files are opened.
+  `simulate` writes a mapping table with plain names for the owner of the mail; `apply` needs an
+  approval bound to `map_sha256` ([0014](decisions/0014-mapping-approval-bound-to-hash.md)) and a
+  bound on the first run into each mailbox.
+- **Entries.** An entry is one original for one mailbox (`<sha256>|<mailbox>`). Byte-identical
+  originals for the same mailbox are one entry; the later ones are counted as `identical`.
+- **Duplicates.** Without a key table nothing is predicted: every new original is uploaded and the
+  kernel decides (`mail.duplicate`, `integrity.not_unique` → `existing`). With a key table the tool
+  reads every `mail:Mail` and compares the keys in the mailbox's room
+  ([0009](decisions/0009-no-private-code-mail-keys-from-a-table.md)); keys are used only when size
+  and SHA-256 of the table equal the walk.
+- **Metadata.** Flags only from boolean `true`, the received time only from configured pointers
+  ([0017](decisions/0017-mail-metadata-flags-and-dates.md)).
+- **Import.** Upload as `message/rfc822`, then `mail:import` with the idempotency key
+  `op_key("mail", tenant, mailbox, sha256, "import", handle, variant)`; `variant` is `mtime` for the
+  one repeat after `mail.no_date` with `source.no_date: mtime`. Mails are frozen on import under
+  kernel 0.12 ([0015](decisions/0015-mails-frozen-on-import.md)).
+- **Archive PDFs.** Optionally, the archive PDF beside each original is carried over after the import
+  through `mail:storeArchivePdf`, as an entry of its own (`<sha256>|<mailbox>|archive`); it never
+  replaces an archive PDF the mail has ([0026](decisions/0026-archive-pdfs-carried-over.md)).
+
+Trash, junk, drafts and spam stay an open question
+([0016](decisions/0016-folder-exclusions-and-spam.md)); the switches are built and off by default.
+Texts for attachments remain a later step ([0018](decisions/0018-texts-for-attachments-later-step.md)).

@@ -1,6 +1,6 @@
 # 0016 — Trash, junk and drafts folders; handling of spam
 
-- Status: open question (the mail import is planned, not built)
+- Status: open question (the switches of point 1 are built, all off by default)
 - Date: 2026-12-06
 
 ## Context

@@ -1,6 +1,6 @@
 # 0020 — Sidecar and metadata fields are JSON pointers in the configuration
 
-- Status: accepted for text sidecars (built); planned for mail metadata
+- Status: accepted (built for text sidecars and mail metadata)
 - Date: 2026-12-06
 
 ## Context

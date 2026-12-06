@@ -50,6 +50,22 @@ included; the kernel also limits the uploaded, not yet attached bytes per accoun
 These limits are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 Both upload paths are built and tested against the fake kernel, not yet run against a live kernel.
 Texts are taken over with the `dms:render` contract of `dms` 0.4.x; against `dms` 0.5.0 or later
-either postpone `apply` until the tool is adapted, or import without text sources and accept that
-this tool will not add texts to those documents later (see
+either postpone `apply` until the tool is adapted, or import without text sources; a later run with
+text sources attaches texts to the documents this tool created, as long as they have no text (see
 [operator/running.md](operator/running.md#upgrading-the-target-kernel)).
+
+## Mails
+
+Start from [../examples/mail.yaml](../examples/mail.yaml): `source.mirrors` (in rank order), one `map`
+line per account (`{ source: "current/alice/*", mailbox: <id> }`), more specific lines for `OUTBOX` →
+`folder: Sent` and drafts (`kind: drafts`, imported only with `include.drafts: true`). Then:
+
+1. `mail check`; fix every finding.
+2. `mail simulate` (with `--keys FILE` when a key table exists); hand the mapping table
+   (`mail-mapping-<time>.md` in `report_dir`) to the owner of the mail.
+3. After the owner's decision set `approval.by`, `approval.date` and `approval.map_sha256`.
+4. `mail simulate` again, `mail apply --max-mails 20`, then `mail apply`. Use `--only <account>` to
+   take one account at a time.
+
+Imported mails are frozen under kernel 0.12 and cannot be removed. Details:
+[operator/running.md](operator/running.md#mail-import).

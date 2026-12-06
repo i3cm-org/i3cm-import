@@ -38,7 +38,10 @@ Severity in `src/errors.rs`: `Exit2`, `Exit3`, `Warning` (logged, the run goes o
 | During `apply` | `apply.open_uploads`, `apply.text_race`, `apply.rejected_in_a_row` | 3 |
 | Kernel answer of unexpected form | `response.malformed` | 3 |
 | Report errors (`simulate` exits 1, `apply` refuses) | `snapshot.no_room`, `snapshot.malformed`, `snapshot.no_hash`, `source.dir_unreadable` | — |
-| Reserved for the planned mail commands; not raised by 0.1 | `config.map_ambiguous`, `config.map_unused`, `target.mailbox_not_readable`, `apply.first_run_unbounded`, `keys.invalid`, `mail.mapping_not_approved`, `mail.mapping_changed` | — |
+| Mail: mapping (local checks) | `config.map_ambiguous` (2); `config.map_unused` (warning) | 2 / — |
+| Mail: kernel checks | `target.mailbox_not_readable` | 2 |
+| Mail: key table | `keys.invalid` | 2 |
+| Mail: preconditions of `apply` | `mail.mapping_not_approved`, `mail.mapping_changed` (before any request), `apply.first_run_unbounded` | 2 |
 
 Notes:
 
@@ -73,7 +76,12 @@ Notes:
 | Rejected | `rights.denied`, `dms.bad_params`, `mail.bad_params`, `dms.stage_mismatch`, `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.no_content`, `dms.too_many_duplicates`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.no_date`, `upload.too_large`, `module.content_too_large`, `module.timeout` (after one repeat), any other 4xx | the entry (or text) is rejected; ten in a row, or three `rights.denied` in a row, stop the run |
 | Halt | 401, 403, `auth.*`, `upload.bad_token`, `upload.wrong_tenant`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`, `dms.bad_source`, `mail.not_a_mailbox`, `upload.unsupported_kernel`, `upload.param_unknown`, `upload.bad_address`, any other status | stop at once (exit 3) |
 
-The `mail.*` ids are classified already for the planned mail commands.
+The mail commands handle some ids before this classification: `mail.duplicate` and
+`integrity.not_unique` book `existing`; `mail.no_date` is rejected, or repeated once with the file
+time under `source.no_date: mtime`. In the archive step `mail.not_waiting` books `existing`, and
+`mail.kernel_too_old` and `mail.not_archiver` stop the archive step only (the mails go on); other
+archive refusals (`mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`) reject the archive
+entry, and ten in a row stop the archive step, not the run.
 
 What the tool keeps of a kernel error: the `error_id` and status go to log and report; the full
 answer (with the kernel's `description`, `hint` and `params`) is written to the column `detail` of the

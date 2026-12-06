@@ -28,8 +28,9 @@ Where to start, by what you want to do:
 | Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created, `dms` 0.4.x contract | built and tested against the fake kernel; not yet run against a live kernel |
 | Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | built and tested against the fake kernel; not yet run against a live kernel |
 | Text step against `dms` 0.5.0 (no `mdplain`, `contentHash` required, `done` answer) | planned, not built: the text step of the ticket path is not yet adapted to `dms` 0.5 ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md)) |
-| `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | planned; the commands do not exist yet |
-| `mail apply`: import mails into mailboxes through `mail:import` | planned; needs an approved folder → mailbox mapping |
+| `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | built and tested against the fake kernel; not yet run against a live kernel |
+| `mail apply`: import mails into mailboxes through `mail:import`, after an approved folder → mailbox mapping; carry archive PDFs over through `mail:storeArchivePdf` | built and tested against the fake kernel; not yet run against a live kernel |
+| Hash cache in the state (scan and mail) | built ([decisions/0025](decisions/0025-hash-cache-in-the-state.md)) |
 | Texts for mail attachments and for documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
 
 **Neither upload path has been run against a live kernel yet.** Everything marked "built" is
@@ -43,8 +44,6 @@ the rights of kernel 0.12 ([tenant-admin/setup.md](tenant-admin/setup.md#account
 trash, junk, drafts and spam ([decisions/0016](decisions/0016-folder-exclusions-and-spam.md)) and
 the date policy for mails ([decisions/0017](decisions/0017-mail-metadata-flags-and-dates.md)).
 
-The error table already holds the codes of the planned mail commands (`config.map_*`, `keys.invalid`,
-`mail.*`, `target.mailbox_not_readable`, `apply.first_run_unbounded`); no code path of 0.1 raises them.
 
 ## The documents
 

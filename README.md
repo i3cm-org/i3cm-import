@@ -10,17 +10,29 @@ for a file (with a sidecar JSON naming the file's SHA-256) are taken over throug
 instead of being computed again. The text step speaks the `dms:render` contract of `dms` 0.4.x; the
 adaptation to `dms` 0.5 is planned, not built (see below).
 
+**Mails:** mails from mirror trees are imported into mailboxes of the `mail` module through
+`mail:import`, after the owner of the mail approved a folder → mailbox mapping. Duplicates are
+predicted from a key table made by an external tool (or left to the kernel), and existing archive
+PDFs of the mails can be carried over instead of being rendered again.
+
 Every import runs as `check` → `simulate` (report) → `apply`.
 
 ```text
 i3cm-import scan check    --config FILE
 i3cm-import scan simulate --config FILE
 i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
+i3cm-import mail check    --config FILE
+i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]]
+i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
+                          [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
 ```
+
+`simulate` and `apply` take `--rehash` to ignore the hash cache of the state for one run.
 
 - `check` verifies configuration, path overlap, token file, the kernel (version, tenant, upload path,
   whether uploads can be deleted), the `dms` module and the scan source. It writes nothing.
-- `simulate` walks the source read-only, hashes every file, compares with the target and writes a
+- `simulate` walks the source read-only, hashes every file (new and changed ones; unchanged files
+  through the hash cache of the state), compares with the target and writes a
   report (JSON and Markdown) to `report_dir`. Nothing is written to the target.
 - `apply` needs a fresh simulate report for the same configuration, then uploads new files, imports
   them with `dms:import` and takes over usable texts with `dms:render` (`outcome: ok` only; `dms`
@@ -30,8 +42,8 @@ Exit codes: 0 done; 1 done with rejected or open entries; 2 configuration, overl
 check failed (nothing written to the target); 3 stopped (the state is valid; run again).
 
 The documentation starts at [docs/README.md](docs/README.md). See [docs/usage.md](docs/usage.md) for a first run, [docs/agent-guide.md](docs/agent-guide.md)
-for every error code with explanation and remedy, and [examples/scan.yaml](examples/scan.yaml) for an
-example configuration.
+for every error code with explanation and remedy, and [examples/scan.yaml](examples/scan.yaml) and
+[examples/mail.yaml](examples/mail.yaml) for example configurations.
 
 ## Safety
 
@@ -68,12 +80,13 @@ Texts and the `dms` version: with `dms` 0.4.x `dms:render` requires `mdplain`, w
 With `dms` 0.5.0 (on kernel 0.12) the module refuses `mdplain` (`dms.bad_params`), derives it itself
 and requires a `contentHash` of the rendered content. The tool does not follow this yet, so the text
 step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant either postpone
-`apply` until the tool is adapted, or import the scans without text sources and accept that this
-tool will not add texts to them later. See
+`apply` until the tool is adapted, or import the scans without text sources; a later run with text
+sources (after the adaptation) attaches texts to the documents this tool created, as long as they
+have no text ([docs/decisions/0027](docs/decisions/0027-late-texts-for-own-documents.md)). See
 [docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md).
 
-Mail import (`mail check`, `mail simulate`, `mail apply`) from mail mirror trees is planned and not
-part of 0.1; its design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018).
+The mail commands are described in [docs/operator/running.md](docs/operator/running.md#mail-import);
+their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026).
 
 `publish = false` in `Cargo.toml`: the crate is distributed as a program from this repository, not
 through crates.io (it also depends on a git revision, which crates.io does not accept).

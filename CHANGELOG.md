@@ -21,6 +21,30 @@ All notable changes to this project are documented in this file. The format foll
   the later text step, and the built rules on hashing, JSON pointers, open uploads, report freshness
   and drift, and text renderers; the render contract by `dms` version (proposed).
 
+- `mail check`, `mail simulate`, `mail apply`: mails from mirror trees into mailboxes of the `mail`
+  module through `mail:import`, with a folder → mailbox mapping (`map`, fewest `*` wins), a mapping
+  table for the owner of the mail, an approval bound to `map_sha256`, a bounded first run per
+  mailbox, flags and received times from the metadata, `source.no_date`, duplicate prediction from an
+  external key table (`--keys`, `contentHash` with or without `mailv2:`), `--upload-all`, `--only`,
+  and the ticket path through `target.ticket_param`.
+- Archive PDFs beside the originals are carried over unchanged through `mail:storeArchivePdf`
+  (`source.archive_pdf`, `source.archive_meta`); `mail apply --archive-only` carries them over to
+  mails imported earlier (decision 0026).
+- A hash cache in the state for scans and mails: unchanged files (size, times, device, inode) are not
+  read again; `--rehash` reads everything; reports count `hashing.read` and `hashing.cached`
+  (decision 0025, superseding 0019 in part).
+- `texts.sources[].sidecar_suffix` (for example `.docling.json`); sidecars without their Markdown
+  file are counted (`texts.no_markdown`, reason `no_markdown`) instead of being skipped silently.
+- Texts that become usable later are attached to documents this tool created without a text
+  (`texts.late`, `results.text.late`; decision 0027).
+- `examples/mail.yaml`; decision records 0025 to 0027.
+
+### Fixed
+
+- Text sources whose sidecars are named `<stem>.docling.json` beside `<stem>.md` found no text at
+  all and reported nothing; with `sidecar_suffix` they are found, and a wrong suffix shows up as
+  `no_markdown`.
+
 ### Known limitations
 
 - Neither upload path has been run against a live kernel yet; both are tested against the fake
@@ -28,4 +52,5 @@ All notable changes to this project are documented in this file. The format foll
 - The text step speaks the `dms:render` contract of `dms` 0.4.x (it sends `mdplain`, no
   `contentHash`). With `dms` 0.5.0 every text is refused with `dms.bad_params`; the adaptation is
   planned. The text step of the ticket path is therefore not yet adapted to `dms` 0.5.
-- Mail import is planned, not built.
+- The mail commands are tested against the fake kernel only, like the upload paths.
+- `source.no_date: mtime` is built, but whether to use it is an open question (decision 0017).

@@ -6,7 +6,14 @@
 i3cm-import scan check    --config FILE
 i3cm-import scan simulate --config FILE
 i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
+i3cm-import mail check    --config FILE
+i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]]
+i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
+                          [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
 ```
+
+`simulate` and `apply` of both families also take `--rehash` (see [Hash cache](#hash-cache)). The
+mail flags are described under [Mail import](#mail-import).
 
 | Flag | Effect |
 |---|---|
@@ -42,8 +49,9 @@ Entries rejected by earlier runs and not tried again do not make a run end with 
   Fields: time (UTC), level, event, then optionally `path=` (salted path hash), `code=`, `http=`,
   `object=` (document id), `at=` (key path or context). For an own code, explanation and remedy follow
   after `|`. Events: `retry`, `check`, `report`, `imported`, `rejected`, `open`, `changed`,
-  `text_rejected`, `complete_lost`, `stop`, and a `progress` line at most every 30 seconds during the
-  walk, hashing and the snapshot.
+  `text_rejected`, `complete_lost`, `existing`, `stop`, and a `progress` line at most every 30
+  seconds during the walk, hashing and the snapshot (with the counts `read` and `cached` while
+  hashing).
 - The log never contains paths, file names, tokens or the kernel's texts. Collect stderr if you want
   to keep the log; the tool writes no log file of its own.
 
@@ -61,10 +69,11 @@ form shows the numbers as tables and counts the entries instead of listing them.
 | `target` | `tenant`, `source`, `source_room` |
 | `errors` | report errors (`snapshot.*`, `source.dir_unreadable`, with a path hash or object id); must be empty for `apply` |
 | `counts` | `seen`, `new`, `known`, `rejected`, `duplicate_target`, `duplicate_elsewhere`, `duplicate_source`, `skipped.{unreadable,too_large,empty}`, `symlink`, `excluded_dirs`, `name_lossy`, `other_files` (per extension), `target_unhashed` |
-| `texts` | for new files: `usable` (per text source, tool and tool version), `unusable` (per reason), `missing`, `unindexed` |
+| `texts` | for new files: `usable` (per text source, tool and tool version), `unusable` (per reason), `missing`; `unindexed` and `no_markdown` (sidecars without their Markdown file, whatever file they name); `late` (known files whose document this tool created without a text and which get a text now, see below) |
 | `text_candidates` | files already in the source room for which a usable text exists: `replace` (the document has a text) and `missing` (it has none). Counted only; the tool sends no text to these documents |
 | `bytes_new` | bytes of the new files |
-| `results` | `apply` only: `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected` and `open` (per code), `skipped_changed`, `text.{ok,present,none,skipped,rejected}`, `uploads_deleted`, `orphan_uploads`, `bytes_uploaded`, `deviation.{new_predicted,new_actual}`, `stopped` (the code that ended the run, or the run limit) |
+| `hashing` | `read` (files read and hashed) and `cached` (hashes taken from the hash cache) |
+| `results` | `apply` only: `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected` and `open` (per code), `skipped_changed`, `text.{ok,present,none,skipped,rejected,late}`, `uploads_deleted`, `orphan_uploads`, `bytes_uploaded`, `deviation.{new_predicted,new_actual}`, `stopped` (the code that ended the run, or the run limit) |
 | `entries` | one per walked file: `path_hash`, `sha256`, `status`, `text`; in `apply` also `result` (`stage`, `import`, `text`, `error_id`) |
 
 Reports contain file hashes (SHA-256 of the content) and salted path hashes, never paths or names.
@@ -79,7 +88,9 @@ directory with mode 700:
   the salt of the path hashes;
 - the table `entry`: one row per file hash with the plain path, the stage and the results (see
   [../architecture.md](../architecture.md#the-life-of-an-entry));
-- the table `orphan_upload`: uploads that could not be deleted and expire in the kernel.
+- the table `orphan_upload`: uploads that could not be deleted and expire in the kernel;
+- the table `hash_cache`: per plain path the size, modification and change time, device, inode and
+  SHA-256 of the last hashing (see [Hash cache](#hash-cache)).
 
 The state is the only place with plain paths and the kernel's full error answers. On kernels with
 upload tickets it also holds the pickup tickets of files not yet imported; they are bearer credentials
@@ -110,9 +121,33 @@ On kernels with upload tickets the kernel adds its own limits: one upload token 
 at once (open sessions included), and the uploaded but not yet attached bytes and tickets per account
 are bounded (default 8 GiB). These are kernel settings: kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 
-Each `apply` hashes every file again (there is no hash cache, see
-[decisions/0019](../decisions/0019-no-hash-cache-no-inventory.md)): a large source costs a full read per
-run. Use `--max-files` / `--max-bytes` to keep a run short; the next run continues.
+### Hash cache
+
+The state keeps the SHA-256 of every file it hashed, together with the file's size, modification
+time, change time, device and inode ([decisions/0025](../decisions/0025-hash-cache-in-the-state.md)).
+A later `simulate` or `apply` opens every file as before, compares these values with the open file,
+and reads the content again only when one of them differs. So an `apply` right after its `simulate`,
+and a nightly run over a source that barely changed, read only new and changed files. The report
+counts both kinds (`hashing.read`, `hashing.cached`).
+
+- A cached hash is stored only when the file did not change while it was read.
+- A file the kernel finds changed after the upload (`skipped:changed`) loses its cache row.
+- `--rehash` ignores the cache for one run and reads every file again (the rows are renewed). Use it
+  after restoring files with their old times, or when the source lies on a file system that does not
+  keep change times.
+- The cache never decides alone: the kernel still checks every upload against the announced hash.
+
+Use `--max-files` / `--max-bytes` (`--max-mails` for mail) to keep a run short; the next run
+continues.
+
+### Texts that become usable later
+
+A file imported while no usable text existed for it (text result `none:<reason>`, for example after a
+wrong `sidecar_suffix`) gets its text in a later run once one exists: when this tool created the
+document, the document is still in the scan source and has no text there
+([decisions/0027](../decisions/0027-late-texts-for-own-documents.md)). `simulate` counts these as
+`texts.late`, `apply` the texts attached as `results.text.late`. Documents that existed before
+(`existing`) get no text from this tool.
 
 ## Repeated runs
 
@@ -170,11 +205,12 @@ against the fake kernel, not yet run against a live kernel. Its text step is not
      (planned, [decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). This
      keeps the texts for the new scans.
    - **Import the scans without texts:** remove `texts.sources` from the configuration and run
-     `simulate` again. Accept that this tool will not add texts to these documents later: without a
-     text source each entry is finished with the text result `none:missing`, and no later run (also
-     not with `--retry-rejected`, which only revives texts the kernel rejected) visits it again. Only
-     the separate later step of [decisions/0018](../decisions/0018-texts-for-attachments-later-step.md)
-     could add texts to documents that are already in the target.
+     `simulate` again. Without a text source each entry is finished with the text result
+     `none:missing`. Once a tool version that follows `dms` 0.5 runs with text sources again, it
+     attaches the texts to these documents, as long as this tool created them and they have no text
+     yet ([Texts that become usable later](#texts-that-become-usable-later)). Documents that existed
+     before are left to the later step of
+     [decisions/0018](../decisions/0018-texts-for-attachments-later-step.md).
 
    Texts that were already rejected with `dms.bad_params` before the run stopped can be sent again
    with `--retry-rejected` once the tool is adapted. With `dms` 0.4.x nothing changes.
@@ -185,10 +221,125 @@ the kernel is expected to refuse it with `ticket.invalid`, and the tool then loo
 in the snapshot and otherwise uploads the file again; ids older than a day are dropped at the start; how the kernel answers an old upload id is kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository). A change of the
 kernel's upload path never makes the tool switch paths in the middle of a run.
 
-## Mail import (planned): the key table
+## Mail import
 
-The mail commands are not part of version 0.1. Their duplicate prediction will read a key table
-(`mail simulate --keys FILE`; see
+Mails come from mirror trees ([decisions/0013](../decisions/0013-mail-from-mirror-trees-only.md)):
+`<mirror>/<account>/<folder>/…/<mail directory>/` with the original (`original.eml`) and its metadata
+(`metadata.json`). Mail directories may be nested at any depth below a folder (for example by year and
+sender); a directory that holds the original is a mail directory and nothing below it is looked at.
+A directory name starting with a date `YYYY-MM-DD` gives the range `from`/`to` of a folder in the
+mapping table; other names count as `undated`. The tool reads the originals and metadata only of
+mapped folders.
+
+### Steps
+
+1. `mail check`: kernel, upload path, the `mail` module with `import`, and every mailbox of `map`
+   (must be a readable `mail:Mailbox` with a room; `target.mailbox_not_readable`). It prints
+   `mailbox <id>: room <room>`, the number of folders per state and `map_sha256`.
+2. `mail simulate [--keys FILE]`: writes the count report `mail-simulate-<…>.json`/`.md` and the
+   **mapping table** `mail-mapping-<…>.json`/`.md`: one row per folder found, with the plain
+   source (`<mirror>/<account>/<folder>`), its state (`mapped`, `unmapped`, `skip`, `excluded`), the
+   map line, mailbox, target folder, kind, mails, bytes, date range and, for mapped folders, the
+   classification counts. The mapping table holds plain account and folder names and stays in
+   `report_dir`; it is meant for the owner of the mail.
+3. The owner decides on every row. Then set `approval.by`, `approval.date` and
+   `approval.map_sha256` (the value of the table) in the configuration. Any later change of the
+   mapping needs a new approval ([decisions/0014](../decisions/0014-mapping-approval-bound-to-hash.md)).
+4. `mail simulate` again (the approval is not part of `config_sha256`, but a changed mapping is), then
+   `mail apply --max-mails 20` for the first run into each mailbox, then `mail apply` for the rest.
+
+`apply` checks the approval before it sends any request; then the report rules of `scan`
+(freshness, `config_sha256`, empty `errors`, skipped mails need `--accept-skips`, drift).
+
+| Flag | Effect |
+|---|---|
+| `--keys FILE` | the key table (below); without it duplicates are not predicted |
+| `--keys-label TEXT` | `simulate`: a label of the table for the report, for example the version of the producing tool |
+| `--upload-all` | upload predicted duplicates too and leave the decision to the kernel (they come back as `existing`) |
+| `--only ACCOUNT` | work only on the mails of this account (the first level below a mirror); the classification and the drift rule still cover all mapped folders |
+| `--max-mails N`, `--max-bytes N` | bound this run; the first run into a mailbox that has no imported mail yet needs a bound (`apply.first_run_unbounded`) |
+| `--archive-only` | import no mail; carry archive PDFs over to mails imported earlier (see [Archive PDFs](#archive-pdfs)); bounded by `--max-mails` / `--max-bytes`; no drift rule and no first-run rule |
+| `--accept-skips`, `--retry-rejected` | as for `scan`; `--retry-rejected` also sends rejected archive PDFs again |
+
+### Classification
+
+Each mail of a mapped folder gets one status: `skipped:no_original` (metadata without original),
+`skipped:too_large` (over `limits.max_original_bytes`), `skipped:unreadable`; `identical` (the same
+bytes for the same mailbox came earlier in rank order; never uploaded); `known` (imported by an
+earlier run); `rejected` (rejected by an earlier run); and with a key table `duplicate_source` (a mail
+with the same key for the same mailbox came earlier in rank order), `duplicate_mailbox` (the key is in
+the mailbox's room already); else `new`, marked `duplicate_elsewhere` when the key is in another room,
+or `unpredicted` without a usable key.
+
+### Import
+
+Per mail: upload of the original as `message/rfc822`, then `mail:import` with `mailbox`, the upload
+(or the ticket under `target.ticket_param`), `filename`, `folder` (the map line's `folder`, else the
+source folder's name), `flags` and `receivedAt`. Flags come only from boolean `true` values at
+`source.flags_pointer` (`seen` → `\Seen`, `replied` → `\Answered`, `flagged` → `\Flagged`, `draft` →
+`\Draft`, `trashed` → `\Deleted`, `passed` → `$Forwarded`); the received time only from
+`source.received_at_pointers`, sent in UTC
+([decisions/0017](../decisions/0017-mail-metadata-flags-and-dates.md)). Without a received time the
+module takes it from the headers.
+
+| Answer | Result |
+|---|---|
+| success | `created`, or `duplicate_elsewhere` when the module names `duplicateOf`; warnings are counted, their texts stay in the state |
+| `mail.duplicate` | `existing` with the id of the mail; the upload is discarded |
+| `integrity.not_unique` | `existing` (another import of the same mail won at the same time) |
+| `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`. `mtime`: sent once more with the file time of the original as `receivedAt`, counted as `no_date_mtime` |
+| `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.bad_params` | rejected |
+| `mail.not_a_mailbox` | the run stops (exit 3) |
+
+`results` of `mail apply` hold `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected`
+and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `warnings`, `uploads_deleted`,
+`orphan_uploads`, `bytes_uploaded`, `deviation`, `only`, `upload_all`, `archive_only`, `stopped`, and
+with the archive step `archive` (below).
+
+### Archive PDFs
+
+With `source.archive_pdf` set, the archive PDF beside an original (a PDF/A copy of the message) is
+carried over instead of being rendered again
+([decisions/0026](../decisions/0026-archive-pdfs-carried-over.md)). After a mail is imported
+(`created`, `duplicate_elsewhere`, or `existing` with an id), the file is uploaded unchanged as
+`application/pdf` and stored with `mail:storeArchivePdf` (`status: done`, the SHA-256 of the
+original, `filename: archive.pdf`, and `tool`, `toolVersion`, `pdfA` from `source.archive_meta`).
+
+- A mail this run did not create is read first; when it already has an archive PDF nothing is
+  stored. An archive PDF in the target is never replaced.
+- `mail.not_waiting` counts as `existing`. `mail.content_changed` (the mail's original is another
+  variant), `mail.not_a_pdf`, `mail.too_large` and other refusals reject the archive PDF (exit 1);
+  ten in a row stop the archive step.
+- `mail.kernel_too_old` and `mail.not_archiver` stop the archive step for the rest of the run; the
+  mails go on. The step does not start at all against a kernel older than 0.11.1 or a `mail` module
+  without `storeArchivePdf` (`results.archive.stopped` names the reason). Once fixed, run
+  `mail apply --archive-only` to carry over the archive PDFs of the mails imported meanwhile.
+- Files over 16 MiB are counted as `too_large`, mails without the file as `missing`; neither is
+  uploaded.
+- Each archive PDF is a state entry of its own (`<sha256>|<mailbox>|archive`) with the same resume
+  and idempotency rules as a mail; archive entries do not count for the drift rule.
+
+`simulate` counts the archive PDFs of the mapped mails (`archive_pdf.present`, `bytes`, `missing`,
+`too_large`). `results.archive` of `apply` holds `stored`, `existing`, `rejected` and `open` (per
+code), `too_large`, `missing`, `no_id`, `uploaded`, `bytes_uploaded`, `skipped_changed`,
+`uploads_deleted`, `orphan_uploads`, `stopped`. The account needs the `mail` module's `archiver`
+profile (or another profile that may write the mail).
+
+### Mail reports
+
+The count report holds no plain names: `map_sha256`, `prediction` (`keys` or `none`), `counts`
+(as the classification, plus `symlink`, `name_lossy`, `other_files` and, with keys,
+`target_unhashed`), `lines` (counts per map line), `unmapped` (folders, mails, bytes), `excluded`
+(mails and bytes per `skip`, `trash`, `junk`, `drafts`), `flags` (`set` per flag, `dropped`
+per `raw`, `unknown`, `not_boolean`), `received_at` (`from_metadata`, `left_to_module`,
+`unparsable`), `metadata_unreadable`, `hashing`, `archive_pdf` (when configured), and with keys `keys` (`sha256`, `rows`, `matched`,
+`label`), `key_errors` (per error id) and `key_stale`. `entries` carry `path_hash`, `sha256`, `line`
+and `status`. Without a key table the duplicate counts are absent rather than 0, and the Markdown form
+says "Duplicates not predicted".
+
+### The key table
+
+The duplicate prediction reads a key table (`--keys FILE`; see
 [decisions/0009](../decisions/0009-no-private-code-mail-keys-from-a-table.md)). **The table is
 produced by an external tool that is not part of this repository**; the operator runs it and passes
 its output. Only the format is fixed here:
@@ -200,25 +351,36 @@ its output. Only the format is fixed here:
   | `path` | path of the message's original file in the mirror tree |
   | `size` | size of the original in bytes (decimal) |
   | `sha256` | SHA-256 of the original, 64 hexadecimal digits, or empty |
-  | `contentHash` | the duplicate key the `mail` module computes for the message |
+  | `contentHash` | the duplicate key the `mail` module computes for the message, with or without the prefix `mailv2:` |
   | `error` | an error id of the producing tool when it could not compute the key, else empty |
 
 - A line with another number of fields, a non-numeric `size`, or a `sha256` that is neither empty nor
   64 hex digits stops the command with `keys.invalid` and its line number; the line's content is
-  never printed.
-- Lines are matched to messages by the path of the original (resolved on both sides). A `size` that
-  differs from the file counts as `key_stale`; in `apply` a key is used only when its `sha256` equals
-  the hash of the walk. Lines with an `error` are counted per error id; their messages count as
-  `unpredicted`.
-- The report names the SHA-256 and the number of lines of the table, and the label given with
-  `--keys-label` (for example the version of the producing tool).
-- Without `--keys` the report says "duplicates not predicted" (`prediction: none`), and the duplicate
-  counts are absent rather than 0. `--upload-all` uploads every mapped message and leaves the decision
-  to the kernel.
+  never printed. Empty lines are ignored.
+- Lines are matched to messages by the path of the original. A path below a configured
+  `source.mirrors[].dir` is compared after that directory is resolved; other paths are compared as
+  written. In `simulate` and in `apply` a key is used only when `size` and `sha256` equal the walk;
+  otherwise the mail counts as `key_stale` and `unpredicted`. Lines with an `error` are counted per
+  error id (ids outside letters, digits, `.`, `_`, `-` or longer than 64 characters as `invalid`);
+  their messages count as `unpredicted`.
+- Keys are compared in lower case and without the prefix `mailv2:`, on the table's side and on the
+  side of the `contentHash` the module stores; a key with another prefix is compared as it is.
+- With a key table the tool reads every `mail:Mail` of the target (pages of 500 ids, batch reads of
+  200); mails without `contentHash` (nested messages) are counted as `target_unhashed`.
+- The report names the SHA-256 and the number of lines of the table, the number of lines that matched
+  a mail, and the label given with `--keys-label`.
 
-Keep the key table as private as the state: it holds plain paths.
+Keep the key table as private as the state: it holds plain paths. It may not lie in `state_dir` or
+`report_dir` (`config.overlap`).
+
+### State of the mail commands
+
+The mail commands keep their own state (kind `mail`, target `<server>#mail`); use a `state_dir` of
+its own. An entry is one original for one mailbox (`<sha256>|<mailbox>`); the same mail for two
+mailboxes is two entries.
 
 ## Upgrading the tool
 
-Replace the binary, then run `scan check`. The state records the tool version that created it; a
+Replace the binary, then run `scan check` (or `mail check`). A state written by 0.1.0 before the hash
+cache existed gains the table `hash_cache` on first use. The state records the tool version that created it; a
 newer tool keeps using an existing state of the same kind, tenant and target.

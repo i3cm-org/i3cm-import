@@ -8,11 +8,12 @@ classification of kernel errors in [developer/errors.md](developer/errors.md).
 
 Status: both upload paths (kernel 0.11, and upload tickets on kernel 0.12 and later) are built and
 tested against the fake kernel, not yet run against a live kernel; run `scan check` and a small
-`apply --max-files` first. The text step speaks the `dms:render` contract of `dms` 0.4.x; with `dms`
+`apply --max-files` first. The mail commands are built and tested against the fake kernel only. The text step speaks the `dms:render` contract of `dms` 0.4.x; with `dms`
 0.5.0 or later every text is refused with `dms.bad_params` until the tool is adapted (planned;
 `check` prints `module dms:`). Against such a tenant, ask the operator whether to postpone `apply`
-or to import without texts; without text sources the entries are finished with `none:missing` and
-this tool never adds texts to them later. See
+or to import without texts; without text sources the entries are finished with `none:missing`, and
+a later run with text sources attaches texts to the documents this tool created that have no text
+(counted as `texts.late`). See
 [operator/running.md](operator/running.md#upgrading-the-target-kernel).
 
 ## Order of commands
@@ -35,6 +36,24 @@ this tool never adds texts to them later. See
 
 After every kernel update run `scan check` again before the next `apply`.
 
+### Mails
+
+1. `i3cm-import mail check --config FILE`: as for scans, plus the `mail` module with `import` and
+   every mailbox of `map` (readable `mail:Mailbox` with a room). Prints `mailbox <id>: room <room>`,
+   the folders per state and `map_sha256`.
+2. `i3cm-import mail simulate --config FILE [--keys FILE]`: writes the count report
+   (`mail-simulate-<time>`) and the mapping table (`mail-mapping-<time>`, with plain account and
+   folder names; give it only to the operator or the owner of the mail).
+3. **Never set `approval` yourself.** The owner of the mail decides on the mapping table; the
+   operator then sets `approval.by`, `approval.date` and `approval.map_sha256`.
+4. `mail simulate` again, then `i3cm-import mail apply --config FILE --max-mails 20` for the first
+   run into each mailbox (without a bound it stops with `apply.first_run_unbounded`), then without
+   the bound. `--only ACCOUNT` limits a run to one account. Mails are frozen on import: an imported
+   mail cannot be removed.
+5. With `source.archive_pdf`, archive PDFs follow their mails; `mail apply --archive-only` carries
+   them over to mails imported earlier (for example after `results.archive.stopped` named
+   `mail.kernel_too_old` or `mail.not_archiver` and the cause was fixed).
+
 ## Exit codes
 
 | Code | Meaning |
@@ -51,7 +70,7 @@ codes are listed here; the log line repeats explanation and remedy.
 
 The codes `config.map_ambiguous`, `config.map_unused`, `target.mailbox_not_readable`,
 `apply.first_run_unbounded`, `keys.invalid`, `mail.mapping_not_approved` and `mail.mapping_changed`
-belong to the planned mail commands; version 0.1 never raises them. A report error (`snapshot.*`)
+belong to the mail commands. A report error (`snapshot.*`)
 that occurs while `apply` draws the snapshot a second time stops the run with exit 3.
 
 | Code | Exit | Explanation | Remedy |
@@ -71,7 +90,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `target.source_room_unknown` | 2 | The room of the scan source cannot be determined unambiguously. | Set target.source_room. |
 | `target.mailbox_not_readable` | 2 | A mailbox cannot be read by this account or is not a mailbox. | Have the account entered as a reader of the mailbox. |
 | `upload.unsupported_kernel` | 3 | The kernel offers no upload path this version of the tool knows. | Upgrade the tool to a version that supports the kernel's upload path. |
-| `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set and the dms module does not name a version from 0.5.0 on. | Ask the module maintainers for the parameter name and set target.ticket_param. |
+| `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set and the module does not settle the parameter name (scans: dms from 0.5.0 on; mails: always needs target.ticket_param). | Ask the module maintainers for the parameter name and set target.ticket_param. |
 | `upload.bad_address` | 3 | The upload address named by the kernel is not http or https, not on the host of target.server, or not an upload path of a tenant. | Make the kernel's public address use the host of target.server, or set target.server to the host the kernel names. |
 | `config.ticket_param_old_module` | warning | target.ticket_param is set, but the dms module names a version before 0.5.0, which does not take pickup tickets. | Check the dms version in the tenant; imports will likely be rejected until it is upgraded. |
 | `state.locked` | 2 | Another run holds the state. | Wait for the other run to end. |

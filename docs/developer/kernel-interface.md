@@ -47,7 +47,9 @@ for the full table.
 Reads an array of `{name, active, operations: [string], version?}`. Requires `dms` with
 `active: true` and the operations `import` and `render` (`target.module_missing` otherwise).
 `version` is optional (kernel 0.11 does not name it); the versions of `dms` and `mail` are printed by
-`check` and written to reports as `unknown` when absent. On the ticket path the `dms` version decides
+`check` and written to reports as `unknown` when absent. The mail commands require `mail` with
+`active: true` and the operation `import` (`target.module_missing` at `mail`); the archive step also
+needs `storeArchivePdf` (otherwise it does not start). On the ticket path the `dms` version decides
 the default ticket parameter (`ticket` from `dms` 0.5.0 on). The built tool does not yet choose the
 form of `dms:render` by the `dms` version (see below).
 
@@ -172,6 +174,48 @@ UTF-8), stored in the state at the first request and reused for every repeat.
 | `dms.bad_source` | stop (exit 3) |
 | `dms.bad_params`, `dms.no_content`, `dms.too_many_duplicates`, `upload.too_large`, `module.content_too_large`, `rights.denied`, other 4xx | the entry is rejected |
 
+### `mail:import`
+
+Body (keys sorted; `flags` and `receivedAt` only when present):
+
+```json
+{"filename": "original.eml", "flags": ["\\Seen"], "folder": "INBOX", "mailbox": "<mailbox id>", "receivedAt": "2026-01-31T10:00:00Z", "upload": "<upl_…>"}
+```
+
+On the ticket path the handle goes under `target.ticket_param` (required: `mail` 0.11 names no ticket
+parameter). Before: `GET /v1/objects/{mailbox}` for every mailbox of `map` (type `mail:Mailbox`, a
+`room`; `target.mailbox_not_readable` otherwise). With a key table: `GET
+/v1/types/mail:Mail/objects` and batch reads; the key is `attributes.contentHash` of a part
+(`mailv2:<hex>`), compared in lower case without the prefix.
+
+| Answer | Result |
+|---|---|
+| `{mail, attachments, embedded, duplicateOf, warnings}` | `created`, or `duplicate_elsewhere` when `duplicateOf` is not null; `warnings` counted, kept in the state |
+| `mail.duplicate` | `existing`; `params.existing` names the mail |
+| `integrity.not_unique` | `existing` without id |
+| `mail.no_date` | rejected (`no_date: skip`), or once more with `receivedAt` = file time and the variant `mtime` in the idempotency key (`no_date: mtime`) |
+| upload gone | with a key, look in a fresh mail snapshot; else upload once more, else reject |
+| `mail.not_a_mailbox` | stop (exit 3) |
+| `mail.bad_params`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, other 4xx | rejected |
+
+### `mail:storeArchivePdf`
+
+Only with `source.archive_pdf`, after the mail is imported. A mail the run did not create is read first
+(`GET /v1/objects/{mail}`); with `attributes.archivePdfAt` set nothing is sent. Body:
+
+```json
+{"filename": "archive.pdf", "id": "<mail id>", "mediaType": "application/pdf", "pdfA": "…", "sha256": "<sha256 of the original>", "status": "done", "tool": "…", "toolVersion": "…", "upload": "<upl_…>"}
+```
+
+Idempotency key: `op_key("mail", tenant, mailbox, sha256 of the PDF, "archive", handle, "")`.
+
+| Answer | Result |
+|---|---|
+| `{mail, archivePdf, replaced}` | `stored` |
+| `mail.not_waiting` | `existing` (archived already, or its tries are over) |
+| `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run; the mails go on |
+| `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, other 4xx | the archive PDF is rejected |
+
 ### `dms:render`
 
 Sent only for a usable text, only to a document this tool created, only with `outcome: ok`. The
@@ -215,9 +259,9 @@ with `done` as `ok`.)
 The text step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant either
 postpone `apply` until a tool version that follows
 [decisions/0024](../decisions/0024-render-contract-follows-dms-version.md) is available, or import
-the scans without text sources and accept that this tool will not add texts to them later: an entry
-without a text source is finished with `none:missing` and never revisited (`--retry-rejected` only
-revives texts the kernel rejected). See [../operator/running.md](../operator/running.md#upgrading-the-target-kernel).
+the scans without text sources: an entry without a text source is finished with `none:missing`; a
+later run with a usable text attaches it when this tool created the document and the document has no
+text ([decisions/0027](../decisions/0027-late-texts-for-own-documents.md)). See [../operator/running.md](../operator/running.md#upgrading-the-target-kernel).
 
 ## Error classes and retries
 

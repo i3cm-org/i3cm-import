@@ -1,6 +1,6 @@
 # 0019 — No hash cache and no access to any holdings inventory: every run hashes the source again
 
-- Status: accepted (built)
+- Status: superseded by [0025](0025-hash-cache-in-the-state.md) in points 1 and 3; point 2 (no inventory) stays accepted
 - Date: 2026-12-06
 
 ## Context

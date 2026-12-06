@@ -1,6 +1,6 @@
 # 0014 — The folder → mailbox mapping needs an explicit approval bound to its hash; the first run per mailbox is bounded
 
-- Status: proposed (the mail import is planned, not built)
+- Status: proposed (built)
 - Date: 2026-12-06
 
 ## Context

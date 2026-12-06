@@ -96,12 +96,22 @@ reacts to the kernel's refusals.
   but not yet attached bytes and tickets per account are bounded (default 8 GiB). Unused tickets
   expire by themselves.
 
-## Mailboxes (planned)
+## Mailboxes
 
-The planned mail commands will need a separate account with the `mail` module's import profile and an
-entry in `readers` of every target mailbox, and a folder → mailbox mapping approved by the owner of the
-mail before anything is imported
-([decisions/0014](../decisions/0014-mapping-approval-bound-to-hash.md)). Under kernel 0.12 imported
-mails are frozen and cannot be removed
-([decisions/0015](../decisions/0015-mails-frozen-on-import.md)). The tool never creates mailboxes.
-They are not part of version 0.1.
+The mail commands need:
+
+- a separate account (with its own token file) with the `mail` module's import profile and an entry
+  in `readers` of every target mailbox (`mail check` reports `target.mailbox_not_readable` otherwise);
+- the mailboxes themselves: the tool never creates mailboxes; give the operator the id of each one
+  for the `map` lines;
+- a folder → mailbox mapping approved by the owner of the mail before anything is imported
+  ([decisions/0014](../decisions/0014-mapping-approval-bound-to-hash.md)); the operator hands the
+  mapping table of `mail simulate` to the owner;
+- for carrying over archive PDFs (`source.archive_pdf`): the profile `archiver` (or another profile
+  that may write the mails) and a kernel from 0.11.1 on
+  ([decisions/0026](../decisions/0026-archive-pdfs-carried-over.md));
+- on kernels with upload tickets: the name under which `mail:import` takes a ticket, for
+  `target.ticket_param`.
+
+Under kernel 0.12 imported mails are frozen and cannot be removed
+([decisions/0015](../decisions/0015-mails-frozen-on-import.md)).

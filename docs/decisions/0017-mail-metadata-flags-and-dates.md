@@ -1,6 +1,6 @@
 # 0017 — Mail metadata: flags only from boolean true, received time only from configured pointers, mails without a date skipped
 
-- Status: proposed (the mail import is planned, not built); the default `skip` is decided, alternative date policies are an open question
+- Status: proposed (built); the default `skip` is decided; the option `mtime` is built but stays an open question and must not be used before it is decided
 - Date: 2026-12-06
 
 ## Context

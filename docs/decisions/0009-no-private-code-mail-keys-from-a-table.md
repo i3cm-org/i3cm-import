@@ -1,6 +1,6 @@
 # 0009 — No dependency on private code; mail duplicate keys come from an external table
 
-- Status: accepted (the mail import it concerns is planned)
+- Status: accepted (built)
 - Date: 2026-12-05
 
 ## Context

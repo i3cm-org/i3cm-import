@@ -1,8 +1,9 @@
 # Configuration
 
 The configuration is one YAML file, by convention `import.yaml`, passed with `--config FILE`. It holds
-no secret: the token stays in its own file. [../../examples/scan.yaml](../../examples/scan.yaml) is a
-complete example with invented values.
+no secret: the token stays in its own file. `kind` selects the command family: `scan` (this page up to
+[Mail configuration](#mail-configuration-kind-mail)) or `mail`. [../../examples/scan.yaml](../../examples/scan.yaml)
+and [../../examples/mail.yaml](../../examples/mail.yaml) are complete examples with invented values.
 
 ## General rules
 
@@ -41,12 +42,13 @@ value: changing any other key (also a default that now differs, a path, a text s
 | `source.exclude_dirs` | list of strings | no | `[]` | an entry without `/` excludes a directory of that name at any depth; an entry with `/` is a path relative to a root (`archive/2019`) and excludes that directory. No leading or trailing `/`, no empty segment, no `.` or `..` |
 | `texts` | mapping | no | no text sources | keys below only |
 | `texts.max_bytes` | integer | no | `4194304` (4 MiB) | 1 to `16777216` (16 MiB): largest Markdown file taken over |
-| `texts.sources` | list | no | `[]` | text directories in order of rank; for a file, the first usable text wins. Against `dms` 0.5.0 or later texts are rejected until the tool is adapted ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)); without text sources entries end with `none:missing` and get no text from this tool later ([running.md](running.md#upgrading-the-target-kernel)) |
+| `texts.sources` | list | no | `[]` | text directories in order of rank; for a file, the first usable text wins. Against `dms` 0.5.0 or later texts are rejected until the tool is adapted ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)); without text sources entries end with `none:missing`; a later run with a usable text attaches it to documents this tool created that have no text ([running.md](running.md#texts-that-become-usable-later)) |
 | `texts.sources[].dir` | path | yes | — | absolute; a flat directory with pairs `<x>.md` and `<x>.json` (not recursive) |
 | `texts.sources[].form` | string | yes | — | `sidecar_json` |
 | `texts.sources[].stage` | string | yes | — | `docling` (sent as `stage` to `dms:render`) |
 | `texts.sources[].tool` | string | yes | — | not empty; sent as `tool` to `dms:render`. A tool version starting with `<tool> ` has that prefix removed |
 | `texts.sources[].schema_version` | any | no | not checked | if set, the value at `fields.schema` must equal it (else the text is unusable with reason `schema`); requires `fields.schema` |
+| `texts.sources[].sidecar_suffix` | string | no | `.json` | end of a sidecar's file name, starting with `.` and ending with `.json`, no `/`; the Markdown file is the rest of the name plus `.md` (`.docling.json` pairs `Scan 001.docling.json` with `Scan 001.md`) |
 | `texts.sources[].fields` | mapping | yes | — | JSON pointers (RFC 6901: empty or starting with `/`) into the sidecar JSON |
 | `….fields.sha256` | pointer | yes | — | SHA-256 of the file the text was made from (64 hex digits) |
 | `….fields.bytes` | pointer | yes | — | size of that file in bytes |
@@ -66,11 +68,13 @@ value: changing any other key (also a default that now differs, a path, a text s
 
 ### Texts
 
-A pair `<x>.md` / `<x>.json` is indexed when both are regular files (not symbolic links), the JSON is
-at most 4 MiB and valid, and `fields.sha256` points to 64 hexadecimal digits. Only pairs whose JSON
-cannot be read or parsed, or names no valid hash, are counted as `texts.unindexed`. A `.json` without
-a regular `.md` beside it, a `.md` without a `.json`, and symbolic links are skipped without being
-counted. The file names do not matter: texts are found by the hash in the sidecar.
+A pair `<x>.md` / `<x><sidecar_suffix>` is indexed when the sidecar is a regular file (not a symbolic
+link), the JSON is at most 4 MiB and valid, and `fields.sha256` points to 64 hexadecimal digits. Pairs
+whose JSON cannot be read or parsed, or names no valid hash, are counted as `texts.unindexed`. A
+sidecar without a regular `<x>.md` beside it is counted as `texts.no_markdown` and, for the file it
+names, gives the reason `no_markdown` (checked first): a wrong `sidecar_suffix` shows up in the
+report instead of silently finding no texts. A `.md` without a sidecar and symbolic links are skipped
+without being counted. The file names do not matter: texts are found by the hash in the sidecar.
 
 A text is checked in this order, and the first check that fails gives the reason:
 
@@ -87,7 +91,7 @@ A text is checked in this order, and the first check that fails gives the reason
 
 Reports list the reasons in a fixed order, independent of the order of the checks: `schema`,
 `no_origin`, `size_mismatch`, `text_loss`, `data_image`, `too_large`, `not_utf8`, `empty`,
-`image_ref`, `unreadable`.
+`image_ref`, `unreadable`, `no_markdown`.
 
 ### Drift
 
@@ -98,9 +102,68 @@ changed do not count). The allowed difference is `ceil(counts.new × drift_perce
 serves several `apply` runs while it is valid
 ([decisions/0022](../decisions/0022-report-freshness-and-drift.md)).
 
+## Mail configuration (`kind: mail`)
+
+The general rules above apply. `config_sha256` is computed the same way, **without**
+`limits.max_mails`, `limits.max_bytes` and `approval`.
+
+| Key | Type | Required | Default | Validation |
+|---|---|---|---|---|
+| `version` | integer | yes | — | `1` |
+| `kind` | string | yes | — | `mail` |
+| `target.server`, `target.tenant`, `target.token_file` | | yes | — | as for `scan` |
+| `target.ticket_param` | string | no | none | kernels with upload tickets only: name under which `mail:import` takes the ticket. Same form as for `scan`, not `mailbox`, `room`, `filename`, `folder`, `flags`, `receivedAt`, `base64`, `stripped` or `parts`. There is no default derived from the module version: on the ticket path without it the tool stops with `upload.param_unknown` |
+| `source.form` | string | yes | — | `mirror` |
+| `source.mirrors` | list | yes | — | at least one `{name, dir}`, **in order of rank**: for the same message in several mirrors the first mirror wins |
+| `source.mirrors[].name` | string | yes | — | unique, not `*`, no `/`; used in `map` sources and in the mapping table |
+| `source.mirrors[].dir` | path | yes | — | absolute and readable (`source.unreadable`) |
+| `source.original` | string | no | `original.eml` | file name of the original in a mail directory |
+| `source.metadata` | string | no | `metadata.json` | file name of the metadata in a mail directory; not equal to `source.original` |
+| `source.flags_pointer` | pointer | no | `/maildir_flags` | JSON pointer to the object with the boolean flags |
+| `source.received_at_pointers` | list of pointers | no | `[]` | JSON pointers to the received time, tried in order |
+| `source.no_date` | string | no | `skip` | `skip` or `mtime`: what happens after `mail.no_date` (see [running.md](running.md#mail-import)). `mtime` records the time of the copy, not of the arrival, and becomes part of a frozen message; use it only after the owner of the mail decided so |
+| `source.archive_pdf` | string | no | none (step off) | file name of the archive PDF in a mail directory (for example `archive-copy.pdf`); not equal to `source.original` or `source.metadata`. When set, archive PDFs are carried over after the import (see [running.md](running.md#archive-pdfs)) |
+| `source.archive_meta` | mapping | no | — | only with `source.archive_pdf`: `tool`, `tool_version`, `pdf_a` (strings, at most 200 bytes), sent as `tool`, `toolVersion`, `pdfA` with every archive PDF |
+| `include.trash`, `include.junk`, `include.drafts` | boolean | no | `false` | map lines of that `kind` are imported only when the switch is `true` |
+| `map` | list | yes | — | folder → mailbox lines, see below |
+| `map[].source` | string | yes | — | `<mirror>/<account>/<folder>`: exactly three parts without `/`; each part is a name or `*` (any one name) |
+| `map[].mailbox` | string | yes, unless `skip` | — | UUID of the target mailbox (`mail:Mailbox`) |
+| `map[].folder` | string | no | the source folder's name | folder in the target, for example `Sent` for an `OUTBOX` |
+| `map[].kind` | string | no | `normal` | `normal`, `trash`, `junk` or `drafts` |
+| `map[].skip` | string | no | — | a reason; the folder is deliberately not imported. A skip line names nothing but `source` and `skip` |
+| `approval.by`, `approval.date`, `approval.map_sha256` | strings | for `apply` | empty | set after the owner of the mail approved the mapping table; empty means "not approved" (`mail.mapping_not_approved`); `map_sha256` must equal the value of the mapping as it is now (`mail.mapping_changed`) |
+| `state_dir`, `report_dir` | path | no | as for `scan` | as for `scan`; may not overlap a mirror or the key table |
+| `limits.max_mails` | integer | no | `0` (none) | upper bound of mails uploaded by one `apply` run; `--max-mails` takes the smaller non-zero value. The first run into a mailbox needs a bound (`apply.first_run_unbounded`) |
+| `limits.max_bytes` | integer | no | `0` (none) | upper bound of bytes uploaded by one run; `--max-bytes` likewise |
+| `limits.max_original_bytes` | integer | no | `16777216` (16 MiB) | 1 to 16 MiB: larger originals are `skipped:too_large` |
+| `limits.max_open_uploads`, `limits.report_max_age_h`, `limits.drift_percent` | integer | no | `80`, `12`, `5` | as for `scan` |
+
+### Map lines
+
+For each folder `<mirror>/<account>/<folder>` found two levels below a mirror, the matching line with
+the fewest `*` applies. Two matching lines with the same number of `*` are `config.map_ambiguous`
+(both lines are named). A line that matches no folder is reported as `config.map_unused` (a warning).
+A folder that no line matches is **not mapped**: it is listed in the mapping table with its counts,
+but no file below it is opened and nothing is imported. One mailbox per account is the usual form:
+
+```yaml
+map:
+  - { source: "current/alice/*", mailbox: 00000000-0000-4000-8000-0000000000a1 }
+  - { source: "current/alice/OUTBOX", mailbox: 00000000-0000-4000-8000-0000000000a1, folder: Sent }
+  - { source: "current/alice/DRAFT", mailbox: 00000000-0000-4000-8000-0000000000a1, kind: drafts }
+```
+
+### `map_sha256`
+
+The approval is bound to `map_sha256`, the SHA-256 over the mapping: the map lines, the `include`
+switches, the mirror names in rank order, `source.no_date`, `source.flags_pointer` and
+`source.received_at_pointers`. Paths, limits and the approval itself are not part of it. `mail
+simulate` and `mail check` print it, and the mapping table names it.
+
 ## Overlap
 
-`state_dir` and `report_dir` may not lie in a source or text directory, contain one, or equal one.
+`state_dir` and `report_dir` may not lie in a source or text directory (for mail: a mirror or the key
+table), contain one, or equal one.
 The check runs on resolved paths (also for directories that do not exist yet) and again by device and
 inode of every ancestor, so bind mounts and symlinked parents are caught. The token file is not part
 of the check; keep it outside the source anyway.

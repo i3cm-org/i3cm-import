@@ -36,6 +36,7 @@ Formatting follows `rustfmt.toml`. Clippy warnings fail the build.
 | `tests/common/mod.rs` | the harness `H`: a temporary home with source tree, text directory, token file (mode 600), configuration, state and report directories; the fake kernel; a mock clock; helpers to run commands and read state, reports, stdout and stderr |
 | `tests/phase_a.rs` | acceptance cases of the scan import on the kernel 0.11 upload path |
 | `tests/phase_a2.rs` | acceptance cases of the upload path with upload tokens and pickup tickets |
+| `tests/phase_bc.rs` | acceptance cases of the mail commands, with a harness of its own (two invented mirror trees, two mailboxes, invented messages, key tables generated from them) |
 | `tests/fixtures/report-simulate.json` | the expected simulate report of case 32 (normalised: time stamp, configuration hash and path hashes replaced); set `I3CM_UPDATE_GOLDEN=1` to rewrite it after an intended change |
 
 ## The fake kernel
@@ -43,7 +44,10 @@ Formatting follows `rustfmt.toml`. Clippy warnings fail the build.
 `src/transport/mock.rs` implements `Transport` with a small model of the kernel endpoints the tool
 uses: version, me, modules, uploads of kernel 0.11 (single, multipart, state, delete), upload tokens
 with sessions and pickup tickets, `dms:import` (duplicates per scan source, `duplicateOf`),
-`dms:render` (`dms.md_present`, `dms.md_inline_image`, …), objects, ends, lists and batch reads, and
+`dms:render` (`dms.md_present`, `dms.md_inline_image`, …), mailboxes, `mail:import` (duplicate keys
+per room computed by `fake_mail_key`, `duplicateOf`, `mail.no_date`, warnings), `mail:storeArchivePdf`
+(`mail.not_waiting`, `mail.content_changed`, `mail.not_a_pdf`, `mail.kernel_too_old` before 0.11.1),
+objects, ends, lists and batch reads, and
 the kernel's idempotency (stored answers with `Idempotent-Replay`, `idempotency.conflict`).
 
 It logs every request (method, path, headers, body). Tests add scripted rules that match method,
@@ -56,7 +60,10 @@ check that no kernel text leaks into logs or reports.
 ## Acceptance cases
 
 Test functions are named after numbered cases (`case_NN_…`); a number may have several functions.
-Unnumbered functions cover findings of code reviews.
+Unnumbered functions cover findings of code reviews and later additions: the hash cache (scan and
+mail), the ticket path for mails, archive PDFs (follow the mails, backfill with `--archive-only`, a too
+old kernel, a missing profile), sidecar suffixes and sidecars without Markdown, and texts attached
+later to documents imported without one.
 
 | Cases | Topic |
 |---|---|
@@ -72,6 +79,10 @@ Unnumbered functions cover findings of code reviews.
 | 31–33 | state lock and owner; reports without personal data (no paths, names, tokens, kernel texts); `scan check` output |
 | 34–39 | only `outcome: ok`; upload path probes (405 writes nothing); a kernel without `DELETE`; vanishing uploads; the snapshot; the room of the scan source |
 | 70–75 | changed files (`upload.checksum_mismatch`, many changed files are no rejections); the text race; text candidates; non-UTF-8 names; every error code documented in `docs/agent-guide.md`; redirects are not followed and cut-off answers are no answers (real HTTP transport against a loopback listener) |
+| 40–43 | mail: configuration and `map_sha256`; the mapping (fewest `*`, unmapped folders listed but never opened, ambiguous lines); trash, junk and drafts switches; the walk of mirror trees |
+| 46–51 | mail: without and with a key table (duplicates in the mailbox, elsewhere, in the source, for two mailboxes); malformed and stale key tables; read-only `check` and `simulate`; reports without names and the mapping table |
+| 53–59 | mail: approval; flags and received time; `mail.duplicate` and `integrity.not_unique`; `mail.no_date` (`skip`, `mtime`); rejected mails and stops; rank, `--upload-all`, `--only`; crashes, repeats and vanishing uploads |
+| 90 | mail: the first run into a mailbox needs a bound |
 | 80–87 | ticket path: detection, single upload, sessions, the ticket parameter, tokens (renewal, expiry, `upload.too_many`), `ticket.invalid`, no delete and orphans, wrong token or tenant |
 
 Not part of the test suite: runs against a live kernel. Behaviour that depends on a real kernel
