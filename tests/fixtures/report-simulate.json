@@ -1,0 +1,104 @@
+{
+  "bytes_new": 76,
+  "command": "scan simulate",
+  "config_sha256": "<config_sha256>",
+  "counts": {
+    "duplicate_elsewhere": 0,
+    "duplicate_source": 1,
+    "duplicate_target": 1,
+    "excluded_dirs": 0,
+    "known": 0,
+    "name_lossy": 0,
+    "new": 2,
+    "other_files": {
+      "json": 1
+    },
+    "rejected": 0,
+    "seen": 5,
+    "skipped": {
+      "empty": 1,
+      "too_large": 0,
+      "unreadable": 0
+    },
+    "symlink": 0
+  },
+  "entries": [
+    {
+      "path_hash": "<ph:a.pdf>",
+      "sha256": "8d6ee2af3428edc9a1ea5cc89ad6410ca30e006a57a0e3fada6b9583978b8285",
+      "status": "new",
+      "text": "usable:0"
+    },
+    {
+      "path_hash": "<ph:b.pdf>",
+      "sha256": "4be21edbb12916f72f5c21a2041ee610bca7dbed3da31c913a00a6769818d0c1",
+      "status": "new",
+      "text": "none:missing"
+    },
+    {
+      "path_hash": "<ph:empty.pdf>",
+      "sha256": null,
+      "status": "skipped:empty",
+      "text": null
+    },
+    {
+      "path_hash": "<ph:sub/c.pdf>",
+      "sha256": "0d1fafa72488280b3867a1e98da5903476ab8d2b1a69b89f46090eb1c580ba8d",
+      "status": "duplicate_target",
+      "text": null
+    },
+    {
+      "path_hash": "<ph:sub/dup.pdf>",
+      "sha256": "4be21edbb12916f72f5c21a2041ee610bca7dbed3da31c913a00a6769818d0c1",
+      "status": "duplicate_source",
+      "text": null
+    }
+  ],
+  "errors": [],
+  "kernel": {
+    "delete": false,
+    "revision": "rev0",
+    "upload_path": "v0.11",
+    "version": "0.11.0"
+  },
+  "modules": {
+    "dms": "unknown",
+    "mail": "unknown"
+  },
+  "results": null,
+  "target": {
+    "source": "00000000-0000-4000-8000-000000000001",
+    "source_room": "00000000-0000-4000-8000-000000000002",
+    "tenant": "example-tenant"
+  },
+  "text_candidates": {
+    "missing": 0,
+    "replace": 0
+  },
+  "texts": {
+    "missing": 1,
+    "unusable": {
+      "data_image": 0,
+      "empty": 0,
+      "image_ref": 0,
+      "no_origin": 0,
+      "not_utf8": 0,
+      "schema": 0,
+      "size_mismatch": 0,
+      "text_loss": 0,
+      "too_large": 0
+    },
+    "usable": [
+      {
+        "count": 1,
+        "source_index": 0,
+        "tool": "docling-serve",
+        "tool_version": "1.2.3"
+      }
+    ]
+  },
+  "tool": {
+    "name": "i3cm-import",
+    "version": "0.1.0"
+  }
+}
