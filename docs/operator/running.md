@@ -165,11 +165,19 @@ against the fake kernel, not yet run against a live kernel. Its text step is not
    text itself, requires `contentHash` = `"sha256:<hex>"` of the rendered content (a mismatch is
    `dms.content_changed`, 409, nothing written) and may answer success with a `done` mark ("nothing
    stored, do not retry"). This version of the tool still sends `mdplain` and no `contentHash`, so
-   every text would be rejected and ten in a row stop the run. Remove `texts.sources` from the
-   configuration before the next `simulate`; the scans are still imported. The adaptation is planned
-   ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)); with a tool version
-   that follows it, add the text sources again and use `--retry-rejected` for texts rejected in the
-   meantime. With `dms` 0.4.x nothing changes.
+   every text would be rejected and ten in a row stop the run. Choose one of two ways:
+   - **Postpone `apply`** until a tool version that follows the `dms` 0.5 contract is available
+     (planned, [decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). This
+     keeps the texts for the new scans.
+   - **Import the scans without texts:** remove `texts.sources` from the configuration and run
+     `simulate` again. Accept that this tool will not add texts to these documents later: without a
+     text source each entry is finished with the text result `none:missing`, and no later run (also
+     not with `--retry-rejected`, which only revives texts the kernel rejected) visits it again. Only
+     the separate later step of [decisions/0018](../decisions/0018-texts-for-attachments-later-step.md)
+     could add texts to documents that are already in the target.
+
+   Texts that were already rejected with `dms.bad_params` before the run stopped can be sent again
+   with `--retry-rejected` once the tool is adapted. With `dms` 0.4.x nothing changes.
 
 The state stays valid across the upgrade. Uploads from the old path that were not yet imported are
 discarded or sent again by the next run (an upload id from the old path is not a ticket;

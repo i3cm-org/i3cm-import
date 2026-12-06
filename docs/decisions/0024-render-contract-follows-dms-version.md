@@ -29,8 +29,8 @@ ten in a row would stop the run (`apply.rejected_in_a_row`).
    `--retry-rejected`); a success with `done` will be booked as a result of its own and not retried.
 3. When the kernel names no `dms` version, or a version the tool does not know, the text step will
    not guess a contract (fail closed, [0007](0007-fail-closed.md)).
-4. Until this is built, the text step works with `dms` 0.4.x only; the documentation says so and
-   advises leaving `texts.sources` empty against `dms` 0.5.0 or later.
+4. Until this is built, the text step works with `dms` 0.4.x only. Against `dms` 0.5.0 or later the
+   documentation offers two ways: postpone `apply`, or import without text sources.
 
 ## Alternatives considered
 
@@ -41,6 +41,9 @@ ten in a row would stop the run (`apply.rejected_in_a_row`).
 ## Consequences
 
 Until the adaptation is built, the ticket path (kernel 0.12 with `dms` 0.5.0) can import scans but
-not take over their texts. The idempotency key of a text does not change with the request form; the
+not take over their texts. Scans imported without text sources are finished with the text result
+`none:missing` and are never visited again by this tool (`--retry-rejected` revives only texts the
+kernel rejected); only the later step of [0018](0018-texts-for-attachments-later-step.md) could add
+texts to them. Operators who want the texts postpone `apply` until the adaptation. The idempotency key of a text does not change with the request form; the
 kernel stores only successful answers, so a text rejected under the old form can be sent again under
 the same key after the adaptation. `done` and `dms.content_changed` need new report fields.

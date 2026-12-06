@@ -1,6 +1,6 @@
 # 0017 — Mail metadata: flags only from boolean true, received time only from configured pointers, mails without a date skipped
 
-- Status: proposed (the mail import is planned, not built); the date policy is an open question
+- Status: proposed (the mail import is planned, not built); the default `skip` is decided, alternative date policies are an open question
 - Date: 2026-12-06
 
 ## Context
@@ -24,8 +24,9 @@ message with none of them (`mail.no_date`; module behaviour, not verified by thi
    `source.received_at_pointers`, tried in order; the first value in RFC 3339 form is sent as
    `receivedAt` (UTC). Without such a value the tool sends no `receivedAt` and leaves the date to the
    module. A present but unreadable value is counted as `received_at_unparsable`.
-4. A message the module refuses with `mail.no_date` is skipped by default (`source.no_date: skip`):
-   booked as rejected and counted as `no_date`.
+4. A message the module refuses with `mail.no_date` is skipped (`source.no_date: skip`): booked as
+   rejected and counted as `no_date`. This default is itself decided, as a precaution: it adds
+   nothing to a frozen message. Only the alternatives to it are open.
 5. Open question: alternative date policies. One candidate is the file time of the original
    (`source.no_date: mtime`, one retry with that time as `receivedAt`); it records when the copy was
    made, not when the message arrived, and would become a frozen part of the message. No alternative

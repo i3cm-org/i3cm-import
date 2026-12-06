@@ -67,8 +67,9 @@ are built and tested against the fake kernel; neither has been run against a liv
 Texts and the `dms` version: with `dms` 0.4.x `dms:render` requires `mdplain`, which the tool sends.
 With `dms` 0.5.0 (on kernel 0.12) the module refuses `mdplain` (`dms.bad_params`), derives it itself
 and requires a `contentHash` of the rendered content. The tool does not follow this yet, so the text
-step of the ticket path is not yet adapted to `dms` 0.5: against such a tenant leave
-`texts.sources` empty (scans are still imported). See
+step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant either postpone
+`apply` until the tool is adapted, or import the scans without text sources and accept that this
+tool will not add texts to them later. See
 [docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md).
 
 Mail import (`mail check`, `mail simulate`, `mail apply`) from mail mirror trees is planned and not

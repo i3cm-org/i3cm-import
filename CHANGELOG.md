@@ -19,7 +19,7 @@ All notable changes to this project are documented in this file. The format foll
 - Architecture decision records 0013 to 0024: the planned mail import (mirror trees only, approval
   bound to the mapping hash, irreversible import, folder exclusions and spam, metadata and dates),
   the later text step, and the built rules on hashing, JSON pointers, open uploads, report freshness
-  and drift, and rendering drones; the render contract by `dms` version (proposed).
+  and drift, and text renderers; the render contract by `dms` version (proposed).
 
 ### Known limitations
 

@@ -7,7 +7,7 @@
 
 For many files of a holding, Markdown texts already exist from earlier conversion runs. Computing them
 again costs a lot of time. But a text attached to the wrong file, a text with lost content, or an
-overwritten better text is worse than no text, and rendering drones in the tenant may produce texts
+overwritten better text is worse than no text, and text renderers in the tenant may produce texts
 at the same time.
 
 ## Decision
@@ -21,7 +21,7 @@ at the same time.
    was lost). A document that already has a text keeps it (`dms.md_present` is a result).
 4. Documents that are already in the target and have a usable text available are only counted
    (`text_candidates`); replacing texts is left to a later decision.
-5. The tool never computes a text and never controls rendering drones. Five `dms.md_present` in a row
+5. The tool never computes a text and never controls text renderers. Five `dms.md_present` in a row
    on documents it had just created stop the run (`apply.text_race`).
 
 ## Alternatives considered
@@ -39,5 +39,5 @@ contract of `dms` 0.4.x (it carries `mdplain`); `dms` 0.5.0 refuses `mdplain`, d
 itself and requires a `contentHash` of the rendered content. The adaptation is planned in
 [0024](0024-render-contract-follows-dms-version.md); until it is built, the text step works with
 `dms` 0.4.x only. Texts for mail attachments, for documents already in the target, and replacing
-texts are a later step ([0018](0018-texts-for-attachments-later-step.md)); the drones are not paused
+texts are a later step ([0018](0018-texts-for-attachments-later-step.md)); the text renderers are not paused
 ([0023](0023-renderers-keep-running.md)).

@@ -36,5 +36,5 @@ documents rely on are marked there with a line starting "Open question:".
 | [0020](0020-fields-as-json-pointers.md) | Sidecar and metadata fields are JSON pointers in the configuration | accepted for sidecars (built); mail planned |
 | [0021](0021-own-bound-on-open-uploads.md) | An own bound on open uploads in addition to the kernel's limits | accepted (built) |
 | [0022](0022-report-freshness-and-drift.md) | Report freshness and the drift rule between simulate and apply | accepted (built) |
-| [0023](0023-renderers-keep-running.md) | Rendering drones keep running; five texts present on fresh documents stop the run | accepted (built) |
+| [0023](0023-renderers-keep-running.md) | Text renderers keep running; five texts present on fresh documents stop the run | accepted (built) |
 | [0024](0024-render-contract-follows-dms-version.md) | The render contract follows the dms version | proposed (adaptation to dms 0.5 planned) |

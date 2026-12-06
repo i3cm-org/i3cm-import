@@ -17,21 +17,11 @@ tool to private code; a reimplementation could drift and mispredict.
    (`--keys FILE`). The table is produced by an external tool that is not part of this repository;
    this repository documents only its format. Without a table the report says "duplicates not
    predicted" (`prediction: none`) instead of guessing.
-3. Format of the key table: UTF-8, one line per message, five fields separated by a tab:
-   `path` (path of the original), `size` (bytes, decimal), `sha256` (64 hex digits of the original,
-   or empty), `contentHash` (the duplicate key the `mail` module computes for the message), `error`
-   (an error id of the producing tool, or empty).
-   - A line with another number of fields, a `size` that is not a number, or a `sha256` that is
-     neither empty nor 64 hex digits is `keys.invalid` with its line number; the content of the line is
-     never printed.
-   - Lines are matched to messages by the path of the original, resolved on both sides. A `size` that
-     differs from the file is counted as `key_stale`; in `apply` a key counts only when its `sha256`
-     equals the hash of the walk.
-   - Lines with an `error` are counted per error id; their message is `unpredicted`.
-   - The report names the SHA-256 and the number of lines of the table, and a label given with
-     `--keys-label` (the version of the producing tool, entered by the operator).
-4. Whoever does not trust the table can upload every mapped message (`--upload-all`) and let the
-   kernel decide.
+3. Format and handling of the key table: see
+   [../operator/running.md](../operator/running.md#mail-import-planned-the-key-table). Clarification:
+   the column first called "key" is named `contentHash` there, after the duplicate key the `mail`
+   module computes; the meaning is unchanged.
+4. Whoever does not trust the table can upload every mapped message and let the kernel decide.
 
 ## Alternatives considered
 

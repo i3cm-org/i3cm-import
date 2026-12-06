@@ -269,8 +269,8 @@ an error on the chosen path is handled on that path or stops the run (see
 ## What the tool never does
 
 - It never writes, renames or deletes anything in the source or text directories.
-- It never creates scan sources, mailboxes, accounts, rights or tokens, and never controls rendering
-  drones.
+- It never creates scan sources, mailboxes, accounts, rights or tokens, and never controls text
+  renderers.
 - It never ends, replaces or writes a text directly: texts go only through `dms:render` with
   `outcome: ok`, only to documents this tool created, and an existing text is left as it is.
 - It never runs `apply` without a fresh simulate report for the same configuration.
@@ -290,7 +290,7 @@ The text step sends `dms:render` in the form of `dms` 0.4.x (with `mdplain`). `d
 follow this yet, so against `dms` 0.5.0 every text is rejected. The adaptation, with the request form
 chosen by the `dms` version that `GET /v1/modules` names, is planned
 ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md); details in
-[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender)). Rendering drones are not
+[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender)). Text renderers are not
 paused; five texts already present on documents the run has just created stop it
 ([decisions/0023](decisions/0023-renderers-keep-running.md)).
 

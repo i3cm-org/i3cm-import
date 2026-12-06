@@ -73,7 +73,8 @@ repeat the kernel's reference.
 | Scan source | An object of type `dms:ScanSource` that stands for one origin of scanned files (a scanner, a folder); it has a room of its own and a list of `readers`. The import target (`target.source`). |
 | Document | An object of type `dms:Document`: one file with its `contentHash` and optional texts (`dms:md`). |
 | Profile | A named set of rights (for example `dms:importer`) assigned to accounts or groups on rooms. |
-| Drone | An account for a program that works for the tenant on its own (rendering, import); it gets profiles and a token but never grants rights. |
+| Drone | The kernel's name (`/v1/drones`) for an account of a program that works for the tenant on its own (rendering, import); it gets profiles and a token but never grants rights. |
+| Text renderer | An account that computes texts for documents on its own and reports them through `dms:render` (for example with the profile `dms:renderer`). |
 | Upload | On kernel 0.11, a file sent to `/v1/uploads`, identified by an upload id (`upl_…`) that a module operation then assigns. |
 | Pickup ticket | On kernels with upload tokens, the handle (`tk_…`) the upload address answers for a stored file; a module operation takes it instead of an upload id. Tickets expire and cannot be deleted. |
 | Text | The Markdown of a document (`dms:md`) with its plain form, reported through `dms:render`. |

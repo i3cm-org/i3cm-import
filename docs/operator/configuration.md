@@ -41,7 +41,7 @@ value: changing any other key (also a default that now differs, a path, a text s
 | `source.exclude_dirs` | list of strings | no | `[]` | an entry without `/` excludes a directory of that name at any depth; an entry with `/` is a path relative to a root (`archive/2019`) and excludes that directory. No leading or trailing `/`, no empty segment, no `.` or `..` |
 | `texts` | mapping | no | no text sources | keys below only |
 | `texts.max_bytes` | integer | no | `4194304` (4 MiB) | 1 to `16777216` (16 MiB): largest Markdown file taken over |
-| `texts.sources` | list | no | `[]` | text directories in order of rank; for a file, the first usable text wins. Leave empty against `dms` 0.5.0 or later until the tool is adapted ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)) |
+| `texts.sources` | list | no | `[]` | text directories in order of rank; for a file, the first usable text wins. Against `dms` 0.5.0 or later texts are rejected until the tool is adapted ([decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)); without text sources entries end with `none:missing` and get no text from this tool later ([running.md](running.md#upgrading-the-target-kernel)) |
 | `texts.sources[].dir` | path | yes | — | absolute; a flat directory with pairs `<x>.md` and `<x>.json` (not recursive) |
 | `texts.sources[].form` | string | yes | — | `sidecar_json` |
 | `texts.sources[].stage` | string | yes | — | `docling` (sent as `stage` to `dms:render`) |

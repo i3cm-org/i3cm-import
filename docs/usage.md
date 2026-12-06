@@ -50,5 +50,6 @@ included; the kernel also limits the uploaded, not yet attached bytes per accoun
 These limits are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 Both upload paths are built and tested against the fake kernel, not yet run against a live kernel.
 Texts are taken over with the `dms:render` contract of `dms` 0.4.x; against `dms` 0.5.0 or later
-leave `texts.sources` empty until the tool is adapted (see
-[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender)).
+either postpone `apply` until the tool is adapted, or import without text sources and accept that
+this tool will not add texts to those documents later (see
+[operator/running.md](operator/running.md#upgrading-the-target-kernel)).

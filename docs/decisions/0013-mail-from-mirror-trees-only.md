@@ -9,8 +9,7 @@ Mail holdings come in several forms: Maildir directories, mbox files, and mirror
 message lies in a directory of its own, as the unchanged original (`original.eml`) beside a metadata
 file (`metadata.json`) with flags and further fields. Each form needs its own reader with its own
 edge cases (locking, escaping of `From ` lines in mbox, flag letters in Maildir file names). The
-holdings the tool is meant for exist as mirror trees; no Maildir or mbox holding has been found that
-would need importing.
+tool targets mirror trees; other forms have not been needed so far.
 
 ## Decision
 
@@ -27,8 +26,7 @@ would need importing.
 
 ## Alternatives considered
 
-- **Support Maildir and mbox from the start:** three readers to build and test without a holding that
-  needs them; the additional code is a risk for a tool whose import cannot be undone (see
+- **Support Maildir and mbox from the start:** three readers to build and test without a known need; the additional code is a risk for a tool whose import cannot be undone (see
   [0015](0015-mails-frozen-on-import.md)).
 - **Convert other forms into mirror trees outside the tool:** remains possible for an operator who
   has such holdings; the tool does not need to know about it.

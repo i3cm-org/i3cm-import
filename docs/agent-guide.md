@@ -9,9 +9,11 @@ classification of kernel errors in [developer/errors.md](developer/errors.md).
 Status: both upload paths (kernel 0.11, and upload tickets on kernel 0.12 and later) are built and
 tested against the fake kernel, not yet run against a live kernel; run `scan check` and a small
 `apply --max-files` first. The text step speaks the `dms:render` contract of `dms` 0.4.x; with `dms`
-0.5.0 or later every text is refused with `dms.bad_params` until the tool is adapted (planned), so
-leave `texts.sources` empty against such a tenant (`check` prints `module dms:`). See
-[developer/kernel-interface.md](developer/kernel-interface.md#dmsrender).
+0.5.0 or later every text is refused with `dms.bad_params` until the tool is adapted (planned;
+`check` prints `module dms:`). Against such a tenant, ask the operator whether to postpone `apply`
+or to import without texts; without text sources the entries are finished with `none:missing` and
+this tool never adds texts to them later. See
+[operator/running.md](operator/running.md#upgrading-the-target-kernel).
 
 ## Order of commands
 
@@ -131,9 +133,10 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
   the import step, and is sent again only with `--retry-rejected`.
 - `dms.bad_params` on every text, with `check` printing `module dms:` 0.5.0 or later: the tool still
   sends the `dms` 0.4.x form of `dms:render` (with `mdplain`). Ten in a row stop the run
-  (`apply.rejected_in_a_row`). Remove `texts.sources`, run `simulate` again and continue without
-  texts; after a tool version that follows the `dms` 0.5 contract, send the texts again with
-  `--retry-rejected`.
+  (`apply.rejected_in_a_row`). Texts rejected so far can be sent again with `--retry-rejected` once
+  the tool follows the `dms` 0.5 contract. Do not simply remove `texts.sources` to continue: entries
+  then end with `none:missing` and never get a text from this tool. Ask the operator whether to
+  postpone `apply` or to import without texts on purpose.
 - A successful answer of an unexpected form (not JSON, a missing field, cut off) stops the run
   (`response.malformed`, exit 3); in the target snapshot it is a report error instead, which blocks
   `apply`.
@@ -143,7 +146,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 - It never writes to, renames or deletes anything in the source or text directories, and never follows
   symbolic links. Run it under an account without write access to the source, or against a read-only
   mount.
-- It never creates mailboxes, scan sources, accounts or rights, and never controls rendering drones.
+- It never creates mailboxes, scan sources, accounts or rights, and never controls text renderers.
 - It never ends, replaces or writes a text directly; texts are only taken over through `dms:render` with
   `outcome: ok`, and only for documents this tool created.
 - It never prints paths, file names, tokens or kernel texts (`description`, `hint`, `params`). Logs and

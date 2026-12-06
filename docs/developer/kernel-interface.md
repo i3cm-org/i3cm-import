@@ -212,9 +212,12 @@ With `dms` 0.4.x `mdplain` stays required. **The built tool always sends `mdplai
 row stop the run with `apply.rejected_in_a_row` (exit 3); the documents themselves are imported.
 (The built tool would book `dms.content_changed` like any other 4xx as a rejected text, and a success
 with `done` as `ok`.)
-The text step of the ticket path is not yet adapted to `dms` 0.5: leave `texts.sources` empty
-against such a tenant until a tool version that follows
-[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md) is available.
+The text step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant either
+postpone `apply` until a tool version that follows
+[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md) is available, or import
+the scans without text sources and accept that this tool will not add texts to them later: an entry
+without a text source is finished with `none:missing` and never revisited (`--retry-rejected` only
+revives texts the kernel rejected). See [../operator/running.md](../operator/running.md#upgrading-the-target-kernel).
 
 ## Error classes and retries
 

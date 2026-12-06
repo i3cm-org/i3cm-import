@@ -12,8 +12,9 @@ between them. Fixing the field names in the code would tie the tool to one produ
 ## Decision
 
 1. Every field the tool reads from a sidecar JSON is named in the configuration as a JSON pointer
-   (RFC 6901): `texts.sources[].fields.sha256`, `.bytes`, `.tool_version` (required), `.schema`,
-   `.backend`, `.data_image`, `.text_loss` (optional). Built.
+   (RFC 6901): `texts.sources[].fields.sha256`, `.bytes` and `.tool_version` are required (a missing
+   one is `config.invalid`); `.schema`, `.backend`, `.data_image` and `.text_loss` are optional, but
+   `.schema` becomes required as soon as `texts.sources[].schema_version` is set. Built.
 2. The planned mail import names its metadata fields the same way: `source.flags_pointer` and
    `source.received_at_pointers`.
 3. A required field that is missing or of the wrong type is never replaced by a default: without a

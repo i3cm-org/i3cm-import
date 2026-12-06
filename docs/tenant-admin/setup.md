@@ -20,8 +20,9 @@ are described in full in the kernel's tenant administrator guide (in the `docs/`
 needs a `dms` version that takes pickup tickets (0.5.0 or later, or the parameter name given to the
 operator for `target.ticket_param`). The tool's text step speaks the `dms:render` contract of
 `dms` 0.4.x; with `dms` 0.5.0 texts are rejected until the tool is adapted (planned; see
-[../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender)), so the operator
-runs without text sources against such a tenant.
+[../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender)); the operator
+either postpones the import or imports without texts
+([../operator/running.md](../operator/running.md#upgrading-the-target-kernel)).
 
 ## Scan source
 
@@ -63,10 +64,10 @@ under the rights of kernel 0.12 is not verified. If it may not, texts are reject
 `rights.denied`, and three in a row stop the run (`apply.rejected_in_a_row`); the imports themselves
 are not affected.
 
-The tool never sends a lock with `dms:render`; if a rendering drone works on the same document at the
+The tool never sends a lock with `dms:render`; if a text renderer (an account that computes texts on its own) works on the same document at the
 same moment, the tool books `skipped:locked` or `skipped:conflict` and tries again in a later run.
-Five texts in a row that a drone wrote first on documents the tool had just created stop the run
-(`apply.text_race`): coordinate the drones and the import.
+Five texts in a row that a renderer wrote first on documents the tool had just created stop the run
+(`apply.text_race`): coordinate the text renderers and the import.
 
 ## Token
 
