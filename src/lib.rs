@@ -11,5 +11,6 @@ pub mod log;
 pub mod paths;
 pub mod source;
 pub mod state;
+pub mod textindex;
 pub mod transport;
 pub mod upload;
