@@ -4,4 +4,7 @@
 //! Every import runs as `check` → `simulate` (report) → `apply`. The source is only ever read.
 
 pub mod api;
+pub mod config;
 pub mod errors;
+pub mod paths;
+pub mod source;
