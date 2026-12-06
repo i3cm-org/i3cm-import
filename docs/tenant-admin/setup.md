@@ -2,7 +2,8 @@
 
 What a tenant administrator prepares before an operator can run `i3cm-import scan`. The tool creates
 nothing of this itself: no scan source, no account, no right, no token. Profiles, accounts and tokens
-are described in full in the kernel's tenant administrator guide and in the documentation of the
+are described in full in the kernel's tenant administrator guide (in the `docs/` of
+[i3cm-org/i3cm-base](https://github.com/i3cm-org/i3cm-base)) and in the documentation of the
 `dms` module; this page names what the tool needs and why.
 
 ## Overview
@@ -33,6 +34,8 @@ documents of other origins out of that room, or the tool may skip a file that th
 hold yet. If the scan source moves to another room, update `target.source_room`.
 
 ## Account and profiles
+
+What each profile allows is kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository; the table says what the tool expects.
 
 Use an account of its own for the import, for example a drone account (`POST /v1/drones` with its
 profiles answers a token once) or an agent account with a token. Give it these `dms` profiles:
@@ -73,6 +76,9 @@ A token that lapses or is revoked makes every command end with exit 3 (`auth.*`,
 and replace the file.
 
 ## Limits that concern the account
+
+The values below are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository. The tool only keeps its own bound (`limits.max_open_uploads`) and
+reacts to the kernel's refusals.
 
 - **Open uploads:** the kernel allows 100 open uploads per account; the tool keeps below
   `limits.max_open_uploads` (default 80). Unassigned uploads expire after the kernel's upload time to

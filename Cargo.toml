@@ -2,6 +2,7 @@
 name = "i3cm-import"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "Apache-2.0"
 description = "Import tools for i3cm: bring scanned files into i3cm rooms and take over existing texts"
 repository = "https://github.com/i3cm-org/i3cm-import"

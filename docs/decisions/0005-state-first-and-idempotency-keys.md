@@ -17,8 +17,9 @@ leave uploads behind without notice.
    `import_sent_at` and the file name before `dms:import`.
 2. Kernel 0.11 uploads carry `i3cm-import/up/<sha256>/<random>`; completing a multipart upload adds
    `/c`. A repeat gets the same upload back.
-3. Module operations carry `i3cm-import/op/` + hex(sha256(tool, tenant, scan source, file hash, stage,
-   upload handle, variant)). The handle is part of the key because the kernel compares the body under a
+3. Module operations carry `i3cm-import/op/` + hex(sha256(`scan`, tenant, scan source, file hash, stage,
+   upload handle, variant)), joined by newlines; the first field names the tool's import kind and is
+   `scan` for every scan operation. The handle is part of the key because the kernel compares the body under a
    key; a new upload therefore means a new key.
 4. An entry whose import was sent but not answered stays in work even if its hash now appears in the
    target, so that the lost document is found (`existing`) and given its text.

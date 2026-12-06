@@ -97,7 +97,7 @@ open the state.
 |---|---|
 | Largest file | 16 GiB (larger files are `skipped:too_large`); on the ticket path also the kernel's `maxSize` (`upload.too_large`) |
 | Single upload | up to 64 MiB in one request; larger files in parts of 8 MiB |
-| Open uploads of the account | `limits.max_open_uploads` (default 80; the kernel allows 100) |
+| Open uploads of the account | `limits.max_open_uploads` (default 80; the kernel allows 100: kernel behaviour, not verified by this repository) |
 | Largest Markdown text | `texts.max_bytes` (default 4 MiB, at most 16 MiB); sidecar JSON at most 4 MiB |
 | Snapshot | pages of 500 ids, batch reads of 200 |
 | Kernel answer | at most 64 MiB |
@@ -108,7 +108,7 @@ open the state.
 
 On kernels with upload tickets the kernel adds its own limits: one upload token runs at most 8 uploads
 at once (open sessions included), and the uploaded but not yet attached bytes and tickets per account
-are bounded (default 8 GiB). These are kernel settings.
+are bounded (default 8 GiB). These are kernel settings: kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 
 Each `apply` hashes every file again (there is no hash cache): a large source costs a full read per
 run. Use `--max-files` / `--max-bytes` to keep a run short; the next run continues.
@@ -162,7 +162,7 @@ progress: it is built and tested against the fake kernel, not yet verified again
 The state stays valid across the upgrade. Uploads from the old path that were not yet imported are
 discarded or sent again by the next run (an upload id from the old path is not a ticket;
 the kernel is expected to refuse it with `ticket.invalid`, and the tool then looks for the document
-in the snapshot and otherwise uploads the file again; ids older than a day are dropped at the start). A change of the
+in the snapshot and otherwise uploads the file again; ids older than a day are dropped at the start; how the kernel answers an old upload id is kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository). A change of the
 kernel's upload path never makes the tool switch paths in the middle of a run.
 
 ## Upgrading the tool

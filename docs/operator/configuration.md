@@ -60,22 +60,34 @@ value: changing any other key (also a default that now differs, a path, a text s
 | `limits` | mapping | no | — | keys below only |
 | `limits.max_files` | integer | no | `0` (none) | upper bound of files uploaded by one `apply` run; `--max-files` on the command line takes the smaller non-zero value |
 | `limits.max_bytes` | integer | no | `0` (none) | upper bound of bytes uploaded by one `apply` run; `--max-bytes` likewise |
-| `limits.max_open_uploads` | integer | no | `80` | 1 to 95: the tool's own bound of open uploads of the account (the kernel allows 100) |
+| `limits.max_open_uploads` | integer | no | `80` | 1 to 95: the tool's own bound of open uploads of the account (the kernel allows 100; kernel behaviour, not verified by this repository) |
 | `limits.report_max_age_h` | integer | no | `12` | at least 1: hours a simulate report stays valid for `apply` |
 | `limits.drift_percent` | integer | no | `5` | 0 to 100: allowed difference between the number of new files in the report and in the `apply` run |
 
 ### Texts
 
 A pair `<x>.md` / `<x>.json` is indexed when both are regular files (not symbolic links), the JSON is
-at most 4 MiB and valid, and `fields.sha256` points to 64 hexadecimal digits. Other pairs are counted
-as `texts.unindexed`. The file names do not matter: texts are found by the hash in the sidecar.
+at most 4 MiB and valid, and `fields.sha256` points to 64 hexadecimal digits. Only pairs whose JSON
+cannot be read or parsed, or names no valid hash, are counted as `texts.unindexed`. A `.json` without
+a regular `.md` beside it, a `.md` without a `.json`, and symbolic links are skipped without being
+counted. The file names do not matter: texts are found by the hash in the sidecar.
 
-A text is usable when, in this order: the schema matches (if configured); the tool version is not
-empty; `fields.bytes` equals the size of the file; `text_loss` and `data_image` are not `true`; the
-Markdown is at most `texts.max_bytes`, readable, without `data:<type>/<subtype>` addresses, valid
-UTF-8, not empty (also after conversion to plain text), and without image references (`![`). The
-first reason that fails is reported (`schema`, `no_origin`, `size_mismatch`, `text_loss`,
-`data_image`, `too_large`, `unreadable`, `not_utf8`, `empty`, `image_ref`).
+A text is checked in this order, and the first check that fails gives the reason:
+
+1. the schema matches, if configured (`schema`);
+2. the tool version is not empty (`no_origin`);
+3. `fields.bytes` equals the size of the file (`size_mismatch`);
+4. `text_loss` is not `true` (`text_loss`); `data_image` is not `true` (`data_image`);
+5. the Markdown file's metadata can be read (`unreadable`) and its size is at most `texts.max_bytes`
+   (`too_large`); then the file can be read (`unreadable`);
+6. no `data:<type>/<subtype>` address in the Markdown (`data_image`);
+7. valid UTF-8 (`not_utf8`);
+8. not empty, also after conversion to plain text (`empty`);
+9. no image references `![` (`image_ref`).
+
+Reports list the reasons in a fixed order, independent of the order of the checks: `schema`,
+`no_origin`, `size_mismatch`, `text_loss`, `data_image`, `too_large`, `not_utf8`, `empty`,
+`image_ref`, `unreadable`.
 
 ### Drift
 

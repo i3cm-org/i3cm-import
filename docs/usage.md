@@ -47,5 +47,6 @@ credentials for 24 hours); `state_dir` is kept at mode 700 and its files at 600,
 
 On kernels with upload tickets one upload token runs at most 8 uploads at once, open sessions
 included; the kernel also limits the uploaded, not yet attached bytes per account (default 8 GiB).
+These limits are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 Support for kernels with upload tickets is in progress: it is tested against the fake kernel, not yet
 verified against a live kernel.

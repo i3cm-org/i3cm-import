@@ -20,6 +20,9 @@ pub enum Severity {
 impl Severity {
     pub fn exit_code(self) -> i32 {
         match self {
+            // a report error never ends a command by itself (it is written to the report and
+            // blocks `apply` through `apply.report_errors`); 2 applies only should one ever be
+            // raised as a failure
             Severity::Exit2 | Severity::ReportError => 2,
             Severity::Exit3 => 3,
             Severity::Warning => 0,

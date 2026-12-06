@@ -43,6 +43,13 @@ example configuration.
 
 ## Building
 
+Prerequisites:
+
+- Rust 1.88 or later (edition 2024; `rust-version` in `Cargo.toml`);
+- a C compiler (SQLite is built from source through `rusqlite`'s `bundled` feature);
+- network access to github.com: the crate depends on `i3cm-text` from the public kernel repository
+  [i3cm-org/i3cm-base](https://github.com/i3cm-org/i3cm-base) at a pinned revision.
+
 ```sh
 cargo build --release --locked
 cargo test --locked --workspace --all-features
@@ -55,5 +62,10 @@ neither path stops the tool with `upload.unsupported_kernel` before anything is 
 path is tested against the fake kernel but not yet verified against a live kernel.
 
 Mail import (`mail check`, `mail simulate`, `mail apply`) is planned and not part of 0.1.
+
+`publish = false` in `Cargo.toml`: the crate is distributed as a program from this repository, not
+through crates.io (it also depends on a git revision, which crates.io does not accept).
+
+Security problems: see [SECURITY.md](SECURITY.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 License: Apache-2.0

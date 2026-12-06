@@ -18,17 +18,22 @@ Where to start, by what you want to do:
 | Know exactly what the tool calls on the kernel | [developer/kernel-interface.md](developer/kernel-interface.md) |
 | Look up an error code or a kernel `error_id` | [developer/errors.md](developer/errors.md), [agent-guide.md](agent-guide.md#error-codes) |
 | Change the code and run the tests | [developer/testing.md](developer/testing.md) |
+| See what changed, report a security problem | [../CHANGELOG.md](../CHANGELOG.md), [../SECURITY.md](../SECURITY.md) |
 
 ## Status
 
 | Part | Status |
 |---|---|
-| Scans into a scan source, kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads, crash and resume | built |
-| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | built |
-| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | in progress: built and tested against the fake kernel; not yet verified against a live kernel with upload tokens |
+| Scans into a scan source, kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads, crash and resume | built and tested against the fake kernel |
+| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | built and tested against the fake kernel |
+| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | in progress: built and tested against the fake kernel |
 | `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | planned; the commands do not exist yet |
 | `mail apply`: import mails into mailboxes through `mail:import` | planned; needs an approved folder → mailbox mapping |
 | Texts for mail attachments and for documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
+
+**Neither upload path has been run against a live kernel yet.** Everything marked "built" is
+verified by the test suite against a fake kernel only; runs against live kernels (0.11 and a kernel
+with upload tokens) are planned before the tool is relied on.
 
 The error table already holds the codes of the planned mail commands (`config.map_*`, `keys.invalid`,
 `mail.*`, `target.mailbox_not_readable`, `apply.first_run_unbounded`); no code path of 0.1 raises them.
@@ -46,5 +51,21 @@ The error table already holds the codes of the planned mail commands (`config.ma
   [developer/errors.md](developer/errors.md), [developer/testing.md](developer/testing.md)
 - [decisions/](decisions/README.md): architecture decision records.
 
-The kernel's own documentation (API, profiles, tokens, limits) lives in the kernel repository; this
-documentation names the kernel routes the tool uses but does not repeat the kernel's reference.
+The kernel's own documentation (API, profiles, tokens, limits) lives in the kernel repository
+[i3cm-org/i3cm-base](https://github.com/i3cm-org/i3cm-base), in its `docs/` (developer API reference,
+tenant administrator guide). This documentation names the kernel routes the tool uses but does not
+repeat the kernel's reference.
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| Tenant | One isolated customer space of an i3cm instance; every token belongs to one tenant (`target.tenant`). |
+| Room | A place in the tenant's room tree where objects live; rights are given on rooms. |
+| Scan source | An object of type `dms:ScanSource` that stands for one origin of scanned files (a scanner, a folder); it has a room of its own and a list of `readers`. The import target (`target.source`). |
+| Document | An object of type `dms:Document`: one file with its `contentHash` and optional texts (`dms:md`). |
+| Profile | A named set of rights (for example `dms:importer`) assigned to accounts or groups on rooms. |
+| Drone | An account for a program that works for the tenant on its own (rendering, import); it gets profiles and a token but never grants rights. |
+| Upload | On kernel 0.11, a file sent to `/v1/uploads`, identified by an upload id (`upl_…`) that a module operation then assigns. |
+| Pickup ticket | On kernels with upload tokens, the handle (`tk_…`) the upload address answers for a stored file; a module operation takes it instead of an upload id. Tickets expire and cannot be deleted. |
+| Text | The Markdown of a document (`dms:md`) with its plain form, reported through `dms:render`. |

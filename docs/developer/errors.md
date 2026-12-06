@@ -23,7 +23,9 @@ differs. This page groups the codes by when they occur and adds the classificati
 ## Own codes by occasion
 
 Severity in `src/errors.rs`: `Exit2`, `Exit3`, `Warning` (logged, the run goes on) and `ReportError`
-(recorded in the `errors` list of a report; such a report blocks `apply` with `apply.report_errors`).
+(recorded in the `errors` list of a report). A report error never ends a command by itself:
+`simulate` writes the report and ends with 1, and a later `apply` refuses that report with
+`apply.report_errors` (exit 2).
 
 | Occasion | Codes | Exit |
 |---|---|---|
