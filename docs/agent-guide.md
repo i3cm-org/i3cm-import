@@ -48,7 +48,8 @@ After every kernel update run `scan check` again before the next `apply`.
    operator then sets `approval.by`, `approval.date` and `approval.map_sha256`.
 4. `mail simulate` again, then `i3cm-import mail apply --config FILE --max-mails 20` for the first
    run into each mailbox (without a bound it stops with `apply.first_run_unbounded`), then without
-   the bound. `--only ACCOUNT` limits a run to one account. Mails are frozen on import: an imported
+   the bound. `--only ACCOUNT` (on `simulate` and `apply` alike) walks and imports one account only;
+   the approval is then for that account's mapping table. Mails are frozen on import: an imported
    mail cannot be removed.
 5. With `source.archive_pdf`, archive PDFs follow their mails; `mail apply --archive-only` carries
    them over to mails imported earlier (for example after `results.archive.stopped` named

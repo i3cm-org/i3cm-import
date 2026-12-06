@@ -64,8 +64,9 @@ line per account (`{ source: "current/alice/*", mailbox: <id> }`), more specific
 2. `mail simulate` (with `--keys FILE` when a key table exists); hand the mapping table
    (`mail-mapping-<time>.md` in `report_dir`) to the owner of the mail.
 3. After the owner's decision set `approval.by`, `approval.date` and `approval.map_sha256`.
-4. `mail simulate` again, `mail apply --max-mails 20`, then `mail apply`. Use `--only <account>` to
-   take one account at a time.
+4. `mail simulate` again, `mail apply --max-mails 20`, then `mail apply`. To take one account at a
+   time, give `--only <account>` to `simulate` and `apply` alike (only that account is walked; the
+   approval is then for that account's mapping table).
 
 Imported mails are frozen under kernel 0.12 and cannot be removed. Details:
 [operator/running.md](operator/running.md#mail-import).

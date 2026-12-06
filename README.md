@@ -22,7 +22,7 @@ i3cm-import scan check    --config FILE
 i3cm-import scan simulate --config FILE
 i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
 i3cm-import mail check    --config FILE
-i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]]
+i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]] [--only ACCOUNT]
 i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
                           [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
 ```

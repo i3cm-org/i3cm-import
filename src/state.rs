@@ -381,6 +381,24 @@ impl State {
 
     /// Entries finished since `since`: reached stage `imported` or `text` or were rejected. Entries
     /// skipped as changed are left out: the changed file is walked again under its new hash.
+    /// As [`State::done_since`], only for entries whose path starts with one of `prefixes`.
+    pub fn done_since_under(&self, since: &str, prefixes: &[String]) -> Result<u64, Fail> {
+        let mut n = 0i64;
+        for p in prefixes {
+            let x: i64 = self
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM entry WHERE done_at IS NOT NULL AND done_at >= ?1 AND COALESCE(import_result, '') <> 'skipped:changed' \
+                     AND key NOT LIKE '%|archive' AND substr(path, 1, length(?2)) = ?2",
+                    [since, p.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(sql_err)?;
+            n += x;
+        }
+        Ok(n as u64)
+    }
+
     pub fn done_since(&self, since: &str) -> Result<u64, Fail> {
         let n: i64 = self
             .db

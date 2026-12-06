@@ -42,6 +42,8 @@ pub const FLAG_TABLE: [(&str, &str); 6] = [
 pub struct SimulateOpts {
     pub keys: Option<PathBuf>,
     pub keys_label: Option<String>,
+    /// Walk only this account (the first level below a mirror), in every mirror.
+    pub only: Option<String>,
 }
 
 /// Options of `mail apply`.
@@ -98,6 +100,8 @@ pub(crate) struct Local {
     pub folders: Vec<Folder>,
     /// Lines of `map` that match no folder.
     pub unused: Vec<usize>,
+    /// `--only`: the one account walked in every mirror.
+    pub only: Option<String>,
 }
 
 impl Local {
@@ -106,8 +110,13 @@ impl Local {
     }
 }
 
-fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, Fail> {
+fn local_checks(env: &Env, config: &Path, keys: Option<&Path>, only: Option<&str>) -> Result<Local, Fail> {
     let cfg = load_mail(config, &env.home)?;
+    if let Some(a) = only
+        && (a.is_empty() || a.contains('/') || a == "." || a == ".." || a.contains('\0'))
+    {
+        return Err(Fail::new("config.invalid").at("--only"));
+    }
     let config_sha = cfg.sha256();
     let state_dir = resolve_path(&cfg.state_dir);
     let report_dir = resolve_path(&cfg.report_dir);
@@ -133,7 +142,7 @@ fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, 
         return Err(Fail::new("source.unreadable").at("--keys"));
     }
     let guard: Vec<(u64, u64)> = [&state_dir, &report_dir].iter().filter_map(|p| dev_ino(p)).collect();
-    let listing = list(&roots, &guard)?;
+    let listing = list(&roots, &guard, only)?;
     let mut used = vec![false; cfg.map.len()];
     let mut folders = Vec::new();
     for f in &listing.folders {
@@ -147,8 +156,13 @@ fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, 
             state: state_of(line, &cfg.include),
         });
     }
-    let map_sha = mapping_sha(&cfg, &folders);
-    let unused: Vec<usize> = used.iter().enumerate().filter(|(_, u)| !**u).map(|(i, _)| i).collect();
+    let map_sha = mapping_sha(&cfg, &folders, only);
+    // with --only the lines of other accounts match nothing by design: no warning then
+    let unused: Vec<usize> = if only.is_some() {
+        Vec::new()
+    } else {
+        used.iter().enumerate().filter(|(_, u)| !**u).map(|(i, _)| i).collect()
+    };
     for i in &unused {
         env.log.event(
             env.clock.now(),
@@ -173,14 +187,23 @@ fn local_checks(env: &Env, config: &Path, keys: Option<&Path>) -> Result<Local, 
         listing,
         folders,
         unused,
+        only: only.map(str::to_string),
     })
+}
+
+/// The `only` field of a count report: the account of `--only` as a salted hash, or null.
+pub(crate) fn only_key(salt: &[u8], only: Option<&str>) -> Value {
+    match only {
+        Some(a) => json!({"account": path_hash(salt, Path::new(a)), "other_accounts": "not walked"}),
+        None => Value::Null,
+    }
 }
 
 /// `map_sha256`: SHA-256 over the mapping of the configuration and the list of mapped folders as
 /// found (source, line, mailbox, target folder, kind). A folder that a wildcard line maps after the
 /// approval (a new account, say) changes it, so it needs a new approval; a new folder that no line
 /// maps does not.
-fn mapping_sha(cfg: &MailConfig, folders: &[Folder]) -> String {
+fn mapping_sha(cfg: &MailConfig, folders: &[Folder], only: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
     let mapped: Vec<Value> = folders
         .iter()
@@ -198,14 +221,17 @@ fn mapping_sha(cfg: &MailConfig, folders: &[Folder]) -> String {
             _ => None,
         })
         .collect();
-    let v = json!({"mapping": cfg.mapping_canonical(), "folders": mapped});
+    let mut v = json!({"mapping": cfg.mapping_canonical(), "folders": mapped});
+    if let Some(a) = only {
+        v["only"] = json!(a);
+    }
     crate::config::hex(&Sha256::digest(serde_json::to_string(&v).unwrap_or_default().as_bytes()))
 }
 
 /// `map_sha256` of a configuration and the mirror trees as they are now, without any request to the
 /// kernel (the value `check` and `simulate` print and `approval.map_sha256` must hold).
-pub fn map_sha256(env: &Env, config: &Path) -> Result<String, Fail> {
-    local_checks(env, config, None).map(|l| l.map_sha)
+pub fn map_sha256(env: &Env, config: &Path, only: Option<&str>) -> Result<String, Fail> {
+    local_checks(env, config, None, only).map(|l| l.map_sha)
 }
 
 /// What the kernel checks found.
@@ -254,12 +280,12 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig) -> Result<Remote, Fail> {
 }
 
 fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
-    let keys = match cmd {
-        Command::Check => None,
-        Command::Simulate(o) => o.keys.as_deref(),
-        Command::Apply(o) => o.keys.as_deref(),
+    let (keys, only) = match cmd {
+        Command::Check => (None, None),
+        Command::Simulate(o) => (o.keys.as_deref(), o.only.as_deref()),
+        Command::Apply(o) => (o.keys.as_deref(), o.only.as_deref()),
     };
-    let local = local_checks(env, config, keys)?;
+    let local = local_checks(env, config, keys, only)?;
     if let Command::Apply(o) = cmd {
         if o.archive_only && local.cfg.source.archive_pdf.is_none() {
             return Err(Fail::new("config.invalid").at("source.archive_pdf"));
@@ -608,7 +634,7 @@ pub(crate) fn is_yaml(name: &str) -> bool {
 fn read_metadata(dir: &Path, name: &str) -> Metadata {
     use std::io::Read;
     let path = dir.join(name);
-    if let Err(e) = std::fs::symlink_metadata(&path)
+    if let Err(e) = crate::mirror::lstat(&path)
         && e.kind() == std::io::ErrorKind::NotFound
     {
         return Metadata::Absent;
@@ -841,7 +867,7 @@ pub(crate) fn classify(
                 && d.has_original
             {
                 let p = d.dir.join(&a.file);
-                match std::fs::symlink_metadata(&p) {
+                match crate::mirror::lstat(&p) {
                     Ok(m) if m.file_type().is_file() => {
                         archive.present += 1;
                         archive.bytes += m.len();
@@ -960,6 +986,9 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "at": rfc3339(env.clock.now()),
         "config_sha256": local.config_sha,
         "map_sha256": local.map_sha,
+        // `--only`: the walked account as a salted hash (the count report names no account);
+        // other accounts were not walked and are not counted
+        "only": only_key(salt, local.only.as_deref()),
         "kernel": kernel_json(&remote.found, &remote.upload),
         "modules": remote.modules,
         "target": {"tenant": cfg.target.tenant, "mailboxes": remote.rooms},
@@ -1087,11 +1116,18 @@ fn mapping_table(env: &Env, local: &Local, c: &Classified, prediction: bool) -> 
     if !unused.is_empty() {
         md.push_str(&format!("\nMap lines that match no folder: {unused:?}\n"));
     }
+    if let Some(a) = &local.only {
+        md.push_str(&format!(
+            "\nOnly the account `{a}` was walked (in every mirror); other accounts were not looked at and are not listed. \
+             This map_sha256 fits only an apply with the same --only.\n"
+        ));
+    }
     let v = json!({
         "tool": {"name": TOOL_NAME, "version": TOOL_VERSION},
         "command": "mail simulate",
         "at": rfc3339(env.clock.now()),
         "map_sha256": local.map_sha,
+        "only": local.only,
         "prediction": if prediction { "keys" } else { "none" },
         "rows": rows,
         "unused_lines": unused,

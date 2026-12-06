@@ -50,6 +50,11 @@ All notable changes to this project are documented in this file. The format foll
   value model as JSON so the pointers apply unchanged; metadata without an object at
   `source.flags_pointer` is counted (`flags.absent`).
 
+- `--only <account>` on `mail simulate` and `mail apply` restricts the walk itself to that account
+  in every mirror (other accounts are not looked at); `map_sha256`, the drift rule and the first-run
+  bound follow the restricted set, and `apply --only` takes only a report made with the same
+  `--only`.
+
 ### Fixed
 
 - Text sources whose sidecars are named `<stem>.docling.json` beside `<stem>.md` found no text at

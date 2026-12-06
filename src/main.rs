@@ -85,6 +85,9 @@ enum MailCmd {
         /// Label of the key table for the report (for example the version of the producing tool).
         #[arg(long, value_name = "TEXT", requires = "keys")]
         keys_label: Option<String>,
+        /// Walk only this account (the first directory level below a mirror), in every mirror.
+        #[arg(long, value_name = "ACCOUNT")]
+        only: Option<String>,
     },
     /// Upload and import new mails (needs an approved mapping).
     Apply {
@@ -110,7 +113,8 @@ enum MailCmd {
         /// Upload at most N bytes in this run.
         #[arg(long, value_name = "N")]
         max_bytes: Option<u64>,
-        /// Only the mails of this account (the first directory level below a mirror).
+        /// Walk and import only this account (the first directory level below a mirror), in every
+        /// mirror; needs a simulate report made with the same --only.
         #[arg(long, value_name = "ACCOUNT")]
         only: Option<String>,
         /// Import no mail; only carry archive PDFs over to mails imported earlier.
@@ -161,9 +165,10 @@ fn main() -> ExitCode {
                     rehash,
                     keys,
                     keys_label,
+                    only,
                 } => {
                     env.rehash = rehash.rehash;
-                    (mail::Command::Simulate(mail::SimulateOpts { keys, keys_label }), config.config)
+                    (mail::Command::Simulate(mail::SimulateOpts { keys, keys_label, only }), config.config)
                 }
                 MailCmd::Apply {
                     config,

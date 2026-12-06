@@ -147,7 +147,7 @@ limits:
     }
 
     fn map_sha(&self) -> String {
-        i3cm_import::mail::map_sha256(&self.env(), &self.cfg).unwrap()
+        i3cm_import::mail::map_sha256(&self.env(), &self.cfg, None).unwrap()
     }
 
     /// Sets the approval for the mapping as it is now.
@@ -210,7 +210,23 @@ limits:
         self.run(Command::Simulate(SimulateOpts {
             keys: Some(keys.to_path_buf()),
             keys_label: label.map(str::to_string),
+            only: None,
         }))
+    }
+    fn simulate_only(&self, account: &str) -> i32 {
+        self.run(Command::Simulate(SimulateOpts {
+            only: Some(account.to_string()),
+            ..Default::default()
+        }))
+    }
+    /// Sets the approval for the mapping of one account (as an `--only` simulate shows it).
+    fn approve_only(&self, account: &str) {
+        let sha = i3cm_import::mail::map_sha256(&self.env(), &self.cfg, Some(account)).unwrap();
+        let t = self.text();
+        let start = t.find("approval:").unwrap();
+        let end = start + t[start..].find('\n').unwrap();
+        let line = format!(r#"approval: {{ by: "owner", date: "2026-01-30", map_sha256: "{sha}" }}"#);
+        self.write(&format!("{}{}{}", &t[..start], line, &t[end..]));
     }
     fn apply(&self, o: ApplyOpts) -> i32 {
         self.run(Command::Apply(o))
@@ -872,8 +888,15 @@ fn case_58_rank_upload_all_only() {
     let b = eml("bob");
     let p3 = h.mail(&h.cur, "bob/INBOX/2026-01-01_b", &b, None);
     let keys = h.keys(&[&p1, &p2, &p3]);
-    h.approve();
-    assert_eq!(h.simulate_keys(&keys, None), 0);
+    h.approve_only("alice");
+    assert_eq!(
+        h.run(Command::Simulate(SimulateOpts {
+            keys: Some(keys.clone()),
+            only: Some("alice".into()),
+            ..Default::default()
+        })),
+        0
+    );
     let with_keys = |only: Option<&str>, all: bool| ApplyOpts {
         keys: Some(keys.clone()),
         max_mails: Some(10),
@@ -885,7 +908,10 @@ fn case_58_rank_upload_all_only() {
     assert_eq!(h.apply(with_keys(Some("alice"), false)), 0, "{}", h.err.text());
     assert_eq!(h.uploads_started().len(), 1);
     assert_eq!(h.entry(&v1, MB_A).import_result.as_deref(), Some("created"));
-    assert!(h.state().get(&format!("{}|{MB_B}", sha(&b))).unwrap().unwrap().stage == "seen");
+    assert!(h.state().get(&format!("{}|{MB_B}", sha(&b))).unwrap().is_none(), "bob not walked");
+    h.approve();
+    h.advance(60);
+    assert_eq!(h.simulate_keys(&keys, None), 0);
     // upload-all: the second variant is uploaded too and booked as existing
     assert_eq!(h.apply(with_keys(None, true)), 0, "{}", h.err.text());
     assert_eq!(h.uploads_started().len(), 3);
@@ -1398,4 +1424,92 @@ fn yaml_metadata_with_nested_flags() {
     let imports = h.imports();
     assert_eq!(imports.len(), 2);
     assert!(imports.iter().any(|b| b["flags"] == json!(["\\Seen", "\\Answered"])), "{imports:?}");
+}
+
+#[test]
+fn only_walks_one_account() {
+    let h = MH::new();
+    let a1 = eml("a1");
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a1, Some(&meta(&["seen"])));
+    h.mail(&h.old, "alice/OUTBOX/2026-01-02_b", &eml("a2"), None);
+    h.mail(&h.cur, "bob/INBOX/2026-01-01_x", &eml("b1"), None);
+    h.mail(&h.old, "bob/Archive/2026-01-02_y", &eml("b2"), None);
+    let only = |n: u64| ApplyOpts {
+        only: Some("alice".into()),
+        max_mails: Some(n),
+        ..Default::default()
+    };
+    h.approve_only("alice");
+    i3cm_import::mirror::record_touched();
+    assert_eq!(h.simulate_only("alice"), 0, "{}", h.err.text());
+    let touched = i3cm_import::mirror::take_touched();
+    assert!(!touched.is_empty());
+    assert!(touched.iter().all(|p| !p.to_string_lossy().contains("/bob")), "bob was looked at");
+    let r = h.latest("mail-simulate");
+    assert_eq!(r["counts"]["seen"], 2);
+    assert_eq!(r["only"]["other_accounts"], "not walked");
+    assert!(!serde_json::to_string(&r).unwrap().contains("alice"), "the count report names no account");
+    let t = h.latest("mail-mapping");
+    assert_eq!(t["only"], "alice");
+    assert_eq!(t["rows"].as_array().unwrap().len(), 2);
+    assert!(!h.err.text().contains("config.map_unused"));
+    // apply --only with that report: bob is not walked either
+    i3cm_import::mirror::record_touched();
+    assert_eq!(h.apply(only(5)), 0, "{}", h.err.text());
+    let touched = i3cm_import::mirror::take_touched();
+    assert!(touched.iter().all(|p| !p.to_string_lossy().contains("/bob")));
+    assert_eq!(h.imports().len(), 2);
+    assert!(h.imports().iter().all(|b| b["mailbox"] == MB_A));
+    // an apply without --only does not take the --only report (and the approval is for alice only)
+    h.advance(60);
+    assert_eq!(h.apply_n(5), 2);
+    assert!(h.err.text().contains("mail.mapping_changed"));
+    // an apply for another account does not take alice's report
+    h.approve_only("bob");
+    assert_eq!(
+        h.apply(ApplyOpts {
+            only: Some("bob".into()),
+            max_mails: Some(5),
+            ..Default::default()
+        }),
+        2
+    );
+    assert!(h.err.text().contains("apply.no_report"), "{}", h.err.text());
+    // with its own report it runs, and alice's entries do not count as drift for bob
+    assert_eq!(
+        h.run(Command::Simulate(SimulateOpts {
+            only: Some("bob".into()),
+            ..Default::default()
+        })),
+        0
+    );
+    assert_eq!(
+        h.apply(ApplyOpts {
+            only: Some("bob".into()),
+            max_mails: Some(5),
+            ..Default::default()
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.mock.created_mails().len(), 4);
+}
+
+#[test]
+fn full_report_does_not_serve_an_only_apply() {
+    let h = MH::new();
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &eml("a"), None);
+    h.approve_only("alice");
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(
+        h.apply(ApplyOpts {
+            only: Some("alice".into()),
+            max_mails: Some(5),
+            ..Default::default()
+        }),
+        2
+    );
+    let e = h.err.text();
+    assert!(e.contains("apply.no_report") && e.contains("--only"), "{e}");
 }

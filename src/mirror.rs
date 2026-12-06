@@ -70,7 +70,38 @@ pub struct FolderWalk {
     pub unreadable_dirs: Vec<PathBuf>,
 }
 
+thread_local! {
+    /// Every path this module looked at (`lstat` or listing), recorded only while switched on
+    /// (tests use it to show that the walk stays inside the accounts it should visit).
+    static TOUCHED: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts recording the paths looked at by this thread.
+pub fn record_touched() {
+    TOUCHED.with(|t| *t.borrow_mut() = Some(Vec::new()));
+}
+
+/// The paths looked at since [`record_touched`]; stops recording.
+pub fn take_touched() -> Vec<PathBuf> {
+    TOUCHED.with(|t| t.borrow_mut().take().unwrap_or_default())
+}
+
+fn touch(p: &std::path::Path) {
+    TOUCHED.with(|t| {
+        if let Some(v) = t.borrow_mut().as_mut() {
+            v.push(p.to_path_buf());
+        }
+    });
+}
+
+/// `lstat`, recorded.
+pub fn lstat(p: &std::path::Path) -> std::io::Result<std::fs::Metadata> {
+    touch(p);
+    std::fs::symlink_metadata(p)
+}
+
 fn sorted_names(dir: &std::path::Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    touch(dir);
     let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
     names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     Ok(names)
@@ -89,20 +120,31 @@ pub fn date_prefix(name: &[u8]) -> Option<String> {
 }
 
 /// Lists accounts and folders of every mirror root (resolved paths, in order of rank). `guard`:
-/// device and inode of the output directories; entering one of them is `config.overlap`.
-pub fn list(roots: &[PathBuf], guard: &[(u64, u64)]) -> Result<Listing, Fail> {
+/// device and inode of the output directories; entering one of them is `config.overlap`. `only`:
+/// visit only this account in every mirror; the roots are not listed and other accounts are not
+/// looked at (a mirror without the account adds nothing).
+pub fn list(roots: &[PathBuf], guard: &[(u64, u64)], only: Option<&str>) -> Result<Listing, Fail> {
     let guard: HashSet<(u64, u64)> = guard.iter().copied().collect();
     let mut l = Listing::default();
     for (mi, root) in roots.iter().enumerate() {
         let key = format!("source.mirrors[{mi}].dir");
-        let meta = std::fs::symlink_metadata(root).map_err(|_| Fail::new("source.unreadable").at(key.clone()))?;
+        let meta = lstat(root).map_err(|_| Fail::new("source.unreadable").at(key.clone()))?;
         if guard.contains(&(meta.dev(), meta.ino())) {
             return Err(Fail::new("config.overlap").at(key));
         }
-        let accounts = sorted_names(root).map_err(|_| Fail::new("source.unreadable").at(key.clone()))?;
+        let accounts = match only {
+            Some(a) => {
+                let a = std::ffi::OsString::from(a);
+                match lstat(&root.join(&a)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    _ => vec![a],
+                }
+            }
+            None => sorted_names(root).map_err(|_| Fail::new("source.unreadable").at(key.clone()))?,
+        };
         for a in accounts {
             let adir = root.join(&a);
-            let Ok(m) = std::fs::symlink_metadata(&adir) else {
+            let Ok(m) = lstat(&adir) else {
                 l.unreadable_dirs.push(adir);
                 continue;
             };
@@ -126,7 +168,7 @@ pub fn list(roots: &[PathBuf], guard: &[(u64, u64)]) -> Result<Listing, Fail> {
             };
             for f in folders {
                 let fdir = adir.join(&f);
-                let Ok(m) = std::fs::symlink_metadata(&fdir) else {
+                let Ok(m) = lstat(&fdir) else {
                     l.unreadable_dirs.push(fdir);
                     continue;
                 };
@@ -175,7 +217,7 @@ pub fn walk_folder(f: &FolderRef, original: &str, metadata: &str, keep: bool, gu
         let mut has_meta = false;
         for name in &names {
             let p = dir.join(name);
-            let Ok(m) = std::fs::symlink_metadata(&p) else {
+            let Ok(m) = lstat(&p) else {
                 continue;
             };
             let nb = name.as_bytes();

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::{ApplyOpts, Classified, Item, Local, MailSnap, RFC822, Remote, Status, classify, load_keys, open_state, pull_mails, report_base};
+use super::{ApplyOpts, Classified, Item, Local, MailSnap, RFC822, Remote, Status, classify, load_keys, only_key, open_state, pull_mails, report_base};
 use crate::api::version_triple;
 use crate::api::{Api, Class, Client, KernelApi, op_key};
 use crate::common::hash_cached;
@@ -74,11 +74,23 @@ fn work(c: &Classified, opts: &ApplyOpts) -> Vec<usize> {
 }
 
 pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &ApplyOpts) -> Result<i32, Fail> {
-    // report preconditions (before the state is opened or created)
-    let rep = crate::report::latest(&local.report_dir, "mail-simulate").ok_or_else(|| Fail::new("apply.no_report"))?;
-    if rep.get("config_sha256").and_then(Value::as_str) != Some(local.config_sha.as_str()) {
+    // report preconditions; without a state there was no simulate (nothing is created then)
+    if !local.state_dir.join("state.sqlite").exists() {
         return Err(Fail::new("apply.no_report"));
     }
+    let state = open_state(env, local)?;
+    // the newest simulate report of this configuration with the same --only (or none on both sides)
+    let want = only_key(&state.salt, local.only.as_deref());
+    let same_config = |r: &Value| r.get("config_sha256").and_then(Value::as_str) == Some(local.config_sha.as_str());
+    let rep = match crate::report::latest_where(&local.report_dir, "mail-simulate", |r| {
+        same_config(r) && r.get("only").unwrap_or(&Value::Null) == &want
+    }) {
+        Some(r) => r,
+        None if crate::report::latest_where(&local.report_dir, "mail-simulate", same_config).is_some() => {
+            return Err(Fail::new("apply.no_report").at("--only"));
+        }
+        None => return Err(Fail::new("apply.no_report")),
+    };
     let rep_at = rep
         .get("at")
         .and_then(Value::as_str)
@@ -101,7 +113,6 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     }
 
     let keys = load_keys(local)?;
-    let state = open_state(env, local)?;
     let api = KernelApi { c: client };
     let c = classify(env, &api, local, remote, &state, keys.as_ref(), opts.upload_all)?;
     if c.snapshot.as_ref().is_some_and(|s| !s.errors.is_empty()) || !c.unreadable_dirs.is_empty() {
@@ -124,7 +135,14 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             _ => false,
         })
         .count() as u64;
-    let done = state.done_since(&rfc3339(rep_at))?;
+    // with --only only the entries of that account count (other accounts may run in between)
+    let done = match &local.only {
+        Some(a) => {
+            let prefixes: Vec<String> = local.roots.iter().map(|r| format!("{}/", r.join(a).to_string_lossy())).collect();
+            state.done_since_under(&rfc3339(rep_at), &prefixes)?
+        }
+        None => state.done_since(&rfc3339(rep_at))?,
+    };
     let actual = new_now + done;
     let allowed = if new_report == 0 {
         0

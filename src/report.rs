@@ -55,6 +55,24 @@ pub fn latest(dir: &Path, prefix: &str) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// The newest report with this prefix for which `want` holds (at most the newest 500 are read).
+pub fn latest_where(dir: &Path, prefix: &str, want: impl Fn(&Value) -> bool) -> Option<Value> {
+    let start = format!("{prefix}-");
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+        .filter(|n| n.starts_with(&start) && n.ends_with(".json"))
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .rev()
+        .take(500)
+        .filter_map(|n| std::fs::read_to_string(dir.join(n)).ok())
+        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .find(|r| want(r))
+}
+
 fn flatten(prefix: &str, v: &Value, rows: &mut Vec<(String, String)>) {
     match v {
         Value::Object(m) => {
@@ -97,6 +115,9 @@ pub fn markdown(r: &Value) -> String {
     });
     if let Some(m) = r.get("map_sha256") {
         head["map_sha256"] = m.clone();
+    }
+    if let Some(o) = r.get("only").filter(|o| !o.is_null()) {
+        head["only"] = o.clone();
     }
     if let Some(p) = r.get("prediction") {
         head["prediction"] = p.clone();

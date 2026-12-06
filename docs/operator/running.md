@@ -7,7 +7,7 @@ i3cm-import scan check    --config FILE
 i3cm-import scan simulate --config FILE
 i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
 i3cm-import mail check    --config FILE
-i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]]
+i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]] [--only ACCOUNT]
 i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
                           [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
 ```
@@ -250,6 +250,12 @@ mapped folders.
 4. `mail simulate` again (the approval is not part of `config_sha256`, but a changed mapping is), then
    `mail apply --max-mails 20` for the first run into each mailbox, then `mail apply` for the rest.
 
+To go account by account (for example from a driver script on a slow network file system), run the
+same steps with `--only <account>` each: `mail simulate --only alice`, approve the map_sha256 of that
+mapping table, `mail apply --only alice`. Each run walks only that account's tree; reports of other
+accounts in `report_dir` do not get in the way (apply picks the newest report with the same
+configuration and the same `--only`).
+
 `apply` checks the approval before it sends any request; then the report rules of `scan`
 (freshness, `config_sha256`, empty `errors`, skipped mails need `--accept-skips`, drift). With
 `--upload-all` the drift rule counts the predicted duplicates as work on both sides.
@@ -259,7 +265,7 @@ mapped folders.
 | `--keys FILE` | the key table (below); without it duplicates are not predicted |
 | `--keys-label TEXT` | `simulate`: a label of the table for the report, for example the version of the producing tool |
 | `--upload-all` | upload predicted duplicates too and leave the decision to the kernel (they come back as `existing`) |
-| `--only ACCOUNT` | work only on the mails of this account (the first level below a mirror); the classification and the drift rule still cover all mapped folders |
+| `--only ACCOUNT` | `simulate` and `apply`: walk only this account (the first level below a mirror), in every mirror. The mirror roots are not listed and other accounts are neither looked at nor counted, so a run costs only that account's tree. `map_sha256`, the drift rule and the first-run bound cover that account only. `apply --only A` takes only a simulate report made with `--only A`; `apply` without `--only` takes only a report without it (`apply.no_report` at `--only` otherwise). The approval must be for the mapping as the `--only` simulate shows it |
 | `--max-mails N`, `--max-bytes N` | bound this run; the first run into a mailbox in which this tool has not created a mail yet needs a bound (`apply.first_run_unbounded`; mails booked as `existing` do not count) |
 | `--archive-only` | import no mail; carry archive PDFs over to mails imported earlier (see [Archive PDFs](#archive-pdfs)); bounded by `--max-mails` / `--max-bytes`; no drift rule and no first-run rule |
 | `--accept-skips`, `--retry-rejected` | as for `scan`; `--retry-rejected` also sends rejected archive PDFs again |
@@ -336,7 +342,8 @@ profile (or another profile that may write the mail).
 
 ### Mail reports
 
-The count report holds no plain names: `map_sha256`, `prediction` (`keys` or `none`), `counts`
+The count report holds no plain names: `map_sha256`, `only` (with `--only`: the account as a salted
+hash and `other_accounts: not walked`; else null), `prediction` (`keys` or `none`), `counts`
 (as the classification, plus `symlink`, `name_lossy`, `other_files` and, with keys,
 `target_unhashed`), `lines` (counts per map line), `unmapped` (folders, mails, bytes), `excluded`
 (mails and bytes per `skip`, `trash`, `junk`, `drafts`), `flags` (`set` per flag, `dropped`
