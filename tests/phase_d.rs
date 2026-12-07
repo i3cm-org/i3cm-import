@@ -361,6 +361,7 @@ fn simulate_pairs_by_hash_and_counts() {
     assert_eq!(a["with_response"], 7);
     assert_eq!(a["no_response"], 1);
     assert_eq!(a["usable"], 5);
+    assert_eq!(a["usable_plain"], 0, "plain Markdown only when switched on");
     assert_eq!(a["unusable"], json!({"not_json": 1, "status": 1}));
     assert_eq!(a["ignored"], json!({"-import.md": 1, ".error.md": 1}));
     assert_eq!(r["target_attachments"]["read"], 8);
@@ -370,6 +371,7 @@ fn simulate_pairs_by_hash_and_counts() {
     assert_eq!(t["no_text"], json!({"no_response": 1, "not_json": 1, "status": 1}));
     assert_eq!(t["stage_unsupported"], 1);
     assert_eq!(t["would_write"], 2);
+    assert_eq!(t["would_write_plain"], 0);
     assert_eq!(t["bytes_md"], (s.md_a.len() + s.md_h.len()) as u64);
     assert_eq!(r["by_extension"]["pdf"]["local"], 6);
     assert_eq!(r["by_extension"]["pdf"]["would_write"], 2);
@@ -665,13 +667,19 @@ fn plain_markdown_files_are_taken_when_switched_on() {
     // s.pdf.md holds plain Markdown instead of a JSON response
     let cfg = std::fs::read_to_string(&h.cfg).unwrap();
     h.write(&format!("{cfg}    plain_markdown: true\n"));
+    // local only: a plain file that is not UTF-8, and a truncated JSON response
+    let d1 = h.cur.join("alice/INBOX/2026-01-01_one");
+    h.file(&d1, "u.pdf", &att("u"));
+    h.file(&d1, "u.pdf.md", b"# Title\n\xff\xfe broken");
+    h.file(&d1, "v.pdf", &att("v"));
+    h.file(&d1, "v.pdf.md", b"{\"document\": {\"md_content\": \"cut");
     assert_eq!(h.simulate(with_keys(&s.keys)), 0, "{}", h.err.text());
     assert!(h.no_writes());
     let r = h.latest("mail-texts-simulate");
     let a = &r["attachments"];
     assert_eq!(a["usable"], 6);
     assert_eq!(a["usable_plain"], 1);
-    assert_eq!(a["unusable"], json!({"status": 1}));
+    assert_eq!(a["unusable"], json!({"not_json": 1, "not_utf8": 1, "status": 1}));
     let t = &r["texts"];
     assert_eq!(t["no_text"], json!({"no_response": 1, "status": 1}));
     assert_eq!(t["would_write"], 3);

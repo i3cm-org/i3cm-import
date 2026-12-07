@@ -201,10 +201,19 @@ pub(crate) fn evaluate_plain(buf: &[u8]) -> Result<String, &'static str> {
 
 /// Evaluates the bytes of a response file: a JSON response, or with `plain_markdown` a file that
 /// is not a JSON object as plain Markdown.
+///
+/// With `plain_markdown` a leading UTF-8 byte order mark is dropped first, and a file that begins
+/// with `{` but does not parse (a truncated or garbled response) stays `not_json`. Without it the
+/// bytes are parsed as they are, as before.
 pub(crate) fn evaluate_bytes(buf: &[u8], tc: &AttachmentTexts, name: &[u8]) -> Result<Taken, &'static str> {
+    if !tc.plain_markdown {
+        let v: Value = serde_json::from_slice(buf).map_err(|_| "not_json")?;
+        return evaluate_json(&v, tc, name).map(|md| Taken { md, plain: false });
+    }
+    let buf = buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(buf);
     match serde_json::from_slice::<Value>(buf) {
-        Ok(v) if v.is_object() || !tc.plain_markdown => evaluate_json(&v, tc, name).map(|md| Taken { md, plain: false }),
-        Err(_) if !tc.plain_markdown => Err("not_json"),
+        Ok(v) if v.is_object() => evaluate_json(&v, tc, name).map(|md| Taken { md, plain: false }),
+        Err(_) if buf.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => Err("not_json"),
         // a Markdown file may by chance be a JSON scalar (`42`, `"x"`); responses are objects
         _ => evaluate_plain(buf).map(|md| Taken { md, plain: true }),
     }
@@ -1201,6 +1210,18 @@ mod tests {
             })
         );
         assert_eq!(bytes(&off, &buf).map(|t| t.plain), Ok(false));
+        // a byte order mark is dropped when switched on: JSON stays JSON, Markdown is taken without it
+        let bom = |b: &[u8]| [b"\xEF\xBB\xBF".as_slice(), b].concat();
+        assert_eq!(bytes(&on, &bom(&buf)).map(|t| t.plain), Ok(false));
+        assert_eq!(bytes(&off, &bom(&buf)), Err("not_json"), "unchanged without the option");
+        assert_eq!(bytes(&on, &bom(b"# Title\n\nText")).map(|t| t.md), Ok("# Title\n\nText".to_string()));
+        assert_eq!(bytes(&on, &bom(b"")), Err("empty"));
+        // a truncated or garbled JSON object is never plain Markdown
+        assert_eq!(bytes(&on, &buf[..buf.len() - 5]), Err("not_json"));
+        assert_eq!(bytes(&on, &bom(b"  \n{\"document\": {\"md_content\": \"x")), Err("not_json"));
+        // line ends are kept as they are
+        let crlf = b"# Title\r\n\r\nLine one\r\nLine two\r\n";
+        assert_eq!(bytes(&on, crlf).map(|t| t.md.into_bytes()), Ok(crlf.to_vec()));
         let mut v = resp.clone();
         v["status"] = json!("failure");
         assert_eq!(bytes(&on, &serde_json::to_vec(&v).unwrap()), Err("status"));

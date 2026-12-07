@@ -166,14 +166,16 @@ A response is a JSON document; the pointers say where the Markdown and the outco
 A response is usable when it is JSON, the status and errors pointers (when set) say success, and the
 Markdown is not empty (also after reduction to plain text), holds no `data:` address and no image
 reference (`![`), and (with `filename_pointer`) names the attachment's file. Otherwise its reason is
-counted: `unreadable`, `too_large`, `not_json`, `status`, `errors`, `name_mismatch`, `empty`,
-`data_image`, `image_ref`; an attachment without a response counts as
+counted: `unreadable`, `too_large`, `not_json`, `not_utf8` (with `plain_markdown`), `status`,
+`errors`, `name_mismatch`, `empty`, `data_image`, `image_ref`; an attachment without a response counts as
 `no_response`.
 
 Some converter runs write the plain Markdown output under the response file's name instead of the
 JSON answer. With `plain_markdown: true` such a file is taken: a response file that does not parse as
 JSON, or parses to something other than a JSON object, is read as UTF-8 and its whole content is the
-Markdown. The status, errors and file name pointers do not apply to it; `tool` and `tool_version` are
+Markdown. A leading UTF-8 byte order mark is dropped first (a response with one is still read as
+JSON; a file holding only the mark is `empty`), and a file whose first character other than blanks is
+`{` but that does not parse (a truncated or garbled response) stays `not_json`. The status, errors and file name pointers do not apply to it; `tool` and `tool_version` are
 sent as for a JSON response; `max_response_bytes` and the Markdown checks above (`empty`,
 `data_image`, `image_ref`) apply. A file that is not valid UTF-8 is counted as `not_utf8`. A response
 that is a JSON object is evaluated as JSON as before. Without the key (or with `false`) a file that is

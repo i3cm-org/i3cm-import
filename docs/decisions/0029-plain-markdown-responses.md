@@ -19,7 +19,10 @@ applied to it.
    tool behaves exactly as before, and the key does not enter `config_sha256`; `true` does.
 2. When it is `true`, a response file that does not parse as JSON, or parses to something other than
    a JSON object, is plain Markdown: it must be valid UTF-8 (else `not_utf8`) and its whole content
-   is the Markdown. A JSON object is evaluated as JSON, as before.
+   is the Markdown. A JSON object is evaluated as JSON, as before. A leading UTF-8 byte order mark
+   is dropped first; a file whose first character other than blanks is `{` but that does not parse
+   (a truncated or garbled response) stays `not_json` and is never taken as Markdown. Without the
+   option the bytes are parsed as they are.
 3. The status, errors and file name pointers do not apply to a plain file. `max_response_bytes` and
    the checks of the Markdown (`empty`, `data_image`, `image_ref`) apply as for a JSON response.
    `tool` and `tool_version` are sent as configured.
