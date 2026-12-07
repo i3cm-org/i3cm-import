@@ -23,6 +23,15 @@ All notable changes to this project are documented in this file. The format foll
   `md_present`, else `done:<mark>`, `results.text.done`), `dms.not_renderable`
   (`none:not_renderable`), `object.frozen` (open, sent again by the next run; three in a row:
   `texts.frozen_not_derivable`). Decision 0024 is accepted (built).
+- `mail:import` under kernel 0.12: `frozen` and `waiting` of the answer are kept in the state and
+  counted (`results.frozen`, `results.not_frozen`); `mail.cannot_freeze` stops the run.
+- Target folder and kind: `config.kind_folder_mismatch` warns in `mail check` and `mail simulate`
+  and stops `mail apply` on the ticket path when a target folder does not fit the kind of its line
+  (the module freezes by folder name).
+- `mail.no_date` is rejected outside the row of rejections, bounded by `limits.max_no_date`
+  (`apply.no_date_limit`; decision 0032).
+- On the ticket path `limits.max_staged_bytes` bounds the bytes of unconsumed tickets instead of
+  `limits.max_open_uploads`; orphans are recorded with their size (decision 0031).
 
 ### Added
 

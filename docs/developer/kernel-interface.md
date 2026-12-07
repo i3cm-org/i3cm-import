@@ -200,18 +200,21 @@ Body (keys sorted; `flags` and `receivedAt` only when present):
 {"filename": "original.eml", "flags": ["\\Seen"], "folder": "INBOX", "mailbox": "<mailbox id>", "receivedAt": "2026-01-31T10:00:00Z", "upload": "<upl_…>"}
 ```
 
-On the ticket path the handle goes under `target.ticket_param` (required: `mail` 0.11 names no ticket
-parameter). Before: `GET /v1/objects/{mailbox}` for every mailbox of `map` (type `mail:Mailbox`, a
-`room`; `target.mailbox_not_readable` otherwise). With a key table: `GET
+On the ticket path the handle goes under `target.ticket_param` (required: the module names no ticket
+parameter; the `mail` module is stated to keep the name `upload` for the ticket under kernel 0.12,
+which is an allowed value). Before: `GET /v1/objects/{mailbox}` for every mailbox of `map` (type
+`mail:Mailbox`) and its room as for the scan source ([rooms](#rooms-of-an-object);
+`target.mailbox_not_readable` otherwise). With a key table: `GET
 /v1/types/mail:Mail/objects` and batch reads; the key is `attributes.contentHash` of a part
 (`mailv2:<hex>`), compared in lower case without the prefix.
 
 | Answer | Result |
 |---|---|
-| `{mail, attachments, embedded, duplicateOf, warnings}` | `created`, or `duplicate_elsewhere` when `duplicateOf` is not null; `warnings` counted, kept in the state |
+| `{mail, attachments, embedded, duplicateOf, warnings}` | `created`, or `duplicate_elsewhere` when `duplicateOf` is not null; `warnings` counted, kept in the state. Kernel 0.12 adds `frozen` (boolean) and `waiting` (`"tnef"`, `"folder"` or null), kept as `entry.frozen` and `entry.waiting` |
+| `mail.cannot_freeze` (422, kernel 0.12) | stop (exit 3); nothing was created, the ticket is counted as an orphan with its size |
 | `mail.duplicate` | `existing`; `params.existing` names the mail |
 | `integrity.not_unique` | with a key: look in a fresh mail snapshot and book `existing` with the id; else discard the upload and leave the entry open |
-| `mail.no_date` | rejected (`no_date: skip`), or once more with `receivedAt` = file time and the variant `mtime` in the idempotency key (`no_date: mtime`) |
+| `mail.no_date` | rejected outside the row of rejections, bounded by `limits.max_no_date` (`no_date: skip`), or once more with `receivedAt` = file time and the variant `mtime` in the idempotency key (`no_date: mtime`) |
 | upload gone | with a key, look in a fresh mail snapshot; else upload once more, else reject |
 | `mail.not_a_mailbox` | stop (exit 3) |
 | `mail.bad_params`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, other 4xx | rejected |

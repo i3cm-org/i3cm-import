@@ -156,15 +156,7 @@ impl<'a> Core<'a> {
     }
 
     pub fn reject(&mut self, e: &mut Entry, err: &ApiError) -> Result<(), Stop> {
-        self.log("WARN", "rejected", e, Some(err));
-        self.discard(e, "rejected")?;
-        e.import_result = Some("rejected".into());
-        e.error_id = Some(err.code());
-        e.http_status = err.status;
-        e.detail = Some(err.detail().to_string());
-        e.done_at = Some(self.now());
-        self.save(e)?;
-        bump(&mut self.t.rejected, &err.code());
+        self.book_rejected(e, err)?;
         self.rejected_row += 1;
         if err.is("rights.denied") {
             self.denied_row += 1;
@@ -177,6 +169,21 @@ impl<'a> Core<'a> {
         if self.denied_row >= 3 {
             return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("rights.denied")));
         }
+        Ok(())
+    }
+
+    /// Books the entry as rejected (upload discarded, error noted, counted), without touching the
+    /// rows of rejections: for rejections with a bound of their own (`mail.no_date`).
+    pub fn book_rejected(&mut self, e: &mut Entry, err: &ApiError) -> Result<(), Stop> {
+        self.log("WARN", "rejected", e, Some(err));
+        self.discard(e, "rejected")?;
+        e.import_result = Some("rejected".into());
+        e.error_id = Some(err.code());
+        e.http_status = err.status;
+        e.detail = Some(err.detail().to_string());
+        e.done_at = Some(self.now());
+        self.save(e)?;
+        bump(&mut self.t.rejected, &err.code());
         Ok(())
     }
 

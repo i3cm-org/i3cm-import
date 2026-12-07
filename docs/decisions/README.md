@@ -44,3 +44,5 @@ documents rely on are marked there with a line starting "Open question:".
 | [0028](0028-texts-for-mail-attachments.md) | Existing texts are attached to mail attachments that have none, paired by content hash | accepted (built) |
 | [0029](0029-plain-markdown-responses.md) | Response files that hold plain Markdown are taken only when switched on | accepted (built) |
 | [0030](0030-rooms-of-an-object.md) | The rooms of an object are read in both forms; a room is found, not guessed | accepted (built) |
+| [0031](0031-own-bound-on-staged-bytes.md) | On the ticket path an own bound on the bytes of unconsumed tickets | accepted (built) |
+| [0032](0032-no-date-outside-the-row.md) | Mails without a date are rejected outside the row of rejections, with a bound of their own | accepted (built) |

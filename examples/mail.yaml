@@ -47,7 +47,9 @@ limits:
   max_mails: 0
   max_bytes: 0
   max_original_bytes: 16777216
-  max_open_uploads: 80
+  max_open_uploads: 80          # upload path of kernel 0.11
+  max_staged_bytes: 4294967296  # ticket path: bytes of unconsumed tickets
+  max_no_date: 100              # mail.no_date rejections per run before it stops; 0: none
   report_max_age_h: 12
   drift_percent: 5
 # optional, for `mail texts`: Markdown already made for the attachments of each mail directory.

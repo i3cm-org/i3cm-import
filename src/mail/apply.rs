@@ -1,6 +1,6 @@
 //! `mail apply`: preconditions, then upload and `mail:import` per mail.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
@@ -24,6 +24,9 @@ struct Results {
     no_date: u64,
     no_date_mtime: u64,
     warnings: u64,
+    /// Answers of `mail:import` that named `frozen` (kernel 0.12): frozen, and not frozen per reason.
+    frozen: Option<u64>,
+    not_frozen: BTreeMap<String, u64>,
 }
 
 /// The counters of the archive step (its upload counters are in the archive core's tally).
@@ -265,6 +268,13 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         "archive_only": opts.archive_only,
         "stopped": stopped_code,
     });
+    // only when the kernel named `frozen` (kernel 0.12)
+    if let Some(n) = r.frozen {
+        let mut m: BTreeMap<String, u64> = ["folder", "tnef", "other"].iter().map(|k| (k.to_string(), 0)).collect();
+        m.extend(r.not_frozen.clone());
+        report["results"]["frozen"] = json!(n);
+        report["results"]["not_frozen"] = json!(m);
+    }
     if let Some(a) = &at {
         report["results"]["archive"] = json!({
             "stored": ar.stored, "existing": ar.existing, "rejected": a.rejected, "open": a.open,
@@ -386,6 +396,22 @@ impl Run<'_> {
             let key = op_key("mail", &cfg.target.tenant, &it.mailbox, sha, "import", &handle, variant);
             match self.api.module_op("mail", "import", &body, &key) {
                 Ok(reply) => {
+                    if variant == "mtime" {
+                        self.r.no_date_mtime += 1;
+                    }
+                    // kernel 0.12: the mail is frozen on import, except in trash, junk and drafts
+                    // folders and while an attachment waits for TNEF
+                    e.frozen = reply.body.get("frozen").and_then(Value::as_bool);
+                    e.waiting = reply.body.get("waiting").and_then(Value::as_str).map(str::to_string);
+                    if let Some(f) = e.frozen {
+                        let n = self.r.frozen.get_or_insert(0);
+                        if f {
+                            *n += 1;
+                        } else {
+                            let why = e.waiting.as_deref().filter(|w| matches!(*w, "folder" | "tnef")).unwrap_or("other");
+                            *self.r.not_frozen.entry(why.to_string()).or_insert(0) += 1;
+                        }
+                    }
                     let id = reply.body.get("mail").and_then(Value::as_str).map(str::to_string);
                     let elsewhere = reply.body.get("duplicateOf").is_some_and(|v| !v.is_null());
                     let warnings = reply.body.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -431,12 +457,22 @@ impl Run<'_> {
                 Err(err) if err.is("mail.no_date") => {
                     if cfg.source.no_date == NoDate::Mtime && variant.is_empty() {
                         variant = "mtime";
-                        self.r.no_date_mtime += 1;
                         continue;
                     }
+                    // rejected and counted, but outside the row of rejections (mails without a date
+                    // come in clusters); a bound of its own catches the systematic case
                     self.r.no_date += 1;
-                    self.core.reject(e, &err)?;
+                    self.core.book_rejected(e, &err)?;
+                    let max = cfg.limits.max_no_date;
+                    if max > 0 && self.r.no_date >= max {
+                        return Err(Stop::Fail(Fail::new("apply.no_date_limit")));
+                    }
                     return Ok(Next::Done);
+                }
+                // nothing was created; the ticket stays valid until it expires and binds its bytes
+                Err(err) if err.is("mail.cannot_freeze") => {
+                    self.core.discard(e, "cannot_freeze")?;
+                    return Err(Stop::Fail(crate::common::stop(&err)));
                 }
                 Err(err) if err.class() == Class::UploadGone => {
                     if err.is("ticket.invalid") {

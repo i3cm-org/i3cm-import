@@ -162,6 +162,12 @@ pub struct Fake {
     pub rooms_v012: bool,
     /// Further rooms an object lies in besides its own (work rooms), shown with `rooms_v012`.
     pub extra_rooms: HashMap<String, Vec<String>>,
+    /// `mail` under kernel 0.12: `mail:import` freezes the mail (except in `Trash`, `Junk`,
+    /// `Drafts`) and opens an archive task; `storeArchivePdf` follows the 0.12 contract (frozen
+    /// mail, open task, `sha256` optional, a new `mail:ArchivePdf`, the task deleted).
+    pub mail_v012: bool,
+    /// Archive tasks: mail id → task id.
+    pub archive_tasks: BTreeMap<String, String>,
 }
 
 /// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
@@ -279,6 +285,8 @@ impl Mock {
             render_v05: false,
             rooms_v012: false,
             extra_rooms: HashMap::new(),
+            mail_v012: false,
+            archive_tasks: BTreeMap::new(),
         };
         Mock {
             fake: RefCell::new(fake),
@@ -337,6 +345,35 @@ impl Mock {
                 }
             }
         }
+    }
+
+    /// The `mail` module under kernel 0.12 (see [`Fake::mail_v012`]).
+    pub fn mail_012(&self) {
+        let mut f = self.fake.borrow_mut();
+        f.mail_v012 = true;
+        if let Some(list) = f.modules.as_array_mut() {
+            for m in list {
+                if m["name"] == "mail" {
+                    m["version"] = json!("0.12.0");
+                }
+            }
+        }
+    }
+
+    /// Sets `frozen` of a mail (and `waitsFor` of its first part when given).
+    pub fn set_frozen(&self, mail: &str, frozen: bool, waits_for: Option<&str>) {
+        let mut f = self.fake.borrow_mut();
+        let o = f.objects.get_mut(mail).expect("mail");
+        o["frozen"] = json!(frozen);
+        if let Some(w) = waits_for {
+            o["parts"][0]["attributes"]["waitsFor"] = json!(w);
+        }
+    }
+
+    /// Opens an archive task for a mail (status `open` or `failed`); returns its id.
+    pub fn add_task(&self, mail: &str, status: &str) -> String {
+        let mut f = self.fake.borrow_mut();
+        f.task(mail, status)
     }
 
     /// Object views name `rooms` instead of `room`, as kernel 0.12 does.
@@ -744,6 +781,24 @@ impl Fake {
         }
     }
 
+    /// A new archive task for a mail, with the end `archiveTask` of the mail.
+    pub fn task(&mut self, mail: &str, status: &str) -> String {
+        let t = self.id("task-");
+        let view = object_view(
+            &t,
+            "mail-work-archive",
+            "mail:ArchiveTask",
+            "task",
+            json!({"status": status, "source": mail}),
+            Value::Null,
+            json!([]),
+        );
+        self.objects.insert(t.clone(), view);
+        self.archive_tasks.insert(mail.to_string(), t.clone());
+        self.ends.insert((mail.to_string(), "archiveTask".to_string()), vec![t.clone()]);
+        t
+    }
+
     /// An object as the kernel shows it: with `rooms_v012`, `room` becomes `rooms` (its own room
     /// and the further rooms); an object that already names `rooms` is shown as it is.
     fn view(&self, id: &str, o: &Value) -> Value {
@@ -767,7 +822,10 @@ impl Fake {
         }
         // (handle, sha256, size, is a ticket)
         let (handle, hash, size, ticket) = if self.v012 {
-            let Some(t) = body[self.ticket_param.as_str()].as_str().filter(|_| body.get("upload").is_none()) else {
+            let Some(t) = body[self.ticket_param.as_str()]
+                .as_str()
+                .filter(|_| self.ticket_param == "upload" || body.get("upload").is_none())
+            else {
                 return error_response(400, "dms.bad_params", json!({}));
             };
             match self.tickets.get(t) {
@@ -843,7 +901,10 @@ impl Fake {
             _ => return error_response(404, "mail.not_a_mailbox", json!({})),
         };
         let (handle, data, ticket) = if self.v012 {
-            let Some(t) = body[self.ticket_param.as_str()].as_str().filter(|_| body.get("upload").is_none()) else {
+            let Some(t) = body[self.ticket_param.as_str()]
+                .as_str()
+                .filter(|_| self.ticket_param == "upload" || body.get("upload").is_none())
+            else {
                 return error_response(400, "mail.bad_params", json!({}));
             };
             match self.tickets.get(t) {
@@ -889,8 +950,25 @@ impl Fake {
         }
         let id = self.id("doc");
         let attrs = json!({"contentHash": key, "title": "mail", "folder": body["folder"], "flags": body["flags"], "receivedAt": body["receivedAt"]});
-        let view = object_view(&id, &room, "mail:Mail", "mail", attrs, Value::Null, json!([]));
+        let content = if self.mail_v012 {
+            json!({"sha256": sha(&data), "size": data.len()})
+        } else {
+            Value::Null
+        };
+        let mut view = object_view(&id, &room, "mail:Mail", "mail", attrs, content, json!([]));
+        // kernel 0.12: frozen on import, except in trash, junk and drafts folders
+        let special = matches!(
+            body["folder"].as_str().map(|f| f.trim().to_lowercase()).as_deref(),
+            Some("trash" | "junk" | "drafts")
+        );
+        let frozen = self.mail_v012.then_some(!special);
+        if let Some(fz) = frozen {
+            view["frozen"] = json!(fz);
+        }
         self.objects.insert(id.clone(), view);
+        if frozen == Some(true) {
+            self.task(&id, "open");
+        }
         self.mail_order.push(id.clone());
         self.mail_sha.insert(id.clone(), sha(&data));
         if ticket {
@@ -905,15 +983,20 @@ impl Fake {
         } else {
             json!([])
         };
-        json_response(
-            200,
-            json!({"mail": id, "attachments": [], "embedded": [], "duplicateOf": same.first().map(|(i, _)| i.clone()), "warnings": warnings}),
-        )
+        let mut answer = json!({"mail": id, "attachments": [], "embedded": [], "duplicateOf": same.first().map(|(i, _)| i.clone()), "warnings": warnings});
+        if let Some(fz) = frozen {
+            answer["frozen"] = json!(fz);
+            answer["waiting"] = if fz { Value::Null } else { json!("folder") };
+        }
+        json_response(200, answer)
     }
 
     /// `mail:storeArchivePdf`: the PDF from an upload handle (or ticket) for a mail without an
     /// archive PDF; the mail's original must have the given SHA-256.
     fn store_archive_pdf(&mut self, body: &Value) -> Response {
+        if self.mail_v012 {
+            return self.store_archive_pdf_012(body);
+        }
         let id = body["id"].as_str().unwrap_or("").to_string();
         if body["status"] != "done" || body["mediaType"] != "application/pdf" || !body["sha256"].is_string() {
             return error_response(400, "mail.bad_params", json!({}));
@@ -935,7 +1018,10 @@ impl Fake {
             return error_response(409, "mail.content_changed", json!({}));
         }
         let (handle, data, ticket) = if self.v012 {
-            let Some(t) = body[self.ticket_param.as_str()].as_str().filter(|_| body.get("upload").is_none()) else {
+            let Some(t) = body[self.ticket_param.as_str()]
+                .as_str()
+                .filter(|_| self.ticket_param == "upload" || body.get("upload").is_none())
+            else {
                 return error_response(400, "mail.bad_params", json!({}));
             };
             match (self.tickets.get(t), self.ticket_data.get(t)) {
@@ -978,6 +1064,77 @@ impl Fake {
             x.state = "consumed".into();
         }
         json_response(200, json!({"mail": id, "archivePdf": pdf, "replaced": 0}))
+    }
+
+    /// `mail:storeArchivePdf` under kernel 0.12: the mail must be frozen and have an open task (a
+    /// `failed` task has left the work room: `rights.denied`); `sha256`, when sent, must be the
+    /// original's; a new frozen `mail:ArchivePdf`, the task deleted.
+    fn store_archive_pdf_012(&mut self, body: &Value) -> Response {
+        let id = body["id"].as_str().unwrap_or("").to_string();
+        if body["status"] != "done" || body["mediaType"] != "application/pdf" || body.get("sha256").is_some_and(|v| !v.is_string()) {
+            return error_response(400, "mail.bad_params", json!({}));
+        }
+        let room = match self.objects.get(&id) {
+            Some(o) if o["types"][0]["type"] == "mail:Mail" && !self.unreadable.contains(&id) => o["room"].as_str().unwrap_or("").to_string(),
+            _ => return error_response(404, "object.not_found", json!({})),
+        };
+        if self.objects[&id].get("frozen") != Some(&json!(true)) {
+            return error_response(409, "mail.not_frozen", json!({}));
+        }
+        let task = self.archive_tasks.get(&id).cloned();
+        match task.as_ref().map(|t| self.objects[t]["parts"][0]["attributes"]["status"].clone()) {
+            None => return error_response(409, "mail.not_waiting", json!({})),
+            Some(s) if s == "failed" => return error_response(403, "rights.denied", json!({})),
+            Some(_) => {}
+        }
+        let have = self.objects[&id]["content"]["sha256"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| self.mail_sha.get(&id).cloned());
+        if let Some(want) = body["sha256"].as_str()
+            && have.as_deref() != Some(want)
+        {
+            return error_response(409, "mail.content_changed", json!({}));
+        }
+        let Some(t) = body[self.ticket_param.as_str()]
+            .as_str()
+            .filter(|_| self.ticket_param == "upload" || body.get("upload").is_none())
+        else {
+            return error_response(400, "mail.bad_params", json!({}));
+        };
+        let data = match (self.tickets.get(t), self.ticket_data.get(t)) {
+            (Some((_, _, false)), Some(d)) => d.clone(),
+            _ => return error_response(409, "ticket.invalid", json!({})),
+        };
+        if data.len() > 16 * 1024 * 1024 {
+            return error_response(413, "mail.too_large", json!({}));
+        }
+        if !data.starts_with(b"%PDF-") {
+            return error_response(422, "mail.not_a_pdf", json!({}));
+        }
+        let pdf = self.id("doc");
+        let mut view = object_view(
+            &pdf,
+            &room,
+            "mail:ArchivePdf",
+            "archive",
+            json!({"title": "archive", "source": id}),
+            json!({"sha256": sha(&data), "size": data.len()}),
+            json!([]),
+        );
+        view["frozen"] = json!(true);
+        self.objects.insert(pdf.clone(), view);
+        if let Some(t) = task {
+            self.objects.remove(&t);
+            self.archive_tasks.remove(&id);
+            self.ends.remove(&(id.clone(), "archiveTask".to_string()));
+        }
+        self.ends.entry((id.clone(), "archiveCopies".to_string())).or_default().push(pdf.clone());
+        self.archive_pdfs.insert(id.clone(), pdf.clone());
+        if let Some(x) = self.tickets.get_mut(t) {
+            x.2 = true;
+        }
+        json_response(200, json!({"mail": id, "archivePdf": pdf}))
     }
 
     /// A new pickup ticket for stored bytes: `{sha256, size, ticket}`.

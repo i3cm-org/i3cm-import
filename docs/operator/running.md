@@ -111,7 +111,8 @@ open the state.
 |---|---|
 | Largest file | 16 GiB (larger files are `skipped:too_large`); on the ticket path also the kernel's `maxSize` (`upload.too_large`) |
 | Single upload | up to 64 MiB in one request; larger files in parts of 8 MiB |
-| Open uploads of the account | `limits.max_open_uploads` (default 80; the kernel allows 100: kernel behaviour, not verified by this repository; see [decisions/0021](../decisions/0021-own-bound-on-open-uploads.md)) |
+| Open uploads of the account | upload path of kernel 0.11: `limits.max_open_uploads` (default 80; the kernel allows 100: kernel behaviour, not verified by this repository; see [decisions/0021](../decisions/0021-own-bound-on-open-uploads.md)) |
+| Unconsumed ticket bytes | ticket path: `limits.max_staged_bytes` (default 4 GiB, at most 8 GiB), see below and [decisions/0031](../decisions/0031-own-bound-on-staged-bytes.md) |
 | Largest Markdown text | `texts.max_bytes` (default 4 MiB, at most 16 MiB); sidecar JSON at most 4 MiB |
 | Snapshot | pages of 500 ids, batch reads of 200 |
 | Kernel answer | at most 64 MiB |
@@ -123,6 +124,16 @@ open the state.
 On kernels with upload tickets the kernel adds its own limits: one upload token runs at most 8 uploads
 at once (open sessions included), and the uploaded but not yet attached bytes and tickets per account
 are bounded (default 8 GiB). These are kernel settings: kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
+
+On the ticket path the tool counts, before every upload, the bytes of its own unconsumed tickets:
+entries holding a ticket or session in stage `seen` or `uploaded`, plus orphans younger than 24
+hours (with their size; orphans recorded by older versions count with 0). If the next upload would
+go beyond `limits.max_staged_bytes`, the run stops with `apply.open_uploads` (context
+`limits.max_staged_bytes`, exit 3). While the tool holds no unconsumed ticket an upload is always
+allowed, also one larger than the bound. Tickets cannot be deleted; every ticket not consumed (a
+duplicate, a rejection) binds its bytes for up to 24 hours. The kernel counts all tickets of the
+account, also those of other programs under the same account and those of a lost state, so the own
+count is a lower bound.
 
 ### Hash cache
 
@@ -298,12 +309,22 @@ module takes it from the headers.
 | success | `created`, or `duplicate_elsewhere` when the module names `duplicateOf`; warnings are counted, their texts stay in the state |
 | `mail.duplicate` | `existing` with the id of the mail; the upload is discarded |
 | `integrity.not_unique` | another import of the same mail won at the same time: with a key the mail is looked up in the mailbox's room and booked `existing` with its id; otherwise (or not found) the upload is discarded and the mail stays open for the next run, which then gets `mail.duplicate` |
-| `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`. `mtime`: sent once more with the file time of the original as `receivedAt`, counted as `no_date_mtime` |
+| `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`, **outside the row of ten rejections** (neither counted nor resetting it); `limits.max_no_date` (default 100, `0` none) of them end the run with `apply.no_date_limit` (exit 3). `mtime`: sent once more with the file time of the original as `receivedAt`; when that succeeds only `no_date_mtime` counts; when it fails with another error it is an ordinary rejection, with `mail.no_date` again it counts as under `skip` ([decisions/0032](../decisions/0032-no-date-outside-the-row.md)) |
+| `mail.cannot_freeze` (kernel 0.12) | the account may not freeze in the room of the mailbox; nothing was created: the ticket is counted as an orphan with its size and the run stops (exit 3) |
 | `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.bad_params` | rejected |
 | `mail.not_a_mailbox` | the run stops (exit 3) |
 
+Under kernel 0.12 `mail:import` freezes the mail with its attachments and embedded mails and opens an
+archive task, except in folders named `Trash`, `Junk`, `Drafts` and while an attachment waits for
+TNEF. Its answer names `frozen` and `waiting` (`tnef`, `folder` or null); both are kept in the state
+(`entry.frozen`, `entry.waiting`) and counted as `results.frozen` and
+`results.not_frozen.{folder,tnef,other}`. Without these fields (kernel 0.11) the counters are absent.
+Before `apply` on the ticket path the target folders must fit the kinds of their lines
+([configuration.md](configuration.md#target-folder-and-kind)).
+
 `results` of `mail apply` hold `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected`
-and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `warnings`, `uploads_deleted`,
+and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `warnings`, `frozen` and
+`not_frozen` (kernel 0.12), `uploads_deleted`,
 `orphan_uploads`, `bytes_uploaded`, `deviation`, `only`, `upload_all`, `archive_only`, `stopped`, and
 with the archive step `archive` (below).
 
@@ -347,7 +368,10 @@ hash and `other_accounts: not walked`; else null), `prediction` (`keys` or `none
 (mails and bytes per `skip`, `trash`, `junk`, `drafts`), `flags` (`set` per flag, `dropped`
 per `raw`, `unknown`, `not_boolean`, and `absent`: metadata read but nothing at `source.flags_pointer`, so a
 wrong pointer shows up), `received_at` (`from_metadata`, `left_to_module`,
-`unparsable`), `metadata_unreadable`, `metadata_absent`, `hashing`, `archive_pdf` (when configured), and with keys `keys` (`sha256`, `rows`, `matched`,
+`unparsable`), `metadata_unreadable`, `metadata_absent`, `hashing`, `archive_pdf` (when configured),
+`kind_folder_mismatch` (`folders`, `lines`: imported folders whose target folder does not fit the
+kind of their line), `target_roomless` in `counts` (with keys: mails of the target that name no
+readable room; they count as elsewhere), and with keys `keys` (`sha256`, `rows`, `matched`,
 `label`), `key_errors` (per error id) and `key_stale`. `entries` carry `path_hash`, `sha256`, `line`
 and `status`. Without a key table the duplicate counts are absent rather than 0, and the Markdown form
 says "Duplicates not predicted".

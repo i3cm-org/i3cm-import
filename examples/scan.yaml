@@ -33,6 +33,7 @@ report_dir: ~/.local/share/i3cm-import/example-tenant/reports
 limits:
   max_files: 0
   max_bytes: 0
-  max_open_uploads: 80
+  max_open_uploads: 80          # upload path of kernel 0.11
+  max_staged_bytes: 4294967296  # ticket path: bytes of unconsumed tickets
   report_max_age_h: 12
   drift_percent: 5

@@ -62,7 +62,8 @@ value: changing any other key (also a default that now differs, a path, a text s
 | `limits` | mapping | no | — | keys below only |
 | `limits.max_files` | integer | no | `0` (none) | upper bound of files uploaded by one `apply` run; `--max-files` on the command line takes the smaller non-zero value |
 | `limits.max_bytes` | integer | no | `0` (none) | upper bound of bytes uploaded by one `apply` run; `--max-bytes` likewise |
-| `limits.max_open_uploads` | integer | no | `80` | 1 to 95: the tool's own bound of open uploads of the account (the kernel allows 100; kernel behaviour, not verified by this repository) |
+| `limits.max_open_uploads` | integer | no | `80` | 1 to 95: the tool's own bound of open uploads of the account on the upload path of kernel 0.11 (the kernel allows 100; kernel behaviour, not verified by this repository) |
+| `limits.max_staged_bytes` | integer | no | `4294967296` (4 GiB) | 1 to 8589934592 (8 GiB): on the ticket path, the tool's own bound on the bytes of its unconsumed tickets (see [running.md](running.md#limits)); `max_open_uploads` does not apply there. Not part of `config_sha256` |
 | `limits.report_max_age_h` | integer | no | `12` | at least 1: hours a simulate report stays valid for `apply` |
 | `limits.drift_percent` | integer | no | `5` | 0 to 100: allowed difference between the number of new files in the report and in the `apply` run |
 
@@ -129,14 +130,15 @@ The general rules above apply. `config_sha256` is computed the same way, **witho
 | `map[].source` | string | yes | — | `<mirror>/<account>/<folder>`: exactly three parts without `/`; each part is a name or `*` (any one name) |
 | `map[].mailbox` | string | yes, unless `skip` | — | UUID of the target mailbox (`mail:Mailbox`) |
 | `map[].folder` | string | no | the source folder's name | folder in the target, for example `Sent` for an `OUTBOX` |
-| `map[].kind` | string | no | `normal` | `normal`, `trash`, `junk` or `drafts` |
+| `map[].kind` | string | no | `normal` | `normal`, `trash`, `junk` or `drafts`; must fit the target folder, see [Target folder and kind](#target-folder-and-kind) |
 | `map[].skip` | string | no | — | a reason; the folder is deliberately not imported. A skip line names nothing but `source` and `skip` |
 | `approval.by`, `approval.date`, `approval.map_sha256` | strings | for `apply` | empty | set after the owner of the mail approved the mapping table; empty means "not approved" (`mail.mapping_not_approved`); `map_sha256` must equal the value of the mapping as it is now (`mail.mapping_changed`) |
 | `state_dir`, `report_dir` | path | no | as for `scan` | as for `scan`; may not overlap a mirror or the key table |
 | `limits.max_mails` | integer | no | `0` (none) | upper bound of mails uploaded by one `apply` run; `--max-mails` takes the smaller non-zero value. The first run into a mailbox needs a bound (`apply.first_run_unbounded`) |
 | `limits.max_bytes` | integer | no | `0` (none) | upper bound of bytes uploaded by one run; `--max-bytes` likewise |
 | `limits.max_original_bytes` | integer | no | `16777216` (16 MiB) | 1 to 16 MiB: larger originals are `skipped:too_large` |
-| `limits.max_open_uploads`, `limits.report_max_age_h`, `limits.drift_percent` | integer | no | `80`, `12`, `5` | as for `scan` |
+| `limits.max_open_uploads`, `limits.max_staged_bytes`, `limits.report_max_age_h`, `limits.drift_percent` | integer | no | `80`, 4 GiB, `12`, `5` | as for `scan` |
+| `limits.max_no_date` | integer | no | `100` | mails rejected with `mail.no_date` per run before the run stops with `apply.no_date_limit` (exit 3); `0`: no bound. These rejections do not count in the row of ten rejections. Not part of `config_sha256` |
 | `texts.attachments` | mapping | for `mail texts` | none | where the texts already made for attachments lie and how to read them; see [Texts for mail attachments](#texts-for-mail-attachments). Part of `config_sha256` only when present |
 
 ### Texts for mail attachments
@@ -234,6 +236,33 @@ map:
   - { source: "current/alice/OUTBOX", mailbox: 00000000-0000-4000-8000-0000000000a1, folder: Sent }
   - { source: "current/alice/DRAFT", mailbox: 00000000-0000-4000-8000-0000000000a1, kind: drafts }
 ```
+
+### Target folder and kind
+
+On kernels from 0.12 on, `mail:import` freezes every mail with its attachments, **except** when its
+target folder is named `Trash`, `Junk` or `Drafts` (compared without case and surrounding white
+space); the module decides by the folder name alone, and folder and flags of a frozen mail never
+change. The tool therefore checks every folder found that is imported (mapped, not `skip`, and for
+`trash`, `junk`, `drafts` only when its `include` switch is on) with its target folder (`folder` of
+the line, else the source folder's name):
+
+- `kind: trash`, `junk` or `drafts`: the target folder must be `Trash`, `Junk` or `Drafts`
+  respectively;
+- `kind: normal`: the target folder must be none of the three.
+
+A folder that does not fit is reported by `mail check` and `mail simulate` as the warning
+`config.kind_folder_mismatch` with the line number and the number of folders (no names); the count
+report has `kind_folder_mismatch: {folders, lines}` and the mapping table marks the rows.
+**On the ticket path `mail apply` stops with `config.kind_folder_mismatch` (exit 2)** before anything
+is written: otherwise a draft under a folder named, say, `Entwürfe` would freeze for good, or an
+ordinary mail in a folder named `Trash` would stay unprotected and get no archive PDF. On the upload
+path of kernel 0.11 it stays a warning. Folders excluded by `include` (the default), unmapped folders
+and `skip` lines are never checked; with `--only` only that account's folders count.
+
+Remedy: when the line has no `*` in its folder part, set `folder` in that line. When it has one,
+`folder` would apply to every folder the line matches: add an own, more specific line for the folder
+(`<mirror>/<account>/<folder>` with `folder` and the fitting `kind`); it wins because it has fewer
+`*`. A new line changes `map_sha256` and needs a new approval.
 
 ### `map_sha256`
 

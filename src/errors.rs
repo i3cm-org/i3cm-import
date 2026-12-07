@@ -291,6 +291,18 @@ pub const CODES: &[Code] = &[
         remedy: "Check the dms version with check; use a tool version that knows the contract, or run without text sources.",
     },
     Code {
+        id: "config.kind_folder_mismatch",
+        severity: Exit2,
+        explanation: "The target folder of an imported folder does not fit the kind of its map line: kind trash, junk or drafts needs the folder Trash, Junk or Drafts, kind normal none of them (the module freezes mails by the folder name). A warning in check and simulate; mail apply on the ticket path stops.",
+        remedy: "In a map line without * in the folder part, set folder; otherwise add an own, more specific line for the folder with folder and kind. A new line changes map_sha256 and needs a new approval.",
+    },
+    Code {
+        id: "apply.no_date_limit",
+        severity: Exit3,
+        explanation: "More mails than limits.max_no_date were rejected with mail.no_date in this run.",
+        remedy: "Clear up why the mails have no date lines (for example drafts, or a module version that drops every date); adjust limits.max_no_date.",
+    },
+    Code {
         id: "texts.frozen_not_derivable",
         severity: Exit3,
         explanation: "dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive).",

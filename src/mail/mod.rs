@@ -332,6 +332,9 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
     let transport = (env.connect)(&local.cfg.target.server);
     let client = Client::new(&*transport, local.token.clone(), &*env.clock, &env.log);
     let remote = remote_checks(&client, &local.cfg, !texts)?;
+    if !texts {
+        check_kinds(env, &local, matches!(cmd, Command::Apply(_)) && remote.found.tickets)?;
+    }
     match cmd {
         Command::Check => {
             print_check(&env.log, &local, &remote);
@@ -342,6 +345,80 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
         Command::TextsSimulate(o) => texts::run(env, &client, &local, &remote, o, false),
         Command::TextsApply(o) => texts::run(env, &client, &local, &remote, o, true),
     }
+}
+
+/// The kind a target folder name means to the `mail` module, which freezes a mail unless its
+/// folder is `Trash`, `Junk` or `Drafts` (compared without case and surrounding white space).
+fn special_folder(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "trash" => Some("trash"),
+        "junk" => Some("junk"),
+        "drafts" => Some("drafts"),
+        _ => None,
+    }
+}
+
+/// Whether a folder that is imported has a target folder that does not fit the kind of its line:
+/// `trash`, `junk`, `drafts` need the folder of that name, `normal` none of the three.
+fn folder_mismatch(cfg: &MailConfig, f: &Folder) -> bool {
+    let FolderState::Mapped(i) = f.state else { return false };
+    let line = &cfg.map[i];
+    let target = line.folder.as_deref().unwrap_or(&f.r.folder);
+    match line.kind.as_str() {
+        "normal" => special_folder(target).is_some(),
+        k => special_folder(target) != Some(k),
+    }
+}
+
+/// The map lines whose imported folders do not fit their kind: (line index, number of folders).
+pub(crate) fn kind_mismatches(local: &Local) -> Vec<(usize, u64)> {
+    let mut n: BTreeMap<usize, u64> = BTreeMap::new();
+    for f in &local.folders {
+        if folder_mismatch(&local.cfg, f)
+            && let Some(i) = f.state.line()
+        {
+            *n.entry(i).or_insert(0) += 1;
+        }
+    }
+    n.into_iter().collect()
+}
+
+/// The context of `config.kind_folder_mismatch` for one line: line number, number of folders, and
+/// the remedy that fits the line (without names).
+fn mismatch_context(cfg: &MailConfig, (i, n): (usize, u64)) -> String {
+    let remedy = if cfg.map[i].parts[2].contains('*') {
+        "add an own, more specific line for the folder with folder and kind (folder in this line would apply to every folder it matches)"
+    } else {
+        "set folder in this line"
+    };
+    format!("line {}, folders {n}, remedy: {remedy}", i + 1)
+}
+
+/// `config.kind_folder_mismatch`: a warning in `check` and `simulate` and on the upload path of kernel
+/// 0.11; on the ticket path `mail apply` stops (exit 2) before anything is written, since a mail
+/// would freeze under the wrong folder for good, or stay unprotected and without an archive PDF.
+fn check_kinds(env: &Env, local: &Local, stop_apply: bool) -> Result<(), Fail> {
+    let m = kind_mismatches(local);
+    if m.is_empty() {
+        return Ok(());
+    }
+    let contexts: Vec<String> = m.iter().map(|x| mismatch_context(&local.cfg, *x)).collect();
+    if stop_apply {
+        return Err(Fail::new("config.kind_folder_mismatch").at(contexts.join("; ")));
+    }
+    for c in &contexts {
+        env.log.event(
+            env.clock.now(),
+            "WARN",
+            "check",
+            Event {
+                code: Some("config.kind_folder_mismatch"),
+                context: Some(c),
+                ..Default::default()
+            },
+        );
+    }
+    Ok(())
 }
 
 /// The approval of the mapping: set, and for the mapping as it is now.
@@ -1065,6 +1142,10 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "metadata_unreadable": m.metadata_unreadable,
         "metadata_absent": m.metadata_absent,
         "bytes_new": total.bytes_new,
+        "kind_folder_mismatch": {
+            "folders": kind_mismatches(local).iter().map(|(_, n)| n).sum::<u64>(),
+            "lines": kind_mismatches(local).iter().map(|(i, _)| i + 1).collect::<Vec<_>>(),
+        },
         "hashing": {"read": c.hashing.read, "cached": c.hashing.cached},
         "results": null,
         "entries": entries,
@@ -1090,7 +1171,10 @@ fn mapping_table(env: &Env, local: &Local, c: &Classified, prediction: bool) -> 
         "# Mapping table\n\nmap_sha256: `{}`\n\nDecide on every row, then set `approval.by`, `approval.date` and `approval.map_sha256` (the value above). \
          Rows with the state `excluded` (trash, junk, drafts) are imported only when the matching `include` switch is `true`. \
          The same bytes again for the same mailbox (also in another folder) are imported once, into the folder of the first one in rank order; the column Identical counts the others. \
-         A folder that a line with `*` maps later (a new account) changes map_sha256 and needs a new approval.{}\n\n\
+         A folder that a line with `*` maps later (a new account) changes map_sha256 and needs a new approval. \
+         The module freezes every imported mail except in folders named Trash, Junk or Drafts: a row marked \"kind does not fit the target folder\" \
+         needs `folder` in its line, or an own, more specific line when its line has `*` in the folder part; on kernels with upload tickets \
+         `mail apply` refuses to run until it is fixed.{}\n\n\
          | Source | State | Line | Mailbox | Target folder | Kind | Mails | Bytes | From | To | Undated | New | Known | Rejected | Identical | Skipped |{}\n\
          |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{}\n",
         local.map_sha,
@@ -1120,6 +1204,9 @@ fn mapping_table(env: &Env, local: &Local, c: &Classified, prediction: bool) -> 
                 }
             }
         }
+        if folder_mismatch(cfg, f) {
+            row["kind_folder_mismatch"] = json!(true);
+        }
         if matches!(f.state, FolderState::Mapped(_)) {
             let n = &r.counts;
             row["new"] = json!(n.new);
@@ -1144,6 +1231,8 @@ fn mapping_table(env: &Env, local: &Local, c: &Classified, prediction: bool) -> 
             cell("source"),
             if let Some(reason) = row.get("reason").and_then(Value::as_str) {
                 format!("skip ({})", reason.replace('|', "\\|"))
+            } else if row.get("kind_folder_mismatch").is_some() {
+                format!("{} (kind does not fit the target folder)", cell("state"))
             } else {
                 cell("state")
             },
