@@ -42,3 +42,4 @@ documents rely on are marked there with a line starting "Open question:".
 | [0026](0026-archive-pdfs-carried-over.md) | Archive PDFs of mails are carried over unchanged after the import; never replaced | accepted (built) |
 | [0027](0027-late-texts-for-own-documents.md) | A text that becomes usable later is attached to documents this tool created; sidecars without Markdown are counted | accepted (built) |
 | [0028](0028-texts-for-mail-attachments.md) | Existing texts are attached to mail attachments that have none, paired by content hash | accepted (built) |
+| [0029](0029-plain-markdown-responses.md) | Response files that hold plain Markdown are taken only when switched on | accepted (built) |

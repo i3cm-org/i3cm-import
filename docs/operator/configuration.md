@@ -161,6 +161,7 @@ A response is a JSON document; the pointers say where the Markdown and the outco
 | `texts.attachments.ignore_suffixes` | list of strings | no | `[]` | ends of names of other derived files; counted per suffix, never read; not equal to `response_suffix` |
 | `texts.attachments.stages` | mapping | no | `{}` | media type (lower case, without parameters) → stage family of `dms:render`: `docling`, `ocr`, `convert`, `text`, or `none` (no text for that type). Without an entry, PDF and the Office Open XML formats (`.docx`, `.xlsx`, `.pptx` types) go to `docling` and every other type is counted as `stage_unsupported` |
 | `texts.attachments.max_response_bytes` | integer | no | `4194304` (4 MiB) | 1 to 16 MiB: larger response files are `too_large` |
+| `texts.attachments.plain_markdown` | boolean | no | `false` | when `true`, a response file that is not a JSON object is taken as plain Markdown as a whole (see below). Part of `config_sha256` only when `true` |
 
 A response is usable when it is JSON, the status and errors pointers (when set) say success, and the
 Markdown is not empty (also after reduction to plain text), holds no `data:` address and no image
@@ -168,6 +169,16 @@ reference (`![`), and (with `filename_pointer`) names the attachment's file. Oth
 counted: `unreadable`, `too_large`, `not_json`, `status`, `errors`, `name_mismatch`, `empty`,
 `data_image`, `image_ref`; an attachment without a response counts as
 `no_response`.
+
+Some converter runs write the plain Markdown output under the response file's name instead of the
+JSON answer. With `plain_markdown: true` such a file is taken: a response file that does not parse as
+JSON, or parses to something other than a JSON object, is read as UTF-8 and its whole content is the
+Markdown. The status, errors and file name pointers do not apply to it; `tool` and `tool_version` are
+sent as for a JSON response; `max_response_bytes` and the Markdown checks above (`empty`,
+`data_image`, `image_ref`) apply. A file that is not valid UTF-8 is counted as `not_utf8`. A response
+that is a JSON object is evaluated as JSON as before. Without the key (or with `false`) a file that is
+not JSON stays `not_json`. The reports count the plain files separately (`attachments.usable_plain`,
+`texts.would_write_plain`).
 
 Example for the JSON answer of docling-serve (`{document: {md_content, …}, status, errors, …}`), with
 the response stored as `<name>.md` beside each attachment and two other derived files:

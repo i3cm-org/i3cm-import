@@ -496,10 +496,10 @@ salted hash as in the mail reports):
 | `render_form` | `dms-0.4` or `dms-0.5` |
 | `keys` | SHA-256 and lines of the key table, or null |
 | `mails` | `walked`, `skipped`, `identical`, `matched_state`, `matched_key`, `unmatched`, `same_target`, `target_unreadable`, `no_attachment_dir`, `attachment_dir_unreadable` |
-| `attachments` | `local` (attachment files of every walked mail), `of_unmatched_mails`, `checked` (of matched mails), `unreadable`, `with_response`, `no_response`, `usable`, `unusable` (per reason), `ignored` (per configured suffix), `other_entries` |
+| `attachments` | `local` (attachment files of every walked mail), `of_unmatched_mails`, `checked` (of matched mails), `unreadable`, `with_response`, `no_response`, `usable`, `usable_plain` (of `usable`: plain Markdown files, with `plain_markdown`), `unusable` (per reason), `ignored` (per configured suffix), `other_entries` |
 | `target_attachments` | `read`, `missing` (listed but not readable), `malformed` (an object without `id`, `parts` or `texts`: counted and left out), `unhashed` |
 | `pairing` | `paired` (documents), `unpaired_local`, `unpaired_target` |
-| `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `bytes_md` |
+| `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `would_write_plain` (of `would_write`: from plain Markdown files), `bytes_md` |
 | `by_extension` | per file type: a known lower-case extension from a fixed list (office, text, image, archive and mail types), `(none)`, or `(other)` for every other ending, so no part of a file name that merely contains a dot reaches a report: `local`, `paired`, `would_write` |
 | `hashing` | `originals` and `attachments`: `read`, `cached` |
 | `results` (`apply`) | `ok`, `present`, `done`, `locked`, `conflict`, `changed`, `response_changed`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `drift` (`would_write_report`, `would_write_now`, `finished_since_report`), `stopped` |

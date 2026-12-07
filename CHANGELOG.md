@@ -71,6 +71,9 @@ All notable changes to this project are documented in this file. The format foll
   counted (`target_attachments.malformed`) instead of stopping; five documents in a row left open
   or locked stop the run (`apply.open_in_a_row`, `apply.locked_in_a_row`); the idempotency key of a
   text includes a hash of its Markdown; `dms` pre-release versions are not guessed.
+- `texts.attachments.plain_markdown` (opt-in): a response file that holds plain Markdown instead of a
+  JSON answer is taken as a whole; not UTF-8 is `not_utf8`; counted as `attachments.usable_plain` and
+  `texts.would_write_plain` (decision 0029).
 
 ### Fixed
 

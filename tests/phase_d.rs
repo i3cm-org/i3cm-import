@@ -645,6 +645,58 @@ fn example_config_has_attachment_texts() {
     let without: String = example.split("\ntexts:").next().unwrap().to_string() + "\n";
     let a = i3cm_import::config::parse_mail(&without, Path::new("/home/someone")).unwrap();
     assert!(a.texts.is_none());
+    // plain_markdown: absent and false keep config_sha256, true changes it
+    let home = Path::new("/home/someone");
+    let base = i3cm_import::config::parse_mail(&example, home).unwrap().sha256();
+    let off = example.clone() + "    plain_markdown: false\n";
+    let off = i3cm_import::config::parse_mail(&off, home).unwrap();
+    assert!(!off.texts.as_ref().unwrap().plain_markdown);
+    assert_eq!(off.sha256(), base);
+    let on = i3cm_import::config::parse_mail(&(example.clone() + "    plain_markdown: true\n"), home).unwrap();
+    assert!(on.texts.as_ref().unwrap().plain_markdown);
+    assert_ne!(on.sha256(), base);
+    assert!(i3cm_import::config::parse_mail(&(example + "    plain_markdown: \"yes\"\n"), home).is_err());
+}
+
+#[test]
+fn plain_markdown_files_are_taken_when_switched_on() {
+    let s = scene();
+    let h = &s.h;
+    // s.pdf.md holds plain Markdown instead of a JSON response
+    let cfg = std::fs::read_to_string(&h.cfg).unwrap();
+    h.write(&format!("{cfg}    plain_markdown: true\n"));
+    assert_eq!(h.simulate(with_keys(&s.keys)), 0, "{}", h.err.text());
+    assert!(h.no_writes());
+    let r = h.latest("mail-texts-simulate");
+    let a = &r["attachments"];
+    assert_eq!(a["usable"], 6);
+    assert_eq!(a["usable_plain"], 1);
+    assert_eq!(a["unusable"], json!({"status": 1}));
+    let t = &r["texts"];
+    assert_eq!(t["no_text"], json!({"no_response": 1, "status": 1}));
+    assert_eq!(t["would_write"], 3);
+    assert_eq!(t["would_write_plain"], 1);
+    assert_eq!(t["bytes_md"], (s.md_a.len() + s.md_h.len() + "# not json".len()) as u64);
+    assert_eq!(
+        h.apply(TextsOpts {
+            max_docs: Some(10),
+            ..with_keys(&s.keys)
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    let rs = h.renders();
+    assert_eq!(rs.len(), 3);
+    let b = rs
+        .iter()
+        .map(|r| r.json())
+        .find(|b| b["id"] == "00000000-0000-4000-a000-000000000006")
+        .expect("plain text sent");
+    assert_eq!(b["md"], "# not json");
+    assert_eq!(b["tool"], "example-converter");
+    assert_eq!(b["toolVersion"], "1.0");
+    assert_eq!(h.latest("mail-texts-apply")["results"]["ok"], 3);
 }
 
 /// A mail of bob imported by another importer with `n` attachments that each have a usable text;

@@ -92,7 +92,7 @@ have no text ([docs/decisions/0027](docs/decisions/0027-late-texts-for-own-docum
 already chooses the request form by the `dms` version (0.4.x and 0.5.x).
 
 The mail commands are described in [docs/operator/running.md](docs/operator/running.md#mail-import);
-their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026, 0028).
+their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026, 0028, 0029).
 
 `publish = false` in `Cargo.toml`: the crate is distributed as a program from this repository, not
 through crates.io (it also depends on a git revision, which crates.io does not accept).

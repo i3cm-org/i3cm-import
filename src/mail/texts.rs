@@ -165,6 +165,12 @@ pub(crate) fn evaluate_json(v: &Value, tc: &AttachmentTexts, name: &[u8]) -> Res
         }
     }
     let md = v.pointer(&tc.md_pointer).and_then(Value::as_str).unwrap_or("");
+    check_md(md)?;
+    Ok(md.to_string())
+}
+
+/// The checks every Markdown passes before it is taken, from a JSON response or a plain file.
+fn check_md(md: &str) -> Result<(), &'static str> {
     if md.trim().is_empty() || i3cm_text::to_mdplain(md).trim().is_empty() {
         return Err("empty");
     }
@@ -174,11 +180,38 @@ pub(crate) fn evaluate_json(v: &Value, tc: &AttachmentTexts, name: &[u8]) -> Res
     if md.contains("![") {
         return Err("image_ref");
     }
+    Ok(())
+}
+
+/// A usable text of a response file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Taken {
+    pub md: String,
+    /// Taken from a plain Markdown file (`plain_markdown`), not from a JSON response.
+    pub plain: bool,
+}
+
+/// The bytes of a response file that is not a JSON object, taken as plain Markdown as a whole
+/// (`plain_markdown`): the pointers do not apply.
+pub(crate) fn evaluate_plain(buf: &[u8]) -> Result<String, &'static str> {
+    let md = std::str::from_utf8(buf).map_err(|_| "not_utf8")?;
+    check_md(md)?;
     Ok(md.to_string())
 }
 
+/// Evaluates the bytes of a response file: a JSON response, or with `plain_markdown` a file that
+/// is not a JSON object as plain Markdown.
+pub(crate) fn evaluate_bytes(buf: &[u8], tc: &AttachmentTexts, name: &[u8]) -> Result<Taken, &'static str> {
+    match serde_json::from_slice::<Value>(buf) {
+        Ok(v) if v.is_object() || !tc.plain_markdown => evaluate_json(&v, tc, name).map(|md| Taken { md, plain: false }),
+        Err(_) if !tc.plain_markdown => Err("not_json"),
+        // a Markdown file may by chance be a JSON scalar (`42`, `"x"`); responses are objects
+        _ => evaluate_plain(buf).map(|md| Taken { md, plain: true }),
+    }
+}
+
 /// Reads a response file (at most `max_response_bytes`) and evaluates it.
-pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts, name: &[u8]) -> Result<String, &'static str> {
+pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts, name: &[u8]) -> Result<Taken, &'static str> {
     let mut f = open_read(path).map_err(|_| "unreadable")?;
     let m = f.metadata().map_err(|_| "unreadable")?;
     if !m.is_file() {
@@ -192,8 +225,7 @@ pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts, name: &[u8]) -> Result
     if buf.len() as u64 > tc.max_response_bytes {
         return Err("too_large");
     }
-    let v: Value = serde_json::from_slice(&buf).map_err(|_| "not_json")?;
-    evaluate_json(&v, tc, name)
+    evaluate_bytes(&buf, tc, name)
 }
 
 /// A `sha256:<hex>` content hash (or bare hex) in its normalised form: 64 lower-case hex digits.
@@ -322,6 +354,8 @@ struct Tally {
     with_response: u64,
     no_response: u64,
     usable: u64,
+    /// Of `usable`: taken from plain Markdown files.
+    usable_plain: u64,
     unusable: BTreeMap<String, u64>,
     ignored: Vec<u64>,
     other_entries: u64,
@@ -341,6 +375,8 @@ struct Tally {
     known: u64,
     rejected_before: u64,
     would_write: u64,
+    /// Of `would_write`: taken from plain Markdown files.
+    would_write_plain: u64,
     bytes_md: u64,
     by_ext: BTreeMap<String, ExtCount>,
     hashing: HashTally,
@@ -754,7 +790,7 @@ fn plan(
             continue;
         }
         // local side: hash and evaluate
-        let mut locals: Vec<(&LocalFile, u64, String, Result<String, &'static str>)> = Vec::new();
+        let mut locals: Vec<(&LocalFile, u64, String, Result<Taken, &'static str>)> = Vec::new();
         for f in &listed.files {
             t.checked += 1;
             let Some((size, sha)) = hash_cached(env, state, &f.path, &mut t.hashing)? else {
@@ -770,7 +806,10 @@ fn plan(
                     t.with_response += 1;
                     let r = evaluate(p, tc, &f.name);
                     match &r {
-                        Ok(_) => t.usable += 1,
+                        Ok(x) => {
+                            t.usable += 1;
+                            t.usable_plain += u64::from(x.plain);
+                        }
                         Err(reason) => bump(&mut t.unusable, reason),
                     }
                     r
@@ -827,8 +866,8 @@ fn plan(
                 t.already_text += 1;
                 continue;
             }
-            let md = match resp {
-                Ok(md) => md,
+            let taken = match resp {
+                Ok(x) => x,
                 Err(reason) => {
                     bump(&mut t.no_text, reason);
                     continue;
@@ -852,7 +891,8 @@ fn plan(
                 _ => {}
             }
             t.would_write += 1;
-            t.bytes_md += md.len() as u64;
+            t.would_write_plain += u64::from(taken.plain);
+            t.bytes_md += taken.md.len() as u64;
             t.by_ext.entry(f.ext.clone()).or_default().would_write += 1;
             work.push(Work {
                 doc: doc.clone(),
@@ -955,7 +995,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         for x in &work {
             // read again: the response may have changed since the plan
             let md = match evaluate(x.file.response.as_deref().unwrap_or(Path::new("")), tc, &x.file.name) {
-                Ok(md) => md,
+                Ok(x) => x.md,
                 Err(_) => {
                     w.r.response_changed += 1;
                     continue;
@@ -1013,14 +1053,14 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         },
         "attachments": {
             "local": t.local, "of_unmatched_mails": t.of_unmatched, "checked": t.checked, "unreadable": t.unreadable,
-            "with_response": t.with_response, "no_response": t.no_response, "usable": t.usable, "unusable": t.unusable,
+            "with_response": t.with_response, "no_response": t.no_response, "usable": t.usable, "usable_plain": t.usable_plain, "unusable": t.unusable,
             "ignored": ignored, "other_entries": t.other_entries,
         },
         "target_attachments": {"read": t.target_docs, "missing": t.target_missing, "malformed": t.target_malformed, "unhashed": t.target_unhashed},
         "pairing": {"paired": t.paired, "unpaired_local": t.unpaired_local, "unpaired_target": t.unpaired_target},
         "texts": {
             "already_text": t.already_text, "no_text": t.no_text, "stage_unsupported": t.stage_unsupported,
-            "known": t.known, "rejected_before": t.rejected_before, "would_write": t.would_write, "bytes_md": t.bytes_md,
+            "known": t.known, "rejected_before": t.rejected_before, "would_write": t.would_write, "would_write_plain": t.would_write_plain, "bytes_md": t.bytes_md,
         },
         "by_extension": by_ext,
         "hashing": {
@@ -1077,6 +1117,7 @@ mod tests {
             ignore_suffixes: vec!["-import.md".into(), ".error.md".into()],
             stages: BTreeMap::new(),
             max_response_bytes: 4096,
+            plain_markdown: false,
         }
     }
 
@@ -1113,6 +1154,74 @@ mod tests {
         assert!(evaluate_json(&v, &c, n).is_ok());
         v["document"]["filename"] = json!("");
         assert!(evaluate_json(&v, &c, n).is_ok(), "an empty name is no claim");
+    }
+
+    fn bytes(tc: &AttachmentTexts, buf: &[u8]) -> Result<Taken, &'static str> {
+        evaluate_bytes(buf, tc, b"a.pdf")
+    }
+
+    #[test]
+    fn plain_markdown() {
+        let on = AttachmentTexts {
+            plain_markdown: true,
+            filename_pointer: Some("/document/filename".into()),
+            ..tc()
+        };
+        let off = tc();
+        let md = b"# Title\n\nText of the attachment.\n";
+        // a plain Markdown file: taken as a whole when switched on; the pointers do not apply
+        assert_eq!(
+            bytes(&on, md),
+            Ok(Taken {
+                md: String::from_utf8(md.to_vec()).unwrap(),
+                plain: true
+            })
+        );
+        assert_eq!(bytes(&off, md), Err("not_json"));
+        // not UTF-8
+        assert_eq!(bytes(&on, b"# Title\n\xff\xfe text"), Err("not_utf8"));
+        assert_eq!(bytes(&off, b"# Title\n\xff\xfe text"), Err("not_json"));
+        // empty, or nothing but blanks and markup
+        assert_eq!(bytes(&on, b""), Err("empty"));
+        assert_eq!(bytes(&on, b"  \n\t\n"), Err("empty"));
+        // the Markdown checks apply to plain files too
+        assert_eq!(bytes(&on, b"a ![x](pic.png)"), Err("image_ref"));
+        assert_eq!(bytes(&on, b"a ![x](data:image/png;base64,AA)"), Err("data_image"));
+        // a JSON scalar is no response: plain Markdown when switched on
+        assert_eq!(bytes(&on, b"42").map(|t| t.plain), Ok(true));
+        assert_eq!(bytes(&off, b"42"), Err("status"));
+        // a JSON response is still read as JSON when switched on
+        let resp = json!({"document": {"md_content": "# From JSON", "filename": "a.pdf"}, "status": "success", "errors": []});
+        let buf = serde_json::to_vec(&resp).unwrap();
+        assert_eq!(
+            bytes(&on, &buf),
+            Ok(Taken {
+                md: "# From JSON".into(),
+                plain: false
+            })
+        );
+        assert_eq!(bytes(&off, &buf).map(|t| t.plain), Ok(false));
+        let mut v = resp.clone();
+        v["status"] = json!("failure");
+        assert_eq!(bytes(&on, &serde_json::to_vec(&v).unwrap()), Err("status"));
+        v = resp.clone();
+        v["document"]["filename"] = json!("b.pdf");
+        assert_eq!(bytes(&on, &serde_json::to_vec(&v).unwrap()), Err("name_mismatch"));
+    }
+
+    #[test]
+    fn plain_markdown_size_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let on = AttachmentTexts {
+            plain_markdown: true,
+            max_response_bytes: 16,
+            ..tc()
+        };
+        let p = d.path().join("a.pdf.md");
+        std::fs::write(&p, b"# Short text").unwrap();
+        assert_eq!(evaluate(&p, &on, b"a.pdf").map(|t| t.md), Ok("# Short text".to_string()));
+        std::fs::write(&p, b"# A text longer than the bound").unwrap();
+        assert_eq!(evaluate(&p, &on, b"a.pdf"), Err("too_large"));
     }
 
     #[test]

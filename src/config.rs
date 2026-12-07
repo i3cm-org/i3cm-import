@@ -675,6 +675,8 @@ pub struct AttachmentTexts {
     /// table; `none` switches a media type off.
     pub stages: BTreeMap<String, String>,
     pub max_response_bytes: u64,
+    /// A response file that is not a JSON object is taken as plain Markdown as a whole.
+    pub plain_markdown: bool,
 }
 
 impl AttachmentTexts {
@@ -697,12 +699,17 @@ impl AttachmentTexts {
     }
 
     fn canonical(&self) -> Json {
-        json!({
+        let mut v = json!({
             "dir": self.dir, "response_suffix": self.response_suffix, "md_pointer": self.md_pointer,
             "status_pointer": self.status_pointer, "ok_status": self.ok_status, "errors_pointer": self.errors_pointer,
             "filename_pointer": self.filename_pointer, "tool": self.tool, "tool_version": self.tool_version, "ignore_suffixes": self.ignore_suffixes,
             "stages": self.stages, "max_response_bytes": self.max_response_bytes,
-        })
+        });
+        // only when on, so that configurations without it keep their `config_sha256`
+        if self.plain_markdown {
+            v["plain_markdown"] = json!(true);
+        }
+        v
     }
 }
 
@@ -736,6 +743,7 @@ fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<Atta
         "ignore_suffixes",
         "stages",
         "max_response_bytes",
+        "plain_markdown",
     ])?;
     let dir = n.str_opt("dir")?.unwrap_or_else(|| "attachments".to_string());
     if !plain_name(&dir) || dir == original || dir == metadata {
@@ -800,6 +808,11 @@ fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<Atta
         Some(x) if x == 0 || x > TEXT_MAX_LIMIT => return Err(invalid(&n.key("max_response_bytes"))),
         Some(x) => x,
     };
+    let plain_markdown = match n.get("plain_markdown") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(invalid(&n.key("plain_markdown"))),
+    };
     Ok(AttachmentTexts {
         dir,
         response_suffix,
@@ -813,6 +826,7 @@ fn attachment_texts(n: &Node<'_>, original: &str, metadata: &str) -> Result<Atta
         ignore_suffixes,
         stages,
         max_response_bytes,
+        plain_markdown,
     })
 }
 
