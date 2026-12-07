@@ -25,6 +25,8 @@ struct Results {
     text_none: BTreeMap<String, u64>,
     text_skipped: BTreeMap<String, u64>,
     text_rejected: u64,
+    /// Successes with a `done` mark other than `md_present` (nothing stored), per mark.
+    text_done: BTreeMap<String, u64>,
     /// Texts attached to documents imported by an earlier run without a text.
     text_late: u64,
 }
@@ -39,14 +41,32 @@ struct Run<'a> {
     present_row: u32,
     text_rejected_row: u32,
     text_denied_row: u32,
+    /// `object.frozen` answers of `dms:render` in a row.
+    frozen_row: u32,
     /// `in_source` was drawn again in this run (at most once).
     repulled: bool,
     r: Results,
 }
 
-/// `skipped:<error_id>` of the text step: the kernel rejected the text.
+/// `skipped:<error_id>` of the text step: the kernel rejected the text. `skipped:object.frozen` is
+/// no rejection: the text stays open and the next run sends it again by itself.
 fn text_rejected(r: &str) -> bool {
-    r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
+    r != OBJECT_FROZEN && r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
+}
+
+/// The text result of an `object.frozen` answer.
+const OBJECT_FROZEN: &str = "skipped:object.frozen";
+
+/// `object.frozen` answers of `dms:render` in a row that end the run.
+const FROZEN_IN_A_ROW: u32 = 3;
+
+/// A `done` mark as the state keeps it: letters, digits and `_`, at most 64 characters; anything
+/// else is `other`.
+pub(crate) fn done_mark(v: &Value) -> String {
+    match v.as_str() {
+        Some(m) if !m.is_empty() && m.len() <= 64 && m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => m.to_string(),
+        _ => "other".to_string(),
+    }
 }
 
 pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &ApplyOpts) -> Result<i32, Fail> {
@@ -120,6 +140,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         present_row: 0,
         text_rejected_row: 0,
         text_denied_row: 0,
+        frozen_row: 0,
         repulled: false,
         r: Results::default(),
     };
@@ -150,7 +171,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     report["results"] = json!({
         "uploaded": t.uploaded, "created": r.created, "existing": r.existing, "duplicate_elsewhere": r.duplicate_elsewhere,
         "rejected": t.rejected, "open": t.open, "skipped_changed": t.skipped_changed,
-        "text": {"ok": r.text_ok, "present": r.text_present, "none": r.text_none, "skipped": r.text_skipped, "rejected": r.text_rejected, "late": r.text_late},
+        "text": {"ok": r.text_ok, "present": r.text_present, "none": r.text_none, "skipped": r.text_skipped, "rejected": r.text_rejected, "late": r.text_late, "done": r.text_done},
         "uploads_deleted": t.uploads_deleted, "orphan_uploads": t.orphan_uploads, "bytes_uploaded": t.bytes_uploaded,
         "deviation": {"new_predicted": new_report, "new_actual": new_now},
         "stopped": stopped_code,
@@ -202,7 +223,8 @@ impl Run<'_> {
             Status::Known if e.stage == "imported" => {}
             // a text that exists now for a document imported earlier without one
             Status::Known if it.late_text && e.stage == "text" => {}
-            Status::Known if e.stage == "text" && matches!(e.text_result.as_deref(), Some("skipped:locked" | "skipped:conflict")) => {}
+            // open texts: tried again by every run without a switch
+            Status::Known if e.stage == "text" && matches!(e.text_result.as_deref(), Some("skipped:locked" | "skipped:conflict" | OBJECT_FROZEN)) => {}
             // a rejected text (`skipped:<error_id>`) is sent again on request
             Status::Known if e.stage == "text" && self.opts.retry_rejected && e.text_result.as_deref().is_some_and(text_rejected) => {}
             _ => return Ok(()),
@@ -368,6 +390,7 @@ impl Run<'_> {
             "ok" => self.r.text_ok += 1,
             "present" => self.r.text_present += 1,
             r if r.starts_with("none:") => bump(&mut self.r.text_none, &r[5..]),
+            r if r.starts_with("done:") => bump(&mut self.r.text_done, &r[5..]),
             r => bump(&mut self.r.text_skipped, r.strip_prefix("skipped:").unwrap_or(r)),
         }
         Ok(())
@@ -384,15 +407,27 @@ impl Run<'_> {
             Lookup::Unusable(r) => return self.finish_text(e, &format!("none:{r}")),
             Lookup::Usable(t) => t,
         };
-        let mdplain = i3cm_text::to_mdplain(&t.md);
+        // without a known form no text step was planned (no text sources); checked before the run
+        let Some(form) = self.remote.render_form else {
+            return self.finish_text(e, "none:missing");
+        };
         let note = match &t.backend {
             Some(b) => format!("imported; pdf_backend={b}"),
             None => "imported".to_string(),
         };
-        let body = json!({
-            "id": doc, "stage": t.stage, "outcome": "ok", "tool": t.tool, "toolVersion": t.tool_version,
-            "chars": t.md.chars().count(), "md": t.md, "mdplain": mdplain, "note": note,
-        });
+        // `dms` 0.4.x: with `mdplain`; `dms` 0.5.x: with `contentHash` of the file this tool uploaded
+        let body = crate::render::body(
+            form,
+            &crate::render::Text {
+                id: &doc,
+                stage: &t.stage,
+                tool: &t.tool,
+                tool_version: Some(&t.tool_version),
+                md: &t.md,
+                note: &note,
+                content_sha256: &e.sha256,
+            },
+        );
         let key = op_key(
             "scan",
             &self.local.cfg.target.tenant,
@@ -404,63 +439,90 @@ impl Run<'_> {
         );
         let (mut locks, mut conflicts) = (0, 0);
         loop {
-            match self.api.module_op("dms", "render", &body, &key) {
-                Ok(_) => {
-                    self.present_row = 0;
-                    self.text_rejected_row = 0;
-                    self.text_denied_row = 0;
-                    return self.finish_text(e, "ok");
-                }
-                Err(err) if err.is("dms.md_present") => {
-                    self.finish_text(e, "present")?;
-                    self.text_rejected_row = 0;
-                    self.text_denied_row = 0;
-                    // a text on a document this run has just created, at the first attempt
-                    if fresh && locks == 0 && conflicts == 0 {
-                        self.present_row += 1;
-                        if self.present_row >= 5 {
-                            return Err(Stop::Fail(Fail::new("apply.text_race")));
-                        }
-                    }
-                    return Ok(());
-                }
-                Err(err) if err.is("lock.held") => {
-                    locks += 1;
-                    if locks >= 3 {
-                        return self.finish_text(e, "skipped:locked");
-                    }
-                    self.core.env.clock.sleep(Duration::from_secs(20));
-                }
-                Err(err) if err.is("version.changed") => {
-                    conflicts += 1;
-                    if conflicts >= 2 {
-                        return self.finish_text(e, "skipped:conflict");
-                    }
-                }
-                Err(err) => {
-                    if let Some(s) = Core::fatal(&err) {
-                        return Err(s);
-                    }
-                    if matches!(err.class(), Class::InProgress | Class::KeyConflict) {
-                        return self.core.open(e, &err);
-                    }
-                    self.core.log("WARN", "text_rejected", e, Some(&err));
-                    self.finish_text(e, &format!("skipped:{}", err.code()))?;
-                    self.r.text_rejected += 1;
-                    self.text_rejected_row += 1;
-                    if err.is("rights.denied") {
-                        self.text_denied_row += 1;
-                    } else {
+            let answer = self.api.module_op("dms", "render", &body, &key);
+            if !matches!(&answer, Err(x) if x.is("object.frozen")) {
+                self.frozen_row = 0;
+            }
+            // `dms` 0.5 answers success with a `done` mark when nothing was stored;
+            // `done: "md_present"` is booked like `dms.md_present`
+            let present = match &answer {
+                Ok(reply) => match reply.body.get("done").filter(|d| !d.is_null() && **d != Value::Bool(false)).map(done_mark) {
+                    None => {
+                        self.present_row = 0;
+                        self.text_rejected_row = 0;
                         self.text_denied_row = 0;
+                        return self.finish_text(e, "ok");
                     }
-                    if self.text_rejected_row >= 10 {
-                        return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text")));
+                    Some(m) if m == "md_present" => true,
+                    Some(m) => {
+                        self.text_rejected_row = 0;
+                        self.text_denied_row = 0;
+                        return self.finish_text(e, &format!("done:{m}"));
                     }
-                    if self.text_denied_row >= 3 {
-                        return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text rights.denied")));
+                },
+                Err(err) => err.is("dms.md_present"),
+            };
+            if present {
+                self.finish_text(e, "present")?;
+                self.text_rejected_row = 0;
+                self.text_denied_row = 0;
+                // a text on a document this run has just created, at the first attempt
+                if fresh && locks == 0 && conflicts == 0 {
+                    self.present_row += 1;
+                    if self.present_row >= 5 {
+                        return Err(Stop::Fail(Fail::new("apply.text_race")));
                     }
-                    return Ok(());
                 }
+                return Ok(());
+            }
+            let Err(err) = answer else { return Ok(()) };
+            if err.is("lock.held") {
+                locks += 1;
+                if locks >= 3 {
+                    return self.finish_text(e, "skipped:locked");
+                }
+                self.core.env.clock.sleep(Duration::from_secs(20));
+            } else if err.is("version.changed") {
+                conflicts += 1;
+                if conflicts >= 2 {
+                    return self.finish_text(e, "skipped:conflict");
+                }
+            } else if err.is("dms.not_renderable") {
+                // `dms` 0.5 keeps no record for this media type: no text, no rejection, not repeated
+                return self.finish_text(e, "none:not_renderable");
+            } else if err.is("object.frozen") {
+                // `md` is not declared derived in the target, or the account lacks `derive`: the text
+                // stays open; three in a row show that every further call would fail as well
+                self.core.log("WARN", "text_open", e, Some(&err));
+                self.finish_text(e, OBJECT_FROZEN)?;
+                self.frozen_row += 1;
+                if self.frozen_row >= FROZEN_IN_A_ROW {
+                    return Err(Stop::Fail(Fail::new("texts.frozen_not_derivable")));
+                }
+                return Ok(());
+            } else {
+                if let Some(s) = Core::fatal(&err) {
+                    return Err(s);
+                }
+                if matches!(err.class(), Class::InProgress | Class::KeyConflict) {
+                    return self.core.open(e, &err);
+                }
+                self.core.log("WARN", "text_rejected", e, Some(&err));
+                self.finish_text(e, &format!("skipped:{}", err.code()))?;
+                self.r.text_rejected += 1;
+                self.text_rejected_row += 1;
+                if err.is("rights.denied") {
+                    self.text_denied_row += 1;
+                } else {
+                    self.text_denied_row = 0;
+                }
+                if self.text_rejected_row >= 10 {
+                    return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text")));
+                }
+                if self.text_denied_row >= 3 {
+                    return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text rights.denied")));
+                }
+                return Ok(());
             }
         }
     }

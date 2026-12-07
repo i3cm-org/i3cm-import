@@ -14,10 +14,11 @@ instead.
 Status: the kernel 0.11 routes and the routes of the ticket path (`/v1/upload-tokens`,
 `/upload/<tenant>…`) are built and tested against the fake kernel of the tests; **neither has been
 run against a live kernel yet**. The ticket path was built against the kernel's development line.
-`dms:render` of the scan text step is built for the contract of `dms` 0.4.x; the contract of `dms`
-0.5.0 is described below, the adaptation of the scan step to it is planned, not built (see
-[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). `mail texts` chooses the
-form by the `dms` version and speaks both (see [`mail texts`](#mail-texts)).
+`dms:render` chooses its form by the `dms` version and speaks the contracts of `dms` 0.4.x and
+0.5.x, for the scan text step and for `mail texts` (see
+[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). The behaviour of kernel
+0.12, `dms` 0.5 and `mail` under kernel 0.12 is built from the modules' stated contracts and tested
+against the fake kernel only.
 
 ## Kernel checks
 
@@ -235,50 +236,52 @@ Idempotency key: `op_key("mail", tenant, mailbox, sha256 of the PDF, "archive", 
 
 ### `dms:render`
 
-Sent only for a usable text, only to a document this tool created, only with `outcome: ok`. The
-built request follows the contract of **`dms` 0.4.x** (kernel 0.11):
+Sent only for a usable text, only to a document this tool created, only with `outcome: ok`. The form
+follows the version `dms` names (the same choice as for [`mail texts`](#mail-texts)):
+
+- `dms` 0.4.x, and a kernel 0.11 that names no module version: with `mdplain`, without
+  `contentHash`;
+- `dms` 0.5.x: without `mdplain` (the module derives the plain text), with `contentHash`;
+- any other version, also one with a suffix (`0.5.0-rc1`), and no version on a later kernel: no
+  form. With text sources configured, `scan check`, `scan simulate` and `scan apply` stop with
+  `texts.render_contract_unknown` (exit 2) before anything is written; without text sources the form
+  is not needed and not checked.
+
+`dms` 0.4.x:
 
 ```json
 {"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<tool>", "toolVersion": "<version>",
  "chars": 1234, "md": "<Markdown>", "mdplain": "<plain text>", "note": "imported; pdf_backend=<backend>"}
 ```
 
+`dms` 0.5.x:
+
+```json
+{"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<tool>", "toolVersion": "<version>",
+ "chars": 1234, "md": "<Markdown>", "contentHash": "sha256:<hex>", "note": "imported; pdf_backend=<backend>"}
+```
+
 `chars` is the number of Unicode characters of `md`; `mdplain` is computed with the kernel's own
-`i3cm-text` crate (pinned revision); `note` is `imported`, with `; pdf_backend=<value>` when the
-sidecar names a backend. The tool sends no lock header.
+`i3cm-text` crate (pinned revision); `contentHash` is `sha256:` and the SHA-256 of the file this tool
+walked and uploaded; `note` is `imported`, with `; pdf_backend=<value>` when the sidecar names a
+backend. The tool sends no lock header. The check "the plain text of `md` is empty" (`none:empty`)
+runs in the tool in both forms. The idempotency key does not depend on the form.
 
 | Answer | Result |
 |---|---|
-| success (any JSON object) | `ok` |
+| success without `done` | `ok` |
+| success with `done: "md_present"` (`dms` 0.5) | `present`, counted for `apply.text_race` like `dms.md_present` |
+| success with another `done` mark | `done:<mark>` (letters, digits, `_`, at most 64; else `done:other`), counted under `results.text.done`; nothing stored; never sent again, not even with `--retry-rejected` |
 | `dms.md_present` | `present` (never replaced); five in a row on documents just created → `apply.text_race` |
-| `lock.held` | pause 20 s, at most three tries, then `skipped:locked` |
-| `version.changed` | at most two tries, then `skipped:conflict` |
-| `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | `skipped:<error_id>` (text rejected) |
+| `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (open; the next run tries again) |
+| `version.changed` | at most two tries, then `skipped:conflict` (open; the next run tries again) |
+| `object.frozen` (409, `dms` 0.5) | `skipped:object.frozen`: no rejected text, open; the next run tries again without a switch. Three in a row (any other answer resets) stop the run with `texts.frozen_not_derivable` (exit 3): `md` is not declared derived in the target, or the account lacks `derive` |
+| `dms.not_renderable` (409, `dms` 0.5) | `none:not_renderable`: the module keeps no text for this media type; no rejected text, in no stop rule, never sent again |
+| `dms.content_changed` (409, `dms` 0.5) | `skipped:dms.content_changed` (text rejected; nothing written) |
+| `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | `skipped:<error_id>` (text rejected; sent again only with `--retry-rejected`) |
 
-#### Contract of `dms` 0.5.0 (planned, not built)
-
-With `dms` 0.5.0 (on kernel 0.12) the contract of `dms:render` changes (module behaviour as stated
-by the module's maintainers; not verified by this repository):
-
-- `mdplain` is no longer accepted: a request that carries it is refused with `dms.bad_params`; the
-  module derives the plain text itself.
-- The request must carry `contentHash` = `"sha256:<hex>"` of the rendered content; a mismatch is
-  refused with `dms.content_changed` (409) and nothing is written.
-- A successful answer may carry a `done` mark: nothing was stored, and the request is not to be
-  repeated.
-
-With `dms` 0.4.x `mdplain` stays required. **The built tool always sends `mdplain` and no
-`contentHash`.** Against `dms` 0.5.0 or later every text is therefore refused with
-`dms.bad_params` (booked as `skipped:dms.bad_params`, a rejected text), and ten rejected texts in a
-row stop the run with `apply.rejected_in_a_row` (exit 3); the documents themselves are imported.
-(The built tool would book `dms.content_changed` like any other 4xx as a rejected text, and a success
-with `done` as `ok`.)
-The text step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant either
-postpone `apply` until a tool version that follows
-[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md) is available, or import
-the scans without text sources: an entry without a text source is finished with `none:missing`; a
-later run with a usable text attaches it when this tool created the document and the document has no
-text ([decisions/0027](../decisions/0027-late-texts-for-own-documents.md)). See [../operator/running.md](../operator/running.md#upgrading-the-target-kernel).
+The module stores only successes under an idempotency key: a text rejected under the old form goes
+out again with `--retry-rejected` under the same key.
 
 ## `mail texts`
 

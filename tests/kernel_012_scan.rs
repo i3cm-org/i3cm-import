@@ -14,7 +14,40 @@ fn k012(dms_version: Option<&str>) -> H {
     let h = H::new();
     h.mock.tickets(dms_version);
     h.mock.rooms();
+    h.mock.fake.borrow_mut().render_v05 = dms_version.is_some_and(|v| v.starts_with("0.5"));
     h
+}
+
+/// The configuration without text sources.
+fn without_texts(h: &H) {
+    let c = h.config("");
+    let a = c.find("texts:\n").unwrap();
+    let b = c.find("state_dir:").unwrap();
+    h.write_config(&format!("{}{}", &c[..a], &c[b..]));
+}
+
+/// The configuration with `target.ticket_param`.
+fn with_param(h: &H, param: &str) {
+    let cfg = h
+        .config("")
+        .replace(&format!("  source: {SOURCE}\n"), &format!("  source: {SOURCE}\n  ticket_param: {param}\n"));
+    h.write_config(&cfg);
+}
+
+fn render_rule(h: &H, answers: Vec<i3cm_import::transport::Response>) {
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        answers.into_iter().map(Action::Respond).collect(),
+    ));
+}
+
+fn done(mark: &str) -> i3cm_import::transport::Response {
+    json_response(200, json!({"id": "x", "done": mark}))
+}
+
+fn text_of(h: &H, data: &[u8]) -> Option<String> {
+    h.entry(data).text_result
 }
 
 /// Replaces the room of an object by `rooms` with the given value.
@@ -292,4 +325,227 @@ fn reports_name_the_render_form() {
     assert_eq!(r["kernel"]["render_form"], "dms-0.5");
     assert_eq!(r["modules"]["dms"], "0.5.0");
     let _ = ApplyOpts::default();
+}
+
+// ---------------------------------------------------------------- 104
+
+#[test]
+fn case_104_scan_apply_against_dms_05() {
+    let h = k012(Some("0.5.0"));
+    let a = pdf("s-a");
+    h.file_with_text("a.pdf", &a, "# A\n\nText.\n");
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let imp = h.imports()[0].json();
+    assert!(imp["ticket"].as_str().unwrap().starts_with("tk_") && imp.get("upload").is_none(), "{imp}");
+    let r = &h.renders()[0];
+    assert_eq!(r["contentHash"], format!("sha256:{}", sha(&a)));
+    assert!(r.get("mdplain").is_none());
+    assert_eq!(text_of(&h, &a).as_deref(), Some("ok"));
+
+    // dms 0.4.x (kernel 0.11): mdplain, no contentHash
+    let h = H::new();
+    h.file_with_text("a.pdf", &a, "# A\n\nText.\n");
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let r = &h.renders()[0];
+    assert!(r.get("mdplain").is_some() && r.get("contentHash").is_none());
+}
+
+// ---------------------------------------------------------------- 105
+
+#[test]
+fn case_105_no_render_form() {
+    for v in [Some("0.6.0"), Some("0.5.0-rc1"), None] {
+        let h = k012(v);
+        with_param(&h, "ticket");
+        h.file_with_text("a.pdf", &pdf("n-a"), "# A\n");
+        for code in [h.check(), h.simulate(), h.apply()] {
+            assert_eq!(code, 2, "{v:?}");
+        }
+        assert!(h.err.text().contains("texts.render_contract_unknown"), "{}", h.err.text());
+        assert!(h.no_writes());
+        assert!(!h.state_dir.exists() && !h.report_dir.exists());
+
+        // without text sources the import runs, no dms:render
+        let h = k012(v);
+        with_param(&h, "ticket");
+        let c = std::fs::read_to_string(&h.cfg).unwrap();
+        let (a, b) = (c.find("texts:\n").unwrap(), c.find("state_dir:").unwrap());
+        h.write_config(&format!("{}{}", &c[..a], &c[b..]));
+        h.file("a.pdf", &pdf("n-a"));
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.latest("scan-simulate")["kernel"]["render_form"], Value::Null);
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert_eq!(h.imports().len(), 1);
+        assert!(h.renders().is_empty());
+    }
+}
+
+// ---------------------------------------------------------------- 106
+
+#[test]
+fn case_106_answers_of_dms_render() {
+    let h = k012(Some("0.5.0"));
+    let files: Vec<Vec<u8>> = (0..4).map(|i| pdf(&format!("d-{i}"))).collect();
+    for (i, f) in files.iter().enumerate() {
+        h.file_with_text(&format!("{i}.pdf"), f, "# T\n\nText.\n");
+    }
+    assert_eq!(h.simulate(), 0);
+    render_rule(
+        &h,
+        vec![
+            done("md_present"),
+            done("document_gone"),
+            err(409, "dms.content_changed"),
+            err(409, "dms.not_renderable"),
+        ],
+    );
+    assert_eq!(h.apply(), 1, "{}", h.err.text());
+    let results: Vec<String> = files.iter().map(|f| text_of(&h, f).unwrap()).collect();
+    assert_eq!(results, ["present", "done:document_gone", "skipped:dms.content_changed", "none:not_renderable"]);
+    let r = h.latest("scan-apply");
+    assert_eq!(r["results"]["text"]["present"], 1);
+    assert_eq!(r["results"]["text"]["done"]["document_gone"], 1);
+    assert_eq!(r["results"]["text"]["rejected"], 1);
+    assert_eq!(r["results"]["text"]["none"]["not_renderable"], 1);
+    // done and not_renderable are never sent again, not even with --retry-rejected
+    h.mock.clear_log();
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(
+        h.apply_with(ApplyOpts {
+            retry_rejected: true,
+            ..Default::default()
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    let sent: Vec<String> = h.renders().iter().map(|r| r["contentHash"].as_str().unwrap().to_string()).collect();
+    assert_eq!(sent, [format!("sha256:{}", sha(&files[2]))], "only the rejected text");
+
+    // done: "md_present" on fresh documents counts for apply.text_race
+    let h = k012(Some("0.5.0"));
+    for i in 0..6 {
+        h.file_with_text(&format!("{i}.pdf"), &pdf(&format!("p-{i}")), "# T\n");
+    }
+    assert_eq!(h.simulate(), 0);
+    render_rule(&h, (0..6).map(|_| done("md_present")).collect());
+    assert_eq!(h.apply(), 3);
+    assert!(h.err.text().contains("apply.text_race"));
+
+    // ten not_renderable in a row do not stop the run
+    let h = k012(Some("0.5.0"));
+    for i in 0..10 {
+        h.file_with_text(&format!("{i}.pdf"), &pdf(&format!("r-{i}")), "# T\n");
+    }
+    assert_eq!(h.simulate(), 0);
+    render_rule(&h, (0..10).map(|_| err(409, "dms.not_renderable")).collect());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.latest("scan-apply")["results"]["text"]["none"]["not_renderable"], 10);
+}
+
+// ---------------------------------------------------------------- 107 (texts)
+
+#[test]
+fn case_107_object_frozen_on_texts() {
+    let h = k012(Some("0.5.0"));
+    let files: Vec<Vec<u8>> = (0..5).map(|i| pdf(&format!("f-{i}"))).collect();
+    for (i, f) in files.iter().enumerate() {
+        h.file_with_text(&format!("{i}.pdf"), f, "# T\n");
+    }
+    assert_eq!(h.simulate(), 0);
+    // frozen, frozen, ok (resets), frozen, frozen: the run goes on
+    let frozen = || err(409, "object.frozen");
+    render_rule(&h, vec![frozen(), frozen(), json_response(200, json!({"id": "x"})), frozen(), frozen()]);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let results: Vec<String> = files.iter().map(|f| text_of(&h, f).unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| *r == "skipped:object.frozen").count(), 4, "{results:?}");
+    assert_eq!(h.latest("scan-apply")["results"]["text"]["rejected"], 0, "no rejected text");
+    // the next run tries the open texts again by itself, without --retry-rejected
+    h.mock.clear_log();
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.renders().len(), 4);
+    assert!(files.iter().all(|f| text_of(&h, f).as_deref() == Some("ok")));
+
+    // three in a row end the run
+    let h = k012(Some("0.5.0"));
+    for i in 0..4 {
+        h.file_with_text(&format!("{i}.pdf"), &pdf(&format!("g-{i}")), "# T\n");
+    }
+    assert_eq!(h.simulate(), 0);
+    render_rule(&h, vec![frozen(), frozen(), frozen(), frozen()]);
+    assert_eq!(h.apply(), 3);
+    assert!(h.err.text().contains("texts.frozen_not_derivable"));
+    assert_eq!(h.renders().len(), 3);
+}
+
+// ---------------------------------------------------------------- 128
+
+#[test]
+fn case_128_rights_denied_from_dms_import() {
+    let h = k012(Some("0.5.0"));
+    without_texts(&h);
+    for i in 0..5 {
+        h.file(&format!("{i}.pdf"), &pdf(&format!("x-{i}")));
+    }
+    assert_eq!(h.simulate(), 0);
+    // denied, denied, success (resets), denied, denied: no stop (a 404 rights.denied rejects the
+    // entry; a 403 would stop everything by its status)
+    let denied = || Action::Respond(err(404, "rights.denied"));
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/import",
+        vec![denied(), denied(), Action::Forward, denied(), denied()],
+    ));
+    assert_eq!(h.apply(), 1, "{}", h.err.text());
+    assert_eq!(h.latest("scan-apply")["results"]["rejected"]["rights.denied"], 4);
+
+    let h = k012(Some("0.5.0"));
+    without_texts(&h);
+    for i in 0..5 {
+        h.file(&format!("{i}.pdf"), &pdf(&format!("y-{i}")));
+    }
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![denied(), denied(), denied()]));
+    assert_eq!(h.apply(), 3);
+    assert!(
+        h.err.text().contains("apply.rejected_in_a_row") && h.err.text().contains("at=rights.denied"),
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.imports().len(), 3);
+}
+
+// ---------------------------------------------------------------- 129
+
+#[test]
+fn case_129_late_texts_against_dms_05() {
+    let h = k012(Some("0.5.0"));
+    let (a, b) = (pdf("l-a"), pdf("l-b"));
+    h.file("a.pdf", &a);
+    h.file("b.pdf", &b);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(text_of(&h, &a).as_deref(), Some("none:missing"));
+    // the texts arrive later
+    h.text(&format!("t-{}", sha(&a)), b"# A\n\nLate.\n", &H::sidecar(&a));
+    h.text(&format!("t-{}", sha(&b)), b"# B\n\nLate.\n", &H::sidecar(&b));
+    h.mock.clear_log();
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    // one stored, one answered `done: "md_present"` (not fresh: never a text race)
+    render_rule(&h, vec![json_response(200, json!({"id": "x"})), done("md_present")]);
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let rs = h.renders();
+    assert_eq!(rs.len(), 2);
+    for r in &rs {
+        assert!(r["contentHash"].as_str().unwrap().starts_with("sha256:") && r.get("mdplain").is_none());
+    }
+    let r = h.latest("scan-apply");
+    assert_eq!(r["results"]["text"]["late"], 1);
+    assert_eq!(r["results"]["text"]["present"], 1);
 }

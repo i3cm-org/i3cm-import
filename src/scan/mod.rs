@@ -523,7 +523,8 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
 /// source without a text, and a usable text exists now.
 fn late_text_due(e: &Entry, snapshot: &Snapshot, index: &TextIndex, size: u64) -> bool {
     e.stage == "text"
-        && e.text_result.as_deref().is_some_and(|t| t.starts_with("none:"))
+        // a media type the module keeps no text for stays without one
+        && e.text_result.as_deref().is_some_and(|t| t.starts_with("none:") && t != "none:not_renderable")
         && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere"))
         && e.object_id.is_some()
         && snapshot

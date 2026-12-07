@@ -76,7 +76,7 @@ form shows the numbers as tables and counts the entries instead of listing them.
 | `text_candidates` | files already in the source room for which a usable text exists: `replace` (the document has a text) and `missing` (it has none). Counted only; the tool sends no text to these documents |
 | `bytes_new` | bytes of the new files |
 | `hashing` | `read` (files read and hashed) and `cached` (hashes taken from the hash cache) |
-| `results` | `apply` only: `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected` and `open` (per code), `skipped_changed`, `text.{ok,present,none,skipped,rejected,late}`, `uploads_deleted`, `orphan_uploads`, `bytes_uploaded`, `deviation.{new_predicted,new_actual}`, `stopped` (the code that ended the run, or the run limit) |
+| `results` | `apply` only: `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected` and `open` (per code), `skipped_changed`, `text.{ok,present,none,skipped,rejected,late,done}` (`none` per reason, for example `not_renderable`; `skipped` per code, for example `object.frozen`; `done` per mark), `uploads_deleted`, `orphan_uploads`, `bytes_uploaded`, `deviation.{new_predicted,new_actual}`, `stopped` (the code that ended the run, or the run limit) |
 | `entries` | one per walked file: `path_hash`, `sha256`, `status`, `text`; in `apply` also `result` (`stage`, `import`, `text`, `error_id`) |
 
 Reports contain file hashes (SHA-256 of the content) and salted path hashes, never paths or names.
@@ -187,38 +187,31 @@ After every kernel or module update, run `scan check` before the next `apply` an
 with the previous one.
 
 **From kernel 0.11 to a kernel with upload tokens (0.12 and later).** This path is built and tested
-against the fake kernel, not yet run against a live kernel. Its text step is not yet adapted to
-`dms` 0.5 (see step 4).
+against the fake kernel, not yet run against a live kernel.
 
 1. `scan check` must print `upload_path: v0.12` and a `ticket_param`. If it stops with
    `upload.param_unknown`, the kernel does not name a `dms` version from 0.5.0 on: ask the module
    maintainers for the parameter name and set `target.ticket_param`. If it stops with
    `upload.unsupported_kernel`, this version of the tool does not know the kernel's upload path:
    upgrade the tool. If it stops with `upload.bad_address`, the kernel's public address uses another
-   host than `target.server`.
+   host than `target.server`. If it stops with `tenant.upgrade_pending`, the tenant is still closed
+   after the upgrade: wait and try again.
 2. `delete: no` is expected: pickup tickets cannot be deleted, unused ones are counted as
    `orphan_uploads` and expire by themselves.
-3. Run `scan simulate`; files already imported must appear as `known` or `duplicate_target`, not as
-   `new`. Then `apply` as usual.
-4. **Texts and `dms` 0.5.** If `check` prints `module dms:` 0.5.0 or later, the module's
-   `dms:render` contract has changed: it refuses `mdplain` (`dms.bad_params`), derives the plain
-   text itself, requires `contentHash` = `"sha256:<hex>"` of the rendered content (a mismatch is
-   `dms.content_changed`, 409, nothing written) and may answer success with a `done` mark ("nothing
-   stored, do not retry"). This version of the tool still sends `mdplain` and no `contentHash`, so
-   every text would be rejected and ten in a row stop the run. Choose one of two ways:
-   - **Postpone `apply`** until a tool version that follows the `dms` 0.5 contract is available
-     (planned, [decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). This
-     keeps the texts for the new scans.
-   - **Import the scans without texts:** remove `texts.sources` from the configuration and run
-     `simulate` again. Without a text source each entry is finished with the text result
-     `none:missing`. Once a tool version that follows `dms` 0.5 runs with text sources again, it
-     attaches the texts to these documents, as long as this tool created them and they have no text
-     yet ([Texts that become usable later](#texts-that-become-usable-later)). Documents that existed
-     before are left to the later step of
-     [decisions/0018](../decisions/0018-texts-for-attachments-later-step.md).
-
-   Texts that were already rejected with `dms.bad_params` before the run stopped can be sent again
-   with `--retry-rejected` once the tool is adapted. With `dms` 0.4.x nothing changes.
+3. `check` prints `render_form`: `dms-0.5` for `dms` 0.5.x. With text sources and a `dms` version
+   this tool does not know a form for, `check` stops with `texts.render_contract_unknown`; then use
+   a tool version that knows the contract, or remove `texts.sources` to import without texts (a
+   later run with text sources attaches them to the documents this tool created, see
+   [Texts that become usable later](#texts-that-become-usable-later)).
+4. Run `scan simulate`; files already imported must appear as `known` or `duplicate_target`, not as
+   `new`. `counts.target_roomless` counts documents that name no readable room; report it together
+   with any `snapshot.*` error. Then `apply`, first with a small `--max-files`.
+5. Under `dms` 0.5 the text step sends `contentHash` instead of `mdplain`. Texts rejected with
+   `dms.bad_params` by an older tool version go out again with `--retry-rejected`. Texts answered
+   with `object.frozen` stay open and are sent again by the next run; three in a row stop the run
+   with `texts.frozen_not_derivable` (the account lacks `derive` on the documents, see
+   [../tenant-admin/setup.md](../tenant-admin/setup.md)). `dms.not_renderable` means the module keeps
+   no text for that media type (`none:not_renderable`).
 
 The state stays valid across the upgrade. A `simulate` report made before the upgrade does not serve
 an `apply` after it: `apply` compares kernel version, upload path, render form and the versions of

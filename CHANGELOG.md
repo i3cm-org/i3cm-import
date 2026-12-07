@@ -17,6 +17,12 @@ All notable changes to this project are documented in this file. The format foll
   another kernel version, upload path, render form or `dms`/`mail` version
   (`apply.no_report` at `kernel`). On the ticket path, uploads of the old path in the state are
   dropped without a request.
+- The scan text step follows the `dms` version like `mail texts`: `dms` 0.5.x gets `contentHash`
+  instead of `mdplain`; with text sources and an unknown form `scan check`, `simulate` and `apply`
+  stop with `texts.render_contract_unknown`. New answers: `done` marks (`present` for
+  `md_present`, else `done:<mark>`, `results.text.done`), `dms.not_renderable`
+  (`none:not_renderable`), `object.frozen` (open, sent again by the next run; three in a row:
+  `texts.frozen_not_derivable`). Decision 0024 is accepted (built).
 
 ### Added
 

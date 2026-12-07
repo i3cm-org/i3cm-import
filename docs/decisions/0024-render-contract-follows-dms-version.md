@@ -1,7 +1,7 @@
 # 0024 — The render contract follows the dms version
 
-- Status: proposed (built for `mail texts`, see [0028](0028-texts-for-mail-attachments.md); the scan
-  text step still speaks 0.4.x)
+- Status: accepted (built): for `mail texts` (see [0028](0028-texts-for-mail-attachments.md)) and
+  for the scan text step
 - Date: 2026-12-06
 
 ## Context
@@ -17,21 +17,22 @@ module's maintainers; not verified by this repository):
   `dms.content_changed` (409) and nothing is written. A successful answer may carry a `done` mark,
   meaning "nothing stored, do not retry".
 
-The built tool always sends `mdplain` and never `contentHash`: it speaks the 0.4.x contract only.
-Against `dms` 0.5.0 every text would be refused with `dms.bad_params`, booked as a rejected text, and
-ten in a row would stop the run (`apply.rejected_in_a_row`).
+A tool that always sent `mdplain` would see every text refused with `dms.bad_params` against
+`dms` 0.5.0, and ten in a row would stop the run (`apply.rejected_in_a_row`).
 
 ## Decision
 
 1. The form of the `dms:render` request is chosen by the `dms` version that `GET /v1/modules` names,
-   not guessed: with 0.4.x the tool sends `mdplain` (as built); from 0.5.0 on it will send no
-   `mdplain` and a `contentHash` of the rendered content.
-2. `dms.content_changed` will be a rejection of the text (counted, sent again only with
-   `--retry-rejected`); a success with `done` will be booked as a result of its own and not retried.
-3. When the kernel names no `dms` version, or a version the tool does not know, the text step will
-   not guess a contract (fail closed, [0007](0007-fail-closed.md)).
-4. Until this is built, the text step works with `dms` 0.4.x only. Against `dms` 0.5.0 or later the
-   documentation offers two ways: postpone `apply`, or import without text sources.
+   not guessed: with 0.4.x (and on a kernel 0.11 that names no version) the tool sends `mdplain`;
+   with 0.5.x no `mdplain` and `contentHash` = `sha256:` and the hash of the file it uploaded.
+2. `dms.content_changed` is a rejection of the text (counted, sent again only with
+   `--retry-rejected`); a success with `done: "md_present"` is booked as `present`, any other `done`
+   mark as `done:<mark>` and never retried. `dms.not_renderable` is `none:not_renderable` (no
+   rejection, never retried). `object.frozen` leaves the text open for the next run; three in a row
+   stop the run (`texts.frozen_not_derivable`).
+3. When the kernel names no `dms` version, or a version the tool does not know, and text sources are
+   configured, the commands stop before anything is written (`texts.render_contract_unknown`, fail
+   closed, [0007](0007-fail-closed.md)). Without text sources no form is needed.
 
 ## Alternatives considered
 
@@ -41,10 +42,9 @@ ten in a row would stop the run (`apply.rejected_in_a_row`).
 
 ## Consequences
 
-Until the adaptation is built, the ticket path (kernel 0.12 with `dms` 0.5.0) can import scans but
-not take over their texts. Scans imported without text sources are finished with the text result
-`none:missing` and are never visited again by this tool (`--retry-rejected` revives only texts the
-kernel rejected); only the later step of [0018](0018-texts-for-attachments-later-step.md) could add
-texts to them. Operators who want the texts postpone `apply` until the adaptation. The idempotency key of a text does not change with the request form; the
-kernel stores only successful answers, so a text rejected under the old form can be sent again under
-the same key after the adaptation. `done` and `dms.content_changed` need new report fields.
+The scan text step and `mail texts` share one choice of form and one request body. The idempotency
+key of a text does not change with the form; the kernel stores only successful answers, so a text
+rejected under the old form goes out again under the same key with `--retry-rejected`. Scans that
+were imported without text sources (`none:missing`) get their texts from a later run with text
+sources ([0027](0027-late-texts-for-own-documents.md)). Reports name the form as
+`kernel.render_form`, and `apply` needs a report made with the same form.

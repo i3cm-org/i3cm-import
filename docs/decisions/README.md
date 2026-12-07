@@ -37,7 +37,7 @@ documents rely on are marked there with a line starting "Open question:".
 | [0021](0021-own-bound-on-open-uploads.md) | An own bound on open uploads in addition to the kernel's limits | accepted (built) |
 | [0022](0022-report-freshness-and-drift.md) | Report freshness and the drift rule between simulate and apply | accepted (built) |
 | [0023](0023-renderers-keep-running.md) | Text renderers keep running; five texts present on fresh documents stop the run | accepted (built) |
-| [0024](0024-render-contract-follows-dms-version.md) | The render contract follows the dms version | proposed (built for `mail texts`; the scan text step still speaks 0.4.x) |
+| [0024](0024-render-contract-follows-dms-version.md) | The render contract follows the dms version | accepted (built) |
 | [0025](0025-hash-cache-in-the-state.md) | A hash cache in the state, keyed by size, times, device and inode; `--rehash` | accepted (built) |
 | [0026](0026-archive-pdfs-carried-over.md) | Archive PDFs of mails are carried over unchanged after the import; never replaced | accepted (built) |
 | [0027](0027-late-texts-for-own-documents.md) | A text that becomes usable later is attached to documents this tool created; sidecars without Markdown are counted | accepted (built) |

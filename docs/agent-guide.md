@@ -79,7 +79,9 @@ codes are listed here; the log line repeats explanation and remedy.
 
 The codes `config.map_ambiguous`, `config.map_unused`, `target.mailbox_not_readable`,
 `apply.first_run_unbounded`, `keys.invalid`, `mail.mapping_not_approved` and `mail.mapping_changed`
-belong to the mail commands; `texts.render_contract_unknown`, `apply.open_in_a_row` and `apply.locked_in_a_row` to `mail texts`. A report error (`snapshot.*`)
+belong to the mail commands; `apply.open_in_a_row` and `apply.locked_in_a_row` to `mail texts`;
+`texts.render_contract_unknown` and `texts.frozen_not_derivable` to the text steps of `scan apply`
+and `mail texts`. A report error (`snapshot.*`)
 that occurs while `apply` draws the snapshot a second time stops the run with exit 3.
 
 | Code | Exit | Explanation | Remedy |
@@ -124,7 +126,8 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `snapshot.no_hash` | report error | A document in the room of the scan source has no contentHash. | Have the document clarified in the target; without the hash duplicates cannot be ruled out. |
 | `apply.open_in_a_row` | 3 | Five texts in a row were left open (still in progress or an idempotency conflict). | Wait for the kernel to finish the pending requests, then start again; check the first error_id in the log. |
 | `apply.locked_in_a_row` | 3 | Five documents in a row stayed locked by another account after the retries. | Coordinate with the operator of the rendering drones, then start again. |
-| `texts.render_contract_unknown` | 2 | The dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x). | Check the dms version with mail check; use a tool version that knows the contract. |
+| `texts.render_contract_unknown` | 2 | Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x). | Check the dms version with check; use a tool version that knows the contract, or run without text sources. |
+| `texts.frozen_not_derivable` | 3 | dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive). | Have a profile with derive on the room of the documents assigned to the account, and check the dms version; the texts stay open and the next run sends them again. |
 
 ## Kernel errors during apply
 
@@ -162,12 +165,20 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
   row, stop the run (exit 3).
 - A rejected text (`skipped:<error_id>` in the text result) is counted the same way, separately from
   the import step, and is sent again only with `--retry-rejected`.
-- `dms.bad_params` on every text, with `check` printing `module dms:` 0.5.0 or later: the tool still
-  sends the `dms` 0.4.x form of `dms:render` (with `mdplain`). Ten in a row stop the run
-  (`apply.rejected_in_a_row`). Texts rejected so far can be sent again with `--retry-rejected` once
-  the tool follows the `dms` 0.5 contract. Do not simply remove `texts.sources` to continue: entries
-  then end with `none:missing` and never get a text from this tool. Ask the operator whether to
-  postpone `apply` or to import without texts on purpose.
+- Texts follow the `dms` version: `dms` 0.4.x (and a kernel 0.11 naming no version) gets `mdplain`,
+  `dms` 0.5.x gets `contentHash` (`sha256:` and the hash of the uploaded file). Any other version with
+  text sources configured stops `check`, `simulate` and `apply` with `texts.render_contract_unknown`
+  before anything is written.
+- Under `dms` 0.5: a success with `done: "md_present"` is booked as `present`; another `done` mark as
+  `done:<mark>` (nothing stored, never sent again, not even with `--retry-rejected`);
+  `dms.content_changed` is a rejected text; `dms.not_renderable` is `none:not_renderable` (no text
+  for that media type, no rejection, never sent again); `object.frozen` leaves the text open
+  (`skipped:object.frozen`, sent again by the next run without a switch), three in a row stop the run
+  with `texts.frozen_not_derivable` (exit 3).
+- Kernel 0.12: `tenant.upgrade_pending` (the tenant is still closed after the upgrade),
+  `module.upgrade_pending`, `dms.source_closing` and `mail.cannot_freeze` stop at once (exit 3).
+  A `simulate` report made before a kernel upgrade does not serve an `apply` after it
+  (`apply.no_report` at `kernel`): run `simulate` again.
 - A successful answer of an unexpected form (not JSON, a missing field, cut off) stops the run
   (`response.malformed`, exit 3); in the target snapshot it is a report error instead, which blocks
   `apply`.

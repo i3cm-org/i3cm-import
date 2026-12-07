@@ -287,8 +287,14 @@ pub const CODES: &[Code] = &[
     Code {
         id: "texts.render_contract_unknown",
         severity: Exit2,
-        explanation: "The dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x).",
-        remedy: "Check the dms version with mail check; use a tool version that knows the contract.",
+        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x).",
+        remedy: "Check the dms version with check; use a tool version that knows the contract, or run without text sources.",
+    },
+    Code {
+        id: "texts.frozen_not_derivable",
+        severity: Exit3,
+        explanation: "dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive).",
+        remedy: "Have a profile with derive on the room of the documents assigned to the account, and check the dms version; the texts stay open and the next run sends them again.",
     },
 ];
 

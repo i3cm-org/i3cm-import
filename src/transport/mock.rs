@@ -320,13 +320,16 @@ impl Mock {
     }
 
     /// A kernel with upload tokens and pickup tickets instead of `/v1/uploads`, with `dms` in
-    /// version `dms_version` (`None`: the kernel names no version).
+    /// version `dms_version` (`None`: the kernel names no version); `dms:render` follows the
+    /// contract of `dms` 0.5 when the version is 0.5.x.
     pub fn tickets(&self, dms_version: Option<&str>) {
         let mut f = self.fake.borrow_mut();
         f.version = "0.12.0".into();
         f.v011 = false;
         f.delete = false;
         f.v012 = true;
+        // `dms:render` follows the contract of the version named
+        f.render_v05 = dms_version.and_then(crate::api::version_triple).is_some_and(|t| (t.0, t.1) == (0, 5));
         if let Some(list) = f.modules.as_array_mut() {
             for m in list {
                 if m["name"] == "dms" {
