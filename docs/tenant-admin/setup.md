@@ -107,9 +107,9 @@ The mail commands need:
 - a folder → mailbox mapping approved by the owner of the mail before anything is imported
   ([decisions/0014](../decisions/0014-mapping-approval-bound-to-hash.md)); the operator hands the
   mapping table of `mail simulate` to the owner;
-- for carrying over archive PDFs (`source.archive_pdf`): the profile `archiver` (or another profile
-  that may write the mails) and a kernel from 0.11.1 on
-  ([decisions/0026](../decisions/0026-archive-pdfs-carried-over.md));
+- for carrying over archive PDFs (`source.archive_pdf`): under kernel 0.11 the profile `archiver`
+  (or another profile that may write the mails) and a kernel from 0.11.1 on
+  ([decisions/0026](../decisions/0026-archive-pdfs-carried-over.md)); under kernel 0.12 see below;
 - on kernels with upload tickets: the name under which `mail:import` takes a ticket, for
   `target.ticket_param`;
 - for `mail texts` (texts for attachments,
@@ -121,3 +121,25 @@ The mail commands need:
 
 Under kernel 0.12 imported mails are frozen and cannot be removed
 ([decisions/0015](../decisions/0015-mails-frozen-on-import.md)).
+
+### Profiles under kernel 0.12
+
+Assignments of profiles that carried conditions under kernel 0.11 are not taken over by the kernel
+upgrade; check the assignments of the import accounts after it. What each profile allows is module
+behaviour as its maintainers state it, not verified by this repository.
+
+| Account | Profile | Assigned on | For |
+|---|---|---|---|
+| scan import | `dms:importer` | room `dms` | `dms:import` |
+| | `dms:renderer` | room `root` | `dms:render` (deriving texts, writing the render record in `dms/work`), the snapshot |
+| | entry in `readers` of the scan source | — | reading the scan source and its room |
+| mail import | `mail:importer` | room `mail` | `mail:import` |
+| | entry in `readers` of every target mailbox | — | mailbox, snapshot, attachments |
+| | `mail:archiverRead` and `mail:archiverWrite` | room `mail` and work room `mail-work/archive` | the archive step (not `mail:archiver` any more) |
+| | `dms:renderer` or `mail:textWorker` | room `mail` | `mail texts apply`: attachments are frozen with their mail; their text is a derived text and needs `derive` |
+
+Which profiles the import account gets for the archive step is decided by the operator of the
+tenant. Without `mail:archiverRead` the archive step ends with `archive.task_unreadable`; without
+`mail:archiverWrite` archive PDFs are rejected with `rights.denied` and three in a row end the step.
+Stop the module's archive worker on the tenant while archive PDFs are carried over; otherwise it
+computes what this tool would take over (`archive.worker_race`).

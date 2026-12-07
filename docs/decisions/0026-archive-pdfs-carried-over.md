@@ -1,6 +1,6 @@
 # 0026 — Archive PDFs of mails are carried over unchanged after the import
 
-- Status: accepted (built)
+- Status: accepted (built); under kernel 0.12 extended by [0033](0033-archive-step-under-frozen-mails.md)
 - Date: 2026-12-06
 
 ## Context

@@ -353,11 +353,72 @@ original, `filename: archive.pdf`, and `tool`, `toolVersion`, `pdfA` from `sourc
 - Each archive PDF is a state entry of its own (`<sha256>|<mailbox>|archive`) with the same resume
   and idempotency rules as a mail; archive entries do not count for the drift rule.
 
+The rules above are those of the upload path of kernel 0.11 (`results.archive.contract:
+mail-0.11`). On the ticket path the contract of kernel 0.12 applies, see below.
+
 `simulate` counts the archive PDFs of the mapped mails (`archive_pdf.present`, `bytes`, `missing`,
-`too_large`). `results.archive` of `apply` holds `stored`, `existing`, `rejected` and `open` (per
-code), `too_large`, `missing`, `no_id`, `uploaded`, `bytes_uploaded`, `skipped_changed`,
-`uploads_deleted`, `orphan_uploads`, `stopped`. The account needs the `mail` module's `archiver`
-profile (or another profile that may write the mail).
+`too_large`, and `excluded_folder`: files in lines of kind `trash`, `junk`, `drafts` that are
+imported). `results.archive` of `apply` holds `contract` (`mail-0.11` or `mail-0.12`), `stored`,
+`existing`, `rejected` and `open` (per code), `too_large`, `missing`, `no_id`, `uploaded`,
+`bytes_uploaded`, `skipped_changed`, `uploads_deleted`, `orphan_uploads`, `stopped`; under
+`mail-0.12` also `skipped` (per reason below), `sha_omitted`, `lost_race` and `warnings`. Under
+kernel 0.11 the account needs the `mail` module's `archiver` profile (or another profile that may
+write the mail); for kernel 0.12 see [../tenant-admin/setup.md](../tenant-admin/setup.md#mailboxes).
+
+#### Archive PDFs under kernel 0.12
+
+Under kernel 0.12 `mail:import` freezes a mail and opens an archive task for it; an archive PDF is
+then a frozen object of its own, stored only for a frozen mail with an open task, and never
+replaced. The tool never computes an archive PDF and never reports a failed attempt: a mail it cannot
+serve keeps its task for the module's archive worker
+([decisions/0033](../decisions/0033-archive-step-under-frozen-mails.md)). Per mail, in the order of
+the import:
+
+1. **Work list:** mails imported (or found existing) with an id, whose archive PDF exists (at most 16
+   MiB) and was not stored yet. Mails of lines with kind `trash`, `junk`, `drafts` never freeze and
+   never get a task: passed over without a request (`skipped.folder`).
+2. **Read ahead:** just before their turn, the next up to 200 mails are read in one batch read. Not
+   readable → `skipped.unreadable`; an archive PDF that is part of the mail (`archivePdfAt`, mails
+   imported before the upgrade) → `existing`, also when the mail has an open task (the tool never
+   adds to an archive PDF); `frozen` missing → the archive step ends with `response.malformed` (the
+   mails go on); not frozen and waiting for TNEF → `skipped.waiting_tnef`; not frozen →
+   `skipped.not_frozen`. A mail this run imported is not read: `frozen: true` of the import answer
+   leads straight to the upload; `frozen: false` to `skipped.folder`, `skipped.waiting_tnef` or
+   `skipped.not_frozen`.
+3. **Variant:** `sha256` of the original is sent when the original in the mirror is byte for byte the
+   mail in the target: the mail was imported by this tool, or the mail's `content.sha256` equals the
+   original's hash. Otherwise `skipped.other_variant` (other bytes) or `skipped.variant_unknown` (no
+   `content.sha256`), without an upload; with `source.archive_accept_other_variant: true` the archive
+   PDF is taken without `sha256` (`sha_omitted`).
+4. **Task before the upload:** a ticket cannot be deleted, so the tool uploads only for a task it read
+   as `open` (`…/ends/archiveTask`, then the task). A `failed` task → `skipped.task_failed` (only an
+   administrator's retry opens it again); no task and an archive copy → `existing`; no task and no
+   copy → `skipped.no_task`; task not readable → `skipped.task_unreadable`. Three
+   `skipped.task_unreadable` in a row end the archive step with `archive.task_unreadable` (the
+   account probably lacks `mail:archiverRead`).
+5. **Upload and `mail:storeArchivePdf`** with the ID of the mail. `mail.not_waiting`,
+   `version.changed` and `rights.denied` are never repeated: the task is read again; an archive copy
+   now → `existing` (a lost race when the tool had known the task as open, unless a
+   `ticket.invalid` or a repeat after `module.timeout` came first for the entry), task `failed` or
+   gone → `skipped.task_failed` or `skipped.no_task`, task still open → rejected with the code. Only
+   rejections with `rights.denied` at an open task count, three in a row end the step (the account
+   probably lacks `mail:archiverWrite` on the work room). `mail.not_frozen` → `skipped.not_frozen`.
+   `module.timeout` is repeated once with the same key and body, then rejected. Five lost races in a
+   row (a `stored` resets) end the step with `archive.worker_race`: an archive worker runs on the
+   tenant.
+
+Passed-over mails (`skipped.*`) are no end state: a ticket already uploaded is discarded (an orphan
+with its size), the entry goes back to `seen`, and the next run looks at the mail again. They never
+lead to exit code 1 and count in no stop rule, except `task_unreadable`. `archive.task_unreadable`
+and `archive.worker_race` end the archive step and the run with exit code 1. When at least 20 and more
+than a tenth of the frozen mails looked at had no task, `results.archive.warnings` names
+`many_no_task`, and the Markdown report explains it: these mails cannot be served by this tool;
+clear it up with the operator of the `mail` module.
+
+**First run.** A stored archive PDF is frozen and never replaced: until the first one was stored under
+this contract (`meta.archive_012_first_stored_at`), `mail apply --archive-only` needs `--max-mails`
+greater than 0 (`apply.first_run_unbounded` at `archive`). Have the archive worker on the tenant
+stopped while archive PDFs are carried over.
 
 ### Mail reports
 

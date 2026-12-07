@@ -826,6 +826,9 @@ pub(crate) struct ArchiveTally {
     pub bytes: u64,
     pub missing: u64,
     pub too_large: u64,
+    /// Present in lines of kind `trash`, `junk`, `drafts` that are imported: under kernel 0.12 these
+    /// mails never freeze, their archive PDFs are passed over.
+    pub excluded_folder: u64,
 }
 
 /// `with_dups`: also record duplicates in the state (apply with `--upload-all`). `record`: record
@@ -1009,6 +1012,9 @@ pub(crate) fn classify(
                     Ok(m) if m.file_type().is_file() => {
                         archive.present += 1;
                         archive.bytes += m.len();
+                        if line.kind != "normal" {
+                            archive.excluded_folder += 1;
+                        }
                         if m.len() > crate::config::ARCHIVE_PDF_LIMIT {
                             archive.too_large += 1;
                         }
@@ -1152,7 +1158,8 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
     });
     if cfg.source.archive_pdf.is_some() {
         let a = &c.archive;
-        r["archive_pdf"] = json!({"present": a.present, "bytes": a.bytes, "missing": a.missing, "too_large": a.too_large});
+        r["archive_pdf"] =
+            json!({"present": a.present, "bytes": a.bytes, "missing": a.missing, "too_large": a.too_large, "excluded_folder": a.excluded_folder});
     }
     if let Some((k, label)) = keys {
         r["keys"] = json!({"sha256": k.sha256, "rows": k.lines, "matched": c.key_matched, "label": label});

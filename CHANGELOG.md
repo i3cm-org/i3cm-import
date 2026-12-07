@@ -32,6 +32,12 @@ All notable changes to this project are documented in this file. The format foll
   (`apply.no_date_limit`; decision 0032).
 - On the ticket path `limits.max_staged_bytes` bounds the bytes of unconsumed tickets instead of
   `limits.max_open_uploads`; orphans are recorded with their size (decision 0031).
+- Archive step under kernel 0.12 (`results.archive.contract: mail-0.12`): mails read ahead in
+  batches of 200, the archive task read before every upload, `mail:storeArchivePdf` with the mail's
+  id and `sha256` only for the same bytes (`source.archive_accept_other_variant` for other
+  variants), passed-over mails counted per reason (`results.archive.skipped`), lost races and
+  unreadable tasks ending the step (`archive.worker_race`, `archive.task_unreadable`), the hint
+  `many_no_task`, and a bounded first `--archive-only` run (decision 0033).
 
 ### Added
 

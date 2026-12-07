@@ -237,6 +237,33 @@ Idempotency key: `op_key("mail", tenant, mailbox, sha256 of the PDF, "archive", 
 | `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run; the mails go on |
 | `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, other 4xx | the archive PDF is rejected |
 
+The table above is the contract of `mail` under kernel 0.11 (`mail-0.11`, the upload path of
+kernel 0.11). On the ticket path the contract of kernel 0.12 applies (`mail-0.12`; stated by the
+module's maintainers, not verified by this repository):
+
+- `POST /v1/objects/batch` with up to 200 mail ids, read just before their turn. Read: `id`,
+  `parts[].attributes.archivePdfAt` (an archive PDF that is part of the mail), the boolean `frozen`
+  of the object view, `parts[].attributes.waitsFor` (`"tnef"`), `content.sha256` of the mail.
+- `GET /v1/objects/{mail}/ends/archiveTask` (the open or failed archive task), then
+  `GET /v1/objects/{task}` with the attribute `status` (`open`, `failed`) of a part; without a task
+  `GET /v1/objects/{mail}/ends/archiveCopies` (stored archive PDFs). Read before every upload, and
+  again after `mail.not_waiting`, `version.changed` and `rights.denied`.
+- `mail:storeArchivePdf` with `id` = the mail, `status: done`, the ticket under
+  `target.ticket_param`, `mediaType`, `filename`, `sha256` only when the original is byte for byte
+  the mail in the target, and `tool`, `toolVersion`, `pdfA` from `source.archive_meta`; no `pages`,
+  no `warnings`. Answer: `archivePdf` (the id of the new `mail:ArchivePdf`) when named as a string;
+  the tool does not depend on it. `mail:failArchivePdf` is never called.
+
+| Answer (`mail-0.12`) | Result |
+|---|---|
+| success | `stored` |
+| `mail.not_waiting` (409), `version.changed` (409), `rights.denied` | never repeated; read the task again: a copy → `existing` (`lost_race` when the task was known as open), no task → `skipped.no_task`, `failed` → `skipped.task_failed`, still open → rejected (three `rights.denied` in a row end the step) |
+| `mail.not_frozen` (409) | `skipped.not_frozen` |
+| `module.timeout` | once more with the same key and body, then rejected |
+| `ticket.invalid` | one new upload (new ticket, new key), then rejected |
+| `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, `mail.bad_params`, other 4xx | rejected; ten in a row end the step |
+| `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run |
+
 ### `dms:render`
 
 Sent only for a usable text, only to a document this tool created, only with `outcome: ok`. The form

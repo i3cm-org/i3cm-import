@@ -303,6 +303,18 @@ pub const CODES: &[Code] = &[
         remedy: "Clear up why the mails have no date lines (for example drafts, or a module version that drops every date); adjust limits.max_no_date.",
     },
     Code {
+        id: "archive.task_unreadable",
+        severity: Warning,
+        explanation: "Three times in a row the archive task of a frozen mail could not be read: the archive step ends for this run (the run goes on and ends with exit code 1).",
+        remedy: "Have mail:archiverRead assigned to the account on the room mail, then run --archive-only again.",
+    },
+    Code {
+        id: "archive.worker_race",
+        severity: Warning,
+        explanation: "Five times in a row an archive PDF was already stored when this tool sent its own: an archive worker runs on the tenant. The archive step ends for this run (the run goes on and ends with exit code 1).",
+        remedy: "Have the archive worker on the tenant stopped, then run --archive-only again.",
+    },
+    Code {
         id: "texts.frozen_not_derivable",
         severity: Exit3,
         explanation: "dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive).",

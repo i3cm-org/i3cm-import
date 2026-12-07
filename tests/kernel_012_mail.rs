@@ -490,3 +490,653 @@ fn case_133_kind_special_cases() {
         h.err.text()
     );
 }
+
+// ================================================================ archive step under kernel 0.12
+
+use i3cm_import::transport::Request;
+use i3cm_import::transport::mock::{Fake, error_response};
+use std::path::{Path, PathBuf};
+
+/// Bytes of an invented archive PDF.
+fn apdf(tag: &str) -> Vec<u8> {
+    format!("%PDF-1.7 archive copy {tag}\n").into_bytes()
+}
+
+/// The configuration with the archive step on and these map lines and extra lines.
+fn arc_config(h: &MH, map: &str, extra: &str) {
+    let y = h.yaml(map, extra).replace(
+        "  received_at_pointers: [/received]",
+        "  received_at_pointers: [/received]\n  archive_pdf: archive.pdf",
+    );
+    h.write(&with_ticket_param(&y, "upload"));
+}
+
+/// Puts the archive PDF beside an original.
+fn put_pdf(original: &Path, tag: &str) {
+    std::fs::write(original.parent().unwrap().join("archive.pdf"), apdf(tag)).unwrap();
+}
+
+/// `n` mails in alice's INBOX, imported (frozen, with an open task) before their archive PDFs
+/// appear; returns (original bytes, path of the original, mail id).
+fn stock(h: &MH, n: usize) -> Vec<(Vec<u8>, PathBuf, String)> {
+    arc_config(h, &line("INBOX", ""), "");
+    let mut out = Vec::new();
+    for i in 0..n {
+        let d = eml(&format!("a{i}"));
+        let p = h.mail(&h.cur, &format!("alice/INBOX/{i:03}"), &d, None);
+        out.push((d, p, String::new()));
+    }
+    approved(h);
+    assert_eq!(h.apply_n(10_000), 0, "{}", h.err.text());
+    let ids = h.mock.created_mails();
+    for (o, id) in out.iter_mut().zip(ids) {
+        o.2 = id;
+        put_pdf(&o.1, &o.2);
+    }
+    h.advance(60);
+    out
+}
+
+/// `mail apply --archive-only` after a fresh simulate, with a bound.
+fn arc_run(h: &MH, max: Option<u64>) -> i32 {
+    h.advance(60);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.clear_log();
+    h.apply(ApplyOpts {
+        archive_only: true,
+        max_mails: max,
+        ..Default::default()
+    })
+}
+
+fn stores(h: &MH) -> Vec<Value> {
+    h.log()
+        .iter()
+        .filter(|l| l.is("POST", "/v1/modules/mail/ops/storeArchivePdf"))
+        .map(|l| l.json())
+        .collect()
+}
+
+fn pdf_uploads(h: &MH) -> usize {
+    h.log().iter().filter(|l| l.is("POST", "/upload/") && l.body.starts_with(b"%PDF")).count()
+}
+
+fn arc_report(h: &MH) -> Value {
+    h.latest("mail-apply")["results"]["archive"].clone()
+}
+
+fn arc_entry(h: &MH, data: &[u8]) -> Option<i3cm_import::state::Entry> {
+    h.state().get(&format!("{}|{MB_A}|archive", sha(data))).unwrap()
+}
+
+fn drop_task(h: &MH, mail: &str) {
+    let mut f = h.mock.fake.borrow_mut();
+    if let Some(t) = f.archive_tasks.remove(mail) {
+        f.objects.remove(&t);
+    }
+    f.ends.remove(&(mail.to_string(), "archiveTask".to_string()));
+}
+
+fn add_copy(h: &MH, mail: &str) {
+    h.mock
+        .fake
+        .borrow_mut()
+        .ends
+        .insert((mail.to_string(), "archiveCopies".to_string()), vec!["pdf-of-the-worker".into()]);
+}
+
+fn set_task_status(f: &mut Fake, mail: &str, status: &str) {
+    if let Some(t) = f.archive_tasks.get(mail).cloned() {
+        f.objects.get_mut(&t).unwrap()["parts"][0]["attributes"]["status"] = json!(status);
+    }
+}
+
+fn mail_of(req: &Request) -> String {
+    serde_json::from_slice::<Value>(&req.body).unwrap()["id"].as_str().unwrap().to_string()
+}
+
+/// The archive worker stored a PDF in between: the task is gone, a copy exists.
+fn worker_won(f: &mut Fake, req: &Request) -> Option<i3cm_import::transport::Response> {
+    let m = mail_of(req);
+    if let Some(t) = f.archive_tasks.remove(&m) {
+        f.objects.remove(&t);
+    }
+    f.ends.remove(&(m.clone(), "archiveTask".to_string()));
+    f.ends.insert((m, "archiveCopies".to_string()), vec!["pdf-of-the-worker".into()]);
+    Some(error_response(409, "mail.not_waiting", json!({})))
+}
+
+/// The task failed in between; the module answers `rights.denied` (the task left the work room).
+fn task_failed_denied(f: &mut Fake, req: &Request) -> Option<i3cm_import::transport::Response> {
+    set_task_status(f, &mail_of(req), "failed");
+    Some(error_response(403, "rights.denied", json!({})))
+}
+
+fn not_frozen_answer(_f: &mut Fake, _req: &Request) -> Option<i3cm_import::transport::Response> {
+    Some(error_response(409, "mail.not_frozen", json!({})))
+}
+
+// ---------------------------------------------------------------- 111
+
+#[test]
+fn case_111_archive_good_case() {
+    let h = k012();
+    let s = stock(&h, 1);
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let log = h.log();
+    let pos = |m: &str, p: &str| log.iter().position(|l| l.is(m, p)).unwrap_or_else(|| panic!("{m} {p}"));
+    let id = &s[0].2;
+    assert!(pos("POST", "/v1/objects/batch") < pos("GET", &format!("/v1/objects/{id}/ends/archiveTask")));
+    assert!(pos("GET", &format!("/v1/objects/{id}/ends/archiveTask")) < pos("POST", "/upload/"));
+    let st = stores(&h);
+    assert_eq!(st.len(), 1);
+    let mut keys: Vec<&str> = st[0].as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["filename", "id", "mediaType", "sha256", "status", "upload"]);
+    assert_eq!(st[0]["id"], id.as_str());
+    assert_eq!(st[0]["status"], "done");
+    assert!(st[0]["upload"].as_str().unwrap().starts_with("tk_"));
+    assert_eq!(st[0]["sha256"], sha(&s[0].0));
+    let e = arc_entry(&h, &s[0].0).unwrap();
+    assert_eq!(e.import_result.as_deref(), Some("stored"));
+    assert_eq!(e.object_id, h.mock.fake.borrow().archive_pdfs.get(id).cloned());
+    let r = arc_report(&h);
+    assert_eq!((r["contract"].clone(), r["stored"].clone()), (json!("mail-0.12"), json!(1)));
+    assert!(h.log().iter().all(|l| !l.path.contains("failArchivePdf")));
+}
+
+// ---------------------------------------------------------------- 112, 135
+
+#[test]
+fn case_112_135_read_ahead() {
+    let h = k012();
+    let s = stock(&h, 6);
+    // 0: archivePdfAt of the holding; 1: not frozen; 2: waits for TNEF; 3: not readable;
+    // 4: archivePdfAt and an open task as well (135); 5: good
+    for i in [0, 4] {
+        h.mock.fake.borrow_mut().objects.get_mut(&s[i].2).unwrap()["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-01-01T00:00:00Z");
+    }
+    h.mock.set_frozen(&s[1].2, false, None);
+    h.mock.set_frozen(&s[2].2, false, Some("tnef"));
+    h.mock.fake.borrow_mut().unreadable.insert(s[3].2.clone());
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!(r["existing"], 2);
+    assert_eq!(r["stored"], 1);
+    assert_eq!(r["skipped"]["not_frozen"], 1);
+    assert_eq!(r["skipped"]["waiting_tnef"], 1);
+    assert_eq!(r["skipped"]["unreadable"], 1);
+    assert_eq!(stores(&h).len(), 1);
+    assert_eq!(pdf_uploads(&h), 1);
+    for i in [0, 1, 2, 3, 4] {
+        assert!(
+            !h.log().iter().any(|l| l.path.contains(&format!("{}/ends/archiveTask", s[i].2))),
+            "{i}: no task read"
+        );
+    }
+    // one batch read for all six
+    assert_eq!(h.mock.count("POST", "/v1/objects/batch"), 1);
+
+    // `frozen` missing: the archive step ends with response.malformed, the run goes on
+    let h = k012();
+    let s = stock(&h, 2);
+    h.mock
+        .fake
+        .borrow_mut()
+        .objects
+        .get_mut(&s[0].2)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("frozen");
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["stopped"], "response.malformed");
+    assert!(stores(&h).is_empty());
+
+    // a line of kind drafts: passed over without any call
+    let h = k012();
+    let map = format!("{}{}", line("INBOX", ""), line("Drafts", "kind: drafts"));
+    arc_config(&h, &map, "include: { drafts: true }\n");
+    let p = h.mail(&h.cur, "alice/Drafts/1", &eml("d1"), None);
+    approved(&h);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    put_pdf(&p, "d1");
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["skipped"]["folder"], 1);
+    assert_eq!(h.mock.count("POST", "/v1/objects/batch"), 0);
+    assert!(stores(&h).is_empty() && pdf_uploads(&h) == 0);
+}
+
+#[test]
+fn case_112_groups_of_200() {
+    let h = k012();
+    let s = stock(&h, 201);
+    for m in &s {
+        h.mock.set_frozen(&m.2, false, None);
+    }
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let batches: Vec<usize> = h
+        .log()
+        .iter()
+        .filter(|l| l.is("POST", "/v1/objects/batch"))
+        .map(|l| l.json()["ids"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(batches, [200, 1]);
+    assert_eq!(arc_report(&h)["skipped"]["not_frozen"], 201);
+}
+
+// ---------------------------------------------------------------- 113
+
+#[test]
+fn case_113_task_before_the_upload() {
+    let h = k012();
+    let s = stock(&h, 4);
+    drop_task(&h, &s[0].2);
+    add_copy(&h, &s[0].2);
+    drop_task(&h, &s[1].2);
+    set_task_status(&mut h.mock.fake.borrow_mut(), &s[2].2, "failed");
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!(
+        (
+            r["existing"].clone(),
+            r["skipped"]["no_task"].clone(),
+            r["skipped"]["task_failed"].clone(),
+            r["stored"].clone()
+        ),
+        (json!(1), json!(1), json!(1), json!(1))
+    );
+    assert_eq!(pdf_uploads(&h), 1);
+    assert_eq!(stores(&h).len(), 1);
+    // passed-over mails are looked at again by the next run
+    h.mock.add_task(&s[1].2, "open");
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!(r["stored"], 1, "the mail without a task got one meanwhile");
+    assert_eq!(r["skipped"]["task_failed"], 1);
+}
+
+#[test]
+fn case_113_many_without_task() {
+    for (without, warned) in [(20usize, true), (5, false)] {
+        let h = k012();
+        let s = stock(&h, 100);
+        for m in s.iter().take(without) {
+            drop_task(&h, &m.2);
+        }
+        assert_eq!(arc_run(&h, Some(1000)), 0, "{}", h.err.text());
+        let r = arc_report(&h);
+        assert_eq!(r["skipped"]["no_task"], without as u64);
+        assert_eq!(r["warnings"] == json!(["many_no_task"]), warned, "{without}");
+        if warned {
+            assert!(h.latest_md("mail-apply").contains("many_no_task"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 114
+
+#[test]
+fn case_114_not_waiting_after_the_upload() {
+    let h = k012();
+    let s = stock(&h, 2);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![Action::Hook(worker_won)]));
+    set_task_status(&mut h.mock.fake.borrow_mut(), &s[1].2, "open");
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!(
+        (r["existing"].clone(), r["lost_race"].clone(), r["stored"].clone()),
+        (json!(1), json!(1), json!(1))
+    );
+    assert_eq!(stores(&h).len(), 2, "no second call for the first mail");
+    let orphans = h.state().orphans().unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].3, apdf(&s[0].2).len() as u64);
+
+    // five lost races in a row end the step; a stored one between resets
+    let h = k012();
+    let s = stock(&h, 7);
+    let won = || Action::Hook(worker_won);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        vec![won(), won(), Action::Forward, won(), won(), won(), won()],
+    ));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!(r["lost_race"], 6);
+    assert_eq!(r["stored"], 1);
+    assert_eq!(r["stopped"], Value::Null, "only four in a row after the stored one");
+    let _ = s;
+
+    let h = k012();
+    stock(&h, 6);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        (0..6).map(|_| Action::Hook(worker_won)).collect(),
+    ));
+    assert_eq!(arc_run(&h, Some(10)), 1, "the stop of the step ends the run with 1");
+    let r = arc_report(&h);
+    assert_eq!((r["lost_race"].clone(), r["stopped"].clone()), (json!(5), json!("archive.worker_race")));
+    assert_eq!(stores(&h).len(), 5);
+
+    // a ticket.invalid came first: existing without lost_race
+    let h = k012();
+    stock(&h, 1);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        vec![Action::Respond(err(409, "ticket.invalid")), Action::Hook(worker_won)],
+    ));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!((r["existing"].clone(), r["lost_race"].clone()), (json!(1), json!(0)));
+
+    // mails of this run (import with frozen: true, no read of the task): lost races as well
+    let h = k012();
+    arc_config(&h, &line("INBOX", ""), "");
+    for i in 0..5 {
+        let p = h.mail(&h.cur, &format!("alice/INBOX/{i}"), &eml(&format!("w{i}")), None);
+        put_pdf(&p, &format!("w{i}"));
+    }
+    approved(&h);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        (0..5).map(|_| Action::Hook(worker_won)).collect(),
+    ));
+    assert_eq!(h.apply_n(10), 1);
+    // no read of the task before the upload (A5 is left out); only the read after `mail.not_waiting`
+    let reads = h.log().iter().filter(|l| l.path.contains("/ends/archiveTask")).count();
+    assert_eq!(reads, 5, "one read per mail, after the answer");
+    let r = arc_report(&h);
+    assert_eq!((r["lost_race"].clone(), r["stopped"].clone()), (json!(5), json!("archive.worker_race")));
+}
+
+// ---------------------------------------------------------------- 115
+
+#[test]
+fn case_115_sha256_and_variants() {
+    let set_existing = |h: &MH, data: &[u8]| {
+        let st = h.state();
+        let mut e = st.get(&format!("{}|{MB_A}", sha(data))).unwrap().unwrap();
+        e.import_result = Some("existing".into());
+        st.put(&e).unwrap();
+    };
+    let h = k012();
+    let s = stock(&h, 4);
+    // 0: created → sha256 sent; 1: existing with the same content → sent;
+    // 2: existing, other bytes → other_variant; 3: existing, no content hash → variant_unknown
+    for m in &s[1..] {
+        set_existing(&h, &m.0);
+    }
+    h.mock.fake.borrow_mut().objects.get_mut(&s[2].2).unwrap()["content"]["sha256"] = json!("ab".repeat(32));
+    h.mock.fake.borrow_mut().objects.get_mut(&s[3].2).unwrap()["content"] = Value::Null;
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let st = stores(&h);
+    assert_eq!(st.len(), 2);
+    assert!(st.iter().all(|b| b.get("sha256").is_some()));
+    let r = arc_report(&h);
+    assert_eq!(
+        (r["skipped"]["other_variant"].clone(), r["skipped"]["variant_unknown"].clone()),
+        (json!(1), json!(1))
+    );
+    assert_eq!(pdf_uploads(&h), 2);
+
+    // with archive_accept_other_variant: both taken without sha256
+    let before = h.latest("mail-simulate")["config_sha256"].clone();
+    let y = h.text().replace(
+        "  archive_pdf: archive.pdf",
+        "  archive_pdf: archive.pdf\n  archive_accept_other_variant: false",
+    );
+    h.write(&y);
+    assert_eq!(h.simulate(), 0);
+    assert_eq!(h.latest("mail-simulate")["config_sha256"], before, "false leaves config_sha256 alone");
+    h.write(&y.replace("archive_accept_other_variant: false", "archive_accept_other_variant: true"));
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    assert_ne!(h.latest("mail-simulate")["config_sha256"], before);
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let st = stores(&h);
+    assert_eq!(st.len(), 2);
+    assert!(st.iter().all(|b| b.get("sha256").is_none()));
+    let r = arc_report(&h);
+    assert_eq!((r["sha_omitted"].clone(), r["stored"].clone()), (json!(2), json!(2)));
+}
+
+// ---------------------------------------------------------------- 116
+
+#[test]
+fn case_116_mails_of_this_run() {
+    let h = k012();
+    let map = format!("{}{}", line("INBOX", ""), line("Drafts", "kind: drafts"));
+    arc_config(&h, &map, "include: { drafts: true }\n");
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("n1"), None);
+    put_pdf(&p, "n1");
+    let q = h.mail(&h.cur, "alice/Drafts/1", &eml("n2"), None);
+    put_pdf(&q, "n2");
+    approved(&h);
+    h.mock.clear_log();
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    assert_eq!(h.mock.count("POST", "/v1/objects/batch"), 0);
+    assert!(!h.log().iter().any(|l| l.path.contains("/ends/archiveTask")));
+    assert_eq!(stores(&h).len(), 1);
+    assert_eq!(pdf_uploads(&h), 1);
+    let r = arc_report(&h);
+    assert_eq!((r["stored"].clone(), r["skipped"]["folder"].clone()), (json!(1), json!(1)));
+}
+
+// ---------------------------------------------------------------- 117
+
+#[test]
+fn case_117_rights_in_the_archive_step() {
+    // the task failed meanwhile: task_failed, no rejection; ten of them end nothing
+    let h = k012();
+    stock(&h, 10);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        (0..10).map(|_| Action::Hook(task_failed_denied)).collect(),
+    ));
+    assert_eq!(arc_run(&h, Some(20)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!((r["skipped"]["task_failed"].clone(), r["stopped"].clone()), (json!(10), Value::Null));
+    assert_eq!(r["rejected"], json!({}));
+
+    // rights.denied with the task still open: rejected; three in a row end the step, not the run
+    let h = k012();
+    let s = stock(&h, 4);
+    let denied = || Action::Respond(err(403, "rights.denied"));
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![denied(), denied(), denied()]));
+    assert_eq!(arc_run(&h, Some(20)), 1);
+    let r = arc_report(&h);
+    assert_eq!(r["rejected"]["rights.denied"], 3);
+    assert_eq!(r["stopped"], "apply.rejected_in_a_row");
+    assert_eq!(stores(&h).len(), 3);
+    assert_eq!(h.latest("mail-apply")["results"]["stopped"], Value::Null);
+    let _ = s;
+}
+
+// ---------------------------------------------------------------- 118
+
+#[test]
+fn case_118_first_run_of_archive_only() {
+    let h = k012();
+    let s = stock(&h, 2);
+    assert_eq!(arc_run(&h, None), 2);
+    assert!(h.err.text().contains("apply.first_run_unbounded") && h.err.text().contains("at=archive"));
+    // a stored archive PDF from the time of kernel 0.11 does not lift it
+    {
+        let st = h.state();
+        st.put(&i3cm_import::state::Entry {
+            key: format!("{}|{MB_A}|archive", sha(&s[1].0)),
+            path: "x".into(),
+            path_hash: "x".into(),
+            size: 1,
+            sha256: "x".into(),
+            stage: "imported".into(),
+            import_result: Some("stored".into()),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    assert_eq!(arc_run(&h, None), 2);
+    assert_eq!(arc_run(&h, Some(1)), 0, "{}", h.err.text());
+    assert!(h.state().meta_get("archive_012_first_stored_at").unwrap().is_some());
+    // after the first stored one under kernel 0.12 the command runs without a bound
+    let p = h.mail(&h.cur, "alice/INBOX/900", &eml("late"), None);
+    let _ = p;
+    assert_eq!(arc_run(&h, None), 0, "{}", h.err.text());
+}
+
+// ---------------------------------------------------------------- 124, 125, 126
+
+#[test]
+fn case_124_not_frozen_from_store() {
+    let h = k012();
+    let s = stock(&h, 1);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![Action::Hook(not_frozen_answer)]));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["skipped"]["not_frozen"], 1);
+    let e = arc_entry(&h, &s[0].0).unwrap();
+    assert_eq!((e.stage.as_str(), e.upload_id.is_none(), e.import_result.is_none()), ("seen", true, true));
+    assert_eq!(h.state().orphans().unwrap()[0].3, apdf(&s[0].2).len() as u64);
+    // the next run looks at it again
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["stored"], 1);
+}
+
+#[test]
+fn case_125_timeout_from_store() {
+    let timeout = || Action::Respond(err(504, "module.timeout"));
+    let h = k012();
+    stock(&h, 1);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![timeout(), Action::Forward]));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let calls: Vec<_> = h.log().into_iter().filter(|l| l.is("POST", "/v1/modules/mail/ops/storeArchivePdf")).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].header("idempotency-key"), calls[1].header("idempotency-key"));
+    assert_eq!(calls[0].body, calls[1].body);
+    assert_eq!(arc_report(&h)["stored"], 1);
+
+    let h = k012();
+    stock(&h, 1);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![timeout(), timeout()]));
+    assert_eq!(arc_run(&h, Some(10)), 1);
+    assert_eq!(arc_report(&h)["rejected"]["module.timeout"], 1);
+    assert_eq!(stores(&h).len(), 2);
+
+    let h = k012();
+    stock(&h, 1);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/storeArchivePdf",
+        vec![timeout(), Action::Hook(worker_won)],
+    ));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!((r["existing"].clone(), r["lost_race"].clone()), (json!(1), json!(0)));
+}
+
+#[test]
+fn case_126_ticket_invalid_from_store() {
+    let invalid = || Action::Respond(err(409, "ticket.invalid"));
+    let h = k012();
+    stock(&h, 1);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![invalid(), Action::Forward]));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let calls: Vec<_> = h.log().into_iter().filter(|l| l.is("POST", "/v1/modules/mail/ops/storeArchivePdf")).collect();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0].header("idempotency-key"), calls[1].header("idempotency-key"));
+    assert_ne!(calls[0].json()["upload"], calls[1].json()["upload"]);
+    assert_eq!(pdf_uploads(&h), 2);
+    assert_eq!(arc_report(&h)["stored"], 1);
+
+    let h = k012();
+    stock(&h, 1);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![invalid(), invalid()]));
+    assert_eq!(arc_run(&h, Some(10)), 1);
+    assert_eq!(arc_report(&h)["rejected"]["ticket.invalid"], 1);
+}
+
+// ---------------------------------------------------------------- 130
+
+#[test]
+fn case_130_task_not_readable() {
+    // 0 rights.denied, 1 object.not_found, 2 stored, 3 other 4xx, 4 task not readable, 5 stored,
+    // 6 task without status: five unreadable, never three in a row
+    let h = k012();
+    let s = stock(&h, 7);
+    let end = |i: usize| format!("/v1/objects/{}/ends/archiveTask", s[i].2);
+    h.mock.rule(Rule::new("GET", &end(0), vec![Action::Respond(err(404, "rights.denied"))]));
+    h.mock.rule(Rule::new("GET", &end(1), vec![Action::Respond(err(404, "object.not_found"))]));
+    h.mock.rule(Rule::new("GET", &end(3), vec![Action::Respond(err(400, "request.bad"))]));
+    let t4 = h.mock.fake.borrow().archive_tasks[&s[4].2].clone();
+    h.mock.fake.borrow_mut().unreadable.insert(t4);
+    let t6 = h.mock.fake.borrow().archive_tasks[&s[6].2].clone();
+    h.mock.fake.borrow_mut().objects.get_mut(&t6).unwrap()["parts"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("status");
+    assert_eq!(arc_run(&h, Some(20)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!(r["skipped"]["task_unreadable"], 5);
+    assert_eq!(r["stored"], 2);
+    assert_eq!(r["stopped"], Value::Null);
+    assert_eq!(pdf_uploads(&h), 2);
+
+    let h = k012();
+    let s = stock(&h, 4);
+    for m in &s[..3] {
+        h.mock.rule(Rule::new(
+            "GET",
+            &format!("/v1/objects/{}/ends/archiveTask", m.2),
+            vec![Action::Respond(err(404, "rights.denied"))],
+        ));
+    }
+    assert_eq!(arc_run(&h, Some(20)), 1);
+    assert!(h.err.text().contains("archive.task_unreadable") && h.err.text().contains("archiverRead"));
+    let r = arc_report(&h);
+    assert_eq!(
+        (r["skipped"]["task_unreadable"].clone(), r["stopped"].clone()),
+        (json!(3), json!("archive.task_unreadable"))
+    );
+    assert!(stores(&h).is_empty());
+
+    // ten without a task end nothing
+    let h = k012();
+    let s = stock(&h, 10);
+    for m in &s {
+        drop_task(&h, &m.2);
+    }
+    assert_eq!(arc_run(&h, Some(20)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!((r["skipped"]["no_task"].clone(), r["stopped"].clone()), (json!(10), Value::Null));
+}
+
+// ---------------------------------------------------------------- 131
+
+#[test]
+fn case_131_excluded_folder() {
+    let h = k012();
+    let map = format!("{}{}", line("INBOX", ""), line("Drafts", "kind: drafts"));
+    arc_config(&h, &map, "include: { drafts: true }\n");
+    let p = h.mail(&h.cur, "alice/Drafts/1", &eml("x1"), None);
+    put_pdf(&p, "x1");
+    let q = h.mail(&h.cur, "alice/INBOX/1", &eml("x2"), None);
+    put_pdf(&q, "x2");
+    approved(&h);
+    assert_eq!(h.latest("mail-simulate")["archive_pdf"]["excluded_folder"], 1);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["skipped"]["folder"], 1);
+    assert_eq!(stores(&h).len(), 1);
+}

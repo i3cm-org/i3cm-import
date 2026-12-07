@@ -1,5 +1,7 @@
 //! `mail apply`: preconditions, then upload and `mail:import` per mail.
 
+mod archive012;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
@@ -41,6 +43,9 @@ struct ArcResults {
 
 struct Run<'a> {
     core: Core<'a>,
+    /// The archive step follows the contract of `mail` under kernel 0.12 (the ticket path).
+    contract012: bool,
+    a12: archive012::Arc012,
     /// The archive step: its own core (own run limits and stop rules), `None` when it is off.
     arc: Option<Core<'a>>,
     /// Why the archive step stopped in this run (the rest of the run goes on).
@@ -173,6 +178,14 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         }
     }
 
+    // the contract of the archive step: that of kernel 0.12 on the ticket path, else that of 0.11
+    let contract012 = remote.found.tickets;
+    // a stored archive PDF is frozen and never replaced: under the contract of 0.12 the first run of
+    // --archive-only needs a bound until one was stored
+    if opts.archive_only && contract012 && max_mails == 0 && state.meta_get(archive012::FIRST_STORED)?.is_none() {
+        return Err(Fail::new("apply.first_run_unbounded").at("archive"));
+    }
+
     let up = uploader(env, client, &local.cfg.target.server, &remote.upload, remote.found.delete);
     let limits = Limits {
         max_items: max_mails,
@@ -209,6 +222,8 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         opts,
         repulled: None,
         r: Results::default(),
+        contract012,
+        a12: archive012::Arc012::default(),
     };
     let mut stopped: Option<Stop> = run.core.check_uploaded().err();
     if stopped.is_none() {
@@ -229,10 +244,31 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             let (x, y) = (&c.items[a], &c.items[b]);
             (&x.mailbox, x.mirror, &x.dir.rel).cmp(&(&y.mailbox, y.mirror, &y.dir.rel))
         });
-        for i in known {
-            if let Err(st) = run.archive(&c.items[i], opts.archive_only) {
-                stopped = Some(st);
-                break;
+        // under the contract of 0.12 the mails are read ahead in groups of 200, just before their turn
+        let group = if run.contract012 { archive012::PREFETCH } else { known.len().max(1) };
+        'groups: for chunk in known.chunks(group) {
+            if run.contract012 {
+                let mut ids = Vec::new();
+                for &i in chunk {
+                    match run.needs_read(&c.items[i], opts.archive_only) {
+                        Ok(Some(id)) => ids.push(id),
+                        Ok(None) => {}
+                        Err(st) => {
+                            stopped = Some(st);
+                            break 'groups;
+                        }
+                    }
+                }
+                if let Err(st) = run.prefetch(&ids) {
+                    stopped = Some(st);
+                    break;
+                }
+            }
+            for &i in chunk {
+                if let Err(st) = run.archive(&c.items[i], opts.archive_only) {
+                    stopped = Some(st);
+                    break 'groups;
+                }
             }
         }
     }
@@ -240,7 +276,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     let t = std::mem::take(&mut run.core.t);
     let at = run.arc.as_mut().map(|a| std::mem::take(&mut a.t));
     let ar = std::mem::take(&mut run.ar);
+    let a12 = std::mem::take(&mut run.a12);
     let arc_stopped = run.arc_stopped.take();
+    let arc_stopped_code = arc_stopped.clone();
     drop(run);
     let (stopped_code, exit) = match &stopped {
         None => (Value::Null, None),
@@ -281,8 +319,16 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             "too_large": ar.too_large, "missing": ar.missing, "no_id": ar.no_id,
             "uploaded": a.uploaded, "bytes_uploaded": a.bytes_uploaded, "skipped_changed": a.skipped_changed,
             "uploads_deleted": a.uploads_deleted, "orphan_uploads": a.orphan_uploads,
-            "stopped": arc_stopped,
+            "stopped": arc_stopped.clone(),
+            "contract": if contract012 { "mail-0.12" } else { "mail-0.11" },
         });
+        if contract012 {
+            let x = &mut report["results"]["archive"];
+            x["skipped"] = a12.skipped_json();
+            x["sha_omitted"] = json!(a12.sha_omitted);
+            x["lost_race"] = json!(a12.lost_race);
+            x["warnings"] = json!(a12.warnings());
+        }
     }
     if let Some(entries) = report["entries"].as_array_mut() {
         for (e, it) in entries.iter_mut().zip(&c.items) {
@@ -297,8 +343,22 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             }
         }
     }
-    crate::report::write(&local.report_dir, "mail-apply", env.clock.now(), &report)?;
-    Ok(exit.unwrap_or(if open_n + rejected_n > 0 { 1 } else { 0 }))
+    let mut md = crate::report::markdown(&report);
+    if report
+        .pointer("/results/archive/warnings")
+        .and_then(Value::as_array)
+        .is_some_and(|w| w.iter().any(|x| x == "many_no_task"))
+    {
+        md.push_str(
+            "\n## Hint: many_no_task\n\nMany frozen mails have neither an archive task nor an archive PDF. This tool can carry an \
+             archive PDF over only to a frozen mail with an open task; it cannot serve these mails. A possible cause is a freezing of \
+             the mails imported before the kernel upgrade that opened no tasks. Clear it up with the operator of the mail module.\n",
+        );
+    }
+    crate::report::write_md(&local.report_dir, "mail-apply", env.clock.now(), &report, &md)?;
+    // the stops of the archive step that point at the account or the tenant end the run with 1
+    let arc_halted = matches!(arc_stopped_code.as_deref(), Some("archive.task_unreadable" | "archive.worker_race"));
+    Ok(exit.unwrap_or(if open_n + rejected_n > 0 || arc_halted { 1 } else { 0 }))
 }
 
 impl Run<'_> {
@@ -517,6 +577,9 @@ impl Run<'_> {
     fn archive(&mut self, it: &Item, begin: bool) -> Result<(), Stop> {
         if self.arc.is_none() || self.arc_stopped.is_some() {
             return Ok(());
+        }
+        if self.contract012 {
+            return self.arc_guard(|run| run.archive_012(it, begin));
         }
         let (Some(mail_key), Some(mail_sha)) = (it.state_key(), it.sha.clone()) else {
             return Ok(());
