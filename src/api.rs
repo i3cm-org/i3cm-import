@@ -141,7 +141,8 @@ pub enum Class {
     OpenLimit,
     /// The entry is rejected; go on.
     Rejected,
-    /// Everything stops.
+    /// Everything stops (also `tenant.upgrade_pending`, `module.upgrade_pending`,
+    /// `dms.source_closing`, `mail.cannot_freeze`).
     Halt,
 }
 
@@ -165,6 +166,9 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
             | "module.inactive"
             | "module.unknown_operation"
             | "module.upgrade_pending"
+            | "tenant.upgrade_pending"
+            | "dms.source_closing"
+            | "mail.cannot_freeze"
             | "dms.bad_source"
             | "mail.not_a_mailbox"
             | "upload.unsupported_kernel"
@@ -177,6 +181,9 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
             | "dms.md_inline_image"
             | "dms.render_ok_without_texts"
             | "dms.no_content"
+            | "dms.content_changed"
+            | "mail.content_changed"
+            | "mail.not_a_pdf"
             | "dms.too_many_duplicates"
             | "mail.too_large"
             | "mail.too_many_parts"
@@ -375,7 +382,15 @@ pub trait Api {
     fn list_ids(&self, type_name: &str, after: Option<&str>, limit: u32) -> Result<Vec<String>, ApiError>;
     /// At most 200 ids; ids in `missing` of the answer are left out.
     fn batch(&self, ids: &[String]) -> Result<Vec<Value>, ApiError>;
-    fn module_op(&self, module: &str, op: &str, body: &Value, key: &str) -> Result<Reply, ApiError>;
+    /// A module operation; `module.timeout` is repeated once with the same key and body.
+    fn module_op(&self, module: &str, op: &str, body: &Value, key: &str) -> Result<Reply, ApiError> {
+        match self.module_op_once(module, op, body, key) {
+            Err(e) if e.is("module.timeout") => self.module_op_once(module, op, body, key),
+            r => r,
+        }
+    }
+    /// A module operation without the repeat after `module.timeout` (the caller decides).
+    fn module_op_once(&self, module: &str, op: &str, body: &Value, key: &str) -> Result<Reply, ApiError>;
 }
 
 /// [`Api`] over a [`Client`].
@@ -503,23 +518,15 @@ impl Api for KernelApi<'_> {
         Ok(objects.clone())
     }
 
-    fn module_op(&self, module: &str, op: &str, body: &Value, key: &str) -> Result<Reply, ApiError> {
+    fn module_op_once(&self, module: &str, op: &str, body: &Value, key: &str) -> Result<Reply, ApiError> {
         let path = format!("/v1/modules/{module}/ops/{op}");
-        let mut timeouts = 0;
-        loop {
-            match self.c.post_json(&path, body, Some(key)) {
-                Ok(r) => {
-                    let replay = r.header("idempotent-replay").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-                    let v = parse(&r)?;
-                    if !v.is_object() {
-                        return Err(ApiError::malformed());
-                    }
-                    return Ok(Reply { body: v, replay });
-                }
-                Err(e) if e.is("module.timeout") && timeouts == 0 => timeouts += 1,
-                Err(e) => return Err(e),
-            }
+        let r = self.c.post_json(&path, body, Some(key))?;
+        let replay = r.header("idempotent-replay").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let v = parse(&r)?;
+        if !v.is_object() {
+            return Err(ApiError::malformed());
         }
+        Ok(Reply { body: v, replay })
     }
 }
 

@@ -289,9 +289,11 @@ pub(crate) fn min_limit(a: u64, b: Option<u64>) -> u64 {
     }
 }
 
-/// The `kernel` part of a report.
-pub(crate) fn kernel_json(k: &KernelFound, upload: &UploadPath) -> Value {
-    let mut v = serde_json::json!({"version": k.kernel.version, "revision": k.kernel.revision, "upload_path": upload.label(), "delete": k.delete});
+/// The `kernel` part of a report; `render_form` names the form of `dms:render` the command uses
+/// (`null` when it has no text step).
+pub(crate) fn kernel_json(k: &KernelFound, upload: &UploadPath, render_form: Option<crate::render::Form>) -> Value {
+    let mut v = serde_json::json!({"version": k.kernel.version, "revision": k.kernel.revision, "upload_path": upload.label(), "delete": k.delete,
+                                   "render_form": render_form.map(crate::render::Form::label)});
     if let UploadPath::V012 { param } = upload {
         v["ticket_param"] = serde_json::json!(param);
     }
@@ -327,4 +329,79 @@ pub(crate) fn has_type(obj: &Value, type_name: &str) -> Result<bool, Fail> {
         .and_then(Value::as_array)
         .ok_or_else(|| Fail::halt("response.malformed", None))?;
     Ok(types.iter().any(|t| t.get("type").and_then(Value::as_str) == Some(type_name)))
+}
+
+/// The rooms an object view names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Rooms {
+    /// The readable rooms of the object (kernel 0.12 `rooms`, or the one `room` of kernel 0.11). An
+    /// empty list means the object lies only in rooms this account cannot read.
+    Known(Vec<String>),
+    /// The object names neither `rooms` nor `room`.
+    Unknown,
+    /// `rooms` has another form than a list of ids or of objects with `id`.
+    Malformed,
+}
+
+/// The rooms of an object: the entries of `rooms` (each an id, or an object with `id`); without
+/// `rooms`, the one id of `room`; without either, unknown.
+pub(crate) fn rooms_of(o: &Value) -> Rooms {
+    match o.get("rooms") {
+        None | Some(Value::Null) => match o.get("room").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+            Some(r) => Rooms::Known(vec![r.to_string()]),
+            None => Rooms::Unknown,
+        },
+        Some(Value::Array(a)) => {
+            let mut out = Vec::with_capacity(a.len());
+            for x in a {
+                let id = match x {
+                    Value::String(s) => Some(s.as_str()),
+                    Value::Object(_) => x.get("id").and_then(Value::as_str),
+                    _ => None,
+                };
+                match id.filter(|s| !s.is_empty()) {
+                    Some(s) => out.push(s.to_string()),
+                    None => return Rooms::Malformed,
+                }
+            }
+            Rooms::Known(out)
+        }
+        Some(_) => Rooms::Malformed,
+    }
+}
+
+/// The room of a holder object (a scan source, a mailbox): the first id of its reference end
+/// `room` when the object's rooms contain it; when the end is empty or cannot be read, the one room
+/// the object names. Any other case is `unknown` (an own code); a halting or transient error stops.
+pub(crate) fn holder_room(api: &dyn Api, id: &str, obj: &Value, unknown: &str) -> Result<String, Fail> {
+    let rooms = match rooms_of(obj) {
+        Rooms::Known(v) => v,
+        Rooms::Unknown => Vec::new(),
+        Rooms::Malformed => return Err(Fail::halt("response.malformed", None)),
+    };
+    match api.end_ids(id, "room") {
+        Ok(ids) if !ids.is_empty() => {
+            if rooms.contains(&ids[0]) {
+                Ok(ids[0].clone())
+            } else {
+                Err(Fail::new(unknown))
+            }
+        }
+        Err(e) if !e.is("response.malformed") && matches!(e.class(), Class::Halt | Class::Transient) => Err(stop(&e)),
+        _ if rooms.len() == 1 => Ok(rooms[0].clone()),
+        _ => Err(Fail::new(unknown)),
+    }
+}
+
+/// Whether the kernel part of a report matches the kernel found now: kernel version, upload path,
+/// render form (a missing one counts as `null`), and the versions of `dms` and `mail`. A report
+/// made against another kernel or module version does not serve an `apply`.
+pub(crate) fn same_kernel(report: &Value, kernel_now: &Value, modules_now: &BTreeMap<String, String>) -> bool {
+    let at = |v: &Value, p: &str| v.pointer(p).cloned().unwrap_or(Value::Null);
+    ["/version", "/upload_path", "/render_form"]
+        .iter()
+        .all(|p| at(report, &format!("/kernel{p}")) == at(kernel_now, p))
+        && ["dms", "mail"]
+            .iter()
+            .all(|m| report.pointer(&format!("/modules/{m}")).and_then(Value::as_str) == modules_now.get(*m).map(String::as_str))
 }

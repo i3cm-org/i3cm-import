@@ -89,8 +89,8 @@ fn case_80_detection() {
     );
     assert!(h.no_writes());
 
-    // a configured name wins, whatever dms says
-    let h = ticket_kernel(None);
+    // a configured name wins, whatever dms says (a dms version with a known render form: text sources are configured)
+    let h = ticket_kernel(Some("0.4.2"));
     with_param(&h, "pickup");
     assert_eq!(h.check(), 0, "{}", h.err.text());
     assert!(h.out.text().contains("ticket_param: pickup"));

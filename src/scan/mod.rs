@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::api::{Api, ApiError, Class, Client, KernelApi, KernelVersion, version_triple};
+use crate::api::{Api, ApiError, Client, KernelApi, KernelVersion, version_triple};
 pub(crate) use crate::common::UploadPath;
 pub use crate::common::{Connect, Env, TOOL_NAME, TOOL_VERSION};
-use crate::common::{HashTally, check_paths, has_type, hash_cached, kernel_checks, print_kernel, read_checked, read_token, stop};
+use crate::common::{HashTally, Rooms, check_paths, has_type, hash_cached, holder_room, kernel_checks, print_kernel, read_checked, read_token, rooms_of, stop};
 use crate::config::{ScanConfig, load_scan};
 use crate::errors::Fail;
 use crate::log::{Event, Progress, rfc3339};
 use crate::paths::{dev_ino, path_hash, resolve};
+use crate::render::{Form, form_of};
 use crate::source::{Found, MAX_FILE, WalkSpec, walk};
 use crate::state::{Entry, Owner, State};
 use crate::textindex::{Lookup, REASONS, TextIndex};
@@ -95,6 +96,20 @@ pub(crate) struct Remote {
     pub delete: bool,
     pub modules: BTreeMap<String, String>,
     pub source_room: String,
+    /// The form of `dms:render` for the text step; `None` when no text source is configured.
+    pub render_form: Option<Form>,
+}
+
+impl Remote {
+    /// The `kernel` part of the reports.
+    pub(crate) fn kernel_json(&self) -> Value {
+        let mut kernel = json!({"version": self.kernel.version, "revision": self.kernel.revision, "upload_path": self.upload.label(),
+                                "delete": self.delete, "render_form": self.render_form.map(Form::label)});
+        if let UploadPath::V012 { param } = &self.upload {
+            kernel["ticket_param"] = json!(param);
+        }
+        kernel
+    }
 }
 
 fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
@@ -124,6 +139,13 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     } else {
         UploadPath::V011
     };
+    // the form of `dms:render` follows the `dms` version; with text sources it must be known
+    // before anything is written
+    let render_form = if cfg.texts.sources.is_empty() {
+        None
+    } else {
+        Some(form_of(&found).ok_or_else(|| Fail::new("texts.render_contract_unknown").at("dms"))?)
+    };
     // scan source and its room
     let obj = read_checked(&api, &cfg.target.source, "target.source_not_readable")?;
     if !has_type(&obj, "dms:ScanSource")? {
@@ -131,20 +153,7 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     }
     let source_room = match &cfg.target.source_room {
         Some(r) => r.clone(),
-        None => {
-            let room = obj
-                .get("room")
-                .and_then(Value::as_str)
-                .filter(|r| !r.is_empty())
-                .ok_or_else(|| Fail::new("target.source_room_unknown"))?
-                .to_string();
-            match api.end_ids(&cfg.target.source, "room") {
-                Ok(ids) if !ids.is_empty() && ids[0] != room => return Err(Fail::new("target.source_room_unknown")),
-                Err(e) if e.class() == Class::Halt => return Err(stop(&e)),
-                _ => {}
-            }
-            room
-        }
+        None => holder_room(&api, &cfg.target.source, &obj, "target.source_room_unknown")?,
     };
     Ok(Remote {
         kernel: found.kernel,
@@ -152,6 +161,7 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         delete: found.delete,
         modules: versions,
         source_room,
+        render_form,
     })
 }
 
@@ -176,6 +186,7 @@ fn print_check(log: &crate::log::Log, r: &Remote) {
     };
     print_kernel(log, &found, &r.upload, &r.modules);
     log.out(&format!("source_room: {}", r.source_room));
+    log.out(&format!("render_form: {}", r.render_form.map(Form::label).unwrap_or("none (no text sources)")));
 }
 
 fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
@@ -202,6 +213,9 @@ pub(crate) struct Snapshot {
     pub elsewhere: HashSet<String>,
     /// Documents outside the room of the scan source without `contentHash` (not comparable).
     pub unhashed: u64,
+    /// Documents that name an empty list of rooms (they lie only in rooms this account cannot
+    /// read): counted as "elsewhere".
+    pub roomless: u64,
     pub errors: Vec<Value>,
 }
 
@@ -266,11 +280,22 @@ pub(crate) fn pull(env: &Env, api: &dyn Api, room: &str) -> Result<Snapshot, Fai
                     .iter()
                     .find_map(|p| p.pointer(&format!("/attributes/{name}")).filter(|v| !v.is_null()).cloned())
             };
-            let Some(r) = o.get("room").and_then(Value::as_str) else {
-                snap.errors.push(json!({"code": "snapshot.no_room", "object": id}));
-                continue;
+            let rooms = match rooms_of(&o) {
+                Rooms::Known(r) => r,
+                Rooms::Unknown => {
+                    snap.errors.push(json!({"code": "snapshot.no_room", "object": id}));
+                    continue;
+                }
+                Rooms::Malformed => {
+                    snap.errors.push(json!({"code": "snapshot.malformed", "context": "rooms", "object": id}));
+                    continue;
+                }
             };
-            let in_room = r == room && attr("archiveId").is_none();
+            if rooms.is_empty() {
+                snap.roomless += 1;
+            }
+            // a document may lie in further rooms (work rooms) besides the room of the source
+            let in_room = rooms.iter().any(|r| r == room) && attr("archiveId").is_none();
             let hash = match attr("contentHash") {
                 None => None,
                 Some(Value::String(h)) => Some(h.trim_start_matches("sha256:").to_ascii_lowercase()),
@@ -516,6 +541,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "skipped": {"unreadable": 0, "too_large": 0, "empty": 0},
         "symlink": s.walk.symlink, "excluded_dirs": s.walk.excluded_dirs, "name_lossy": s.walk.name_lossy,
         "other_files": s.walk.other_files, "target_unhashed": s.snapshot.unhashed,
+        "target_roomless": s.snapshot.roomless,
     });
     let mut bytes_new = 0u64;
     let mut usable: BTreeMap<(usize, String, String), u64> = BTreeMap::new();
@@ -555,11 +581,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
     for d in &s.walk.unreadable_dirs {
         errors.push(json!({"code": "source.dir_unreadable", "path_hash": path_hash(salt, d)}));
     }
-    let mut kernel =
-        json!({"version": remote.kernel.version, "revision": remote.kernel.revision, "upload_path": remote.upload.label(), "delete": remote.delete});
-    if let UploadPath::V012 { param } = &remote.upload {
-        kernel["ticket_param"] = json!(param);
-    }
+    let kernel = remote.kernel_json();
     let entries: Vec<Value> = s
         .items
         .iter()

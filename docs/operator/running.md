@@ -67,11 +67,11 @@ form shows the numbers as tables and counts the entries instead of listing them.
 | Field | Content |
 |---|---|
 | `tool`, `command`, `at`, `config_sha256` | what ran, when, with which configuration |
-| `kernel` | `version`, `revision`, `upload_path` (`v0.11` or `v0.12`), `delete`, `ticket_param` |
+| `kernel` | `version`, `revision`, `upload_path` (`v0.11` or `v0.12`), `delete`, `ticket_param`, `render_form` (`dms-0.4`, `dms-0.5`, or `null` without text sources) |
 | `modules` | versions of `dms` and `mail` (`unknown` when the kernel does not name them) |
 | `target` | `tenant`, `source`, `source_room` |
 | `errors` | report errors (`snapshot.*`, `source.dir_unreadable`, with a path hash or object id); must be empty for `apply` |
-| `counts` | `seen`, `new`, `known`, `rejected`, `duplicate_target`, `duplicate_elsewhere`, `duplicate_source`, `skipped.{unreadable,too_large,empty}`, `symlink`, `excluded_dirs`, `name_lossy`, `other_files` (per extension), `target_unhashed` |
+| `counts` | `seen`, `new`, `known`, `rejected`, `duplicate_target`, `duplicate_elsewhere`, `duplicate_source`, `skipped.{unreadable,too_large,empty}`, `symlink`, `excluded_dirs`, `name_lossy`, `other_files` (per extension), `target_unhashed`, `target_roomless` (documents of the target that name no readable room; they count as "elsewhere") |
 | `texts` | for new files: `usable` (per text source, tool and tool version), `unusable` (per reason), `missing`; `unindexed` and `no_markdown` (sidecars without their Markdown file, whatever file they name); `late` (known files whose document this tool created without a text and which get a text now, see below) |
 | `text_candidates` | files already in the source room for which a usable text exists: `replace` (the document has a text) and `missing` (it has none). Counted only; the tool sends no text to these documents |
 | `bytes_new` | bytes of the new files |
@@ -220,11 +220,13 @@ against the fake kernel, not yet run against a live kernel. Its text step is not
    Texts that were already rejected with `dms.bad_params` before the run stopped can be sent again
    with `--retry-rejected` once the tool is adapted. With `dms` 0.4.x nothing changes.
 
-The state stays valid across the upgrade. Uploads from the old path that were not yet imported are
-discarded or sent again by the next run (an upload id from the old path is not a ticket;
-the kernel is expected to refuse it with `ticket.invalid`, and the tool then looks for the document
-in the snapshot and otherwise uploads the file again; ids older than a day are dropped at the start; how the kernel answers an old upload id is kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository). A change of the
-kernel's upload path never makes the tool switch paths in the middle of a run.
+The state stays valid across the upgrade. A `simulate` report made before the upgrade does not serve
+an `apply` after it: `apply` compares kernel version, upload path, render form and the versions of
+`dms` and `mail` with the report and stops with `apply.no_report` (context `kernel`) when one
+differs; run `simulate` again. Uploads of the old path that were not yet imported are dropped at the
+start of the first `apply` on the ticket path, without a request (they expired with the upgrade),
+and the files are uploaded again. A change of the kernel's upload path never makes the tool switch
+paths in the middle of a run.
 
 ## Mail import
 

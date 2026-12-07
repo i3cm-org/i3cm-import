@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::api::{Api, ApiError, Client, KernelApi};
 use crate::common::{
-    Env, HashTally, KernelFound, TOOL_NAME, TOOL_VERSION, UploadPath, check_paths, has_type, hash_cached, kernel_checks, kernel_json, print_kernel,
-    read_checked, read_token, stop,
+    Env, HashTally, KernelFound, Rooms, TOOL_NAME, TOOL_VERSION, UploadPath, check_paths, has_type, hash_cached, holder_room, kernel_checks, kernel_json,
+    print_kernel, read_checked, read_token, rooms_of, stop,
 };
 use crate::config::{MailConfig, load_mail};
 use crate::errors::Fail;
@@ -291,12 +291,14 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<
         if !has_type(&obj, "mail:Mailbox")? {
             return Err(Fail::new("target.mailbox_not_readable").at(format!("map[{}].mailbox", l.index)));
         }
-        let room = obj
-            .get("room")
-            .and_then(Value::as_str)
-            .filter(|r| !r.is_empty())
-            .ok_or_else(|| Fail::new("target.mailbox_not_readable").at(format!("map[{}].mailbox", l.index)))?;
-        rooms.insert(mb.clone(), room.to_string());
+        let room = holder_room(&api, mb, &obj, "target.mailbox_not_readable").map_err(|f| {
+            if f.code == "target.mailbox_not_readable" {
+                f.at(format!("map[{}].mailbox", l.index))
+            } else {
+                f
+            }
+        })?;
+        rooms.insert(mb.clone(), room);
     }
     Ok(Remote { found, upload, modules, rooms })
 }
@@ -374,22 +376,30 @@ fn print_check(log: &crate::log::Log, local: &Local, r: &Remote) {
     log.out(&format!("map_sha256: {}", local.map_sha));
 }
 
-/// The mails of the target: per normalised key, the rooms and ids of the mails with that key.
+/// The mails of the target: per normalised key, the readable rooms and the id of each mail with
+/// that key.
 #[derive(Default)]
 pub(crate) struct MailSnap {
-    pub by_key: HashMap<String, Vec<(String, String)>>,
+    pub by_key: HashMap<String, Vec<(Vec<String>, String)>>,
     /// Mails without `contentHash` (nested mails have none).
     pub unhashed: u64,
+    /// Mails that name an empty list of rooms (only in rooms this account cannot read).
+    pub roomless: u64,
     pub errors: Vec<Value>,
 }
 
 impl MailSnap {
-    /// The id of a mail with this key in this room.
+    /// The id of a mail with this key that lies in this room (also when it lies in further rooms).
     pub fn in_room(&self, key: &str, room: &str) -> Option<&str> {
-        self.by_key.get(key)?.iter().find(|(r, _)| r == room).map(|(_, id)| id.as_str())
+        self.by_key
+            .get(key)?
+            .iter()
+            .find(|(r, _)| r.iter().any(|x| x == room))
+            .map(|(_, id)| id.as_str())
     }
+    /// A mail with this key lies outside this room (an empty list of rooms counts as outside).
     pub fn elsewhere(&self, key: &str, room: &str) -> bool {
-        self.by_key.get(key).is_some_and(|v| v.iter().any(|(r, _)| r != room))
+        self.by_key.get(key).is_some_and(|v| v.iter().any(|(r, _)| !r.iter().any(|x| x == room)))
     }
 }
 
@@ -448,10 +458,20 @@ pub(crate) fn pull_mails(env: &Env, api: &dyn Api) -> Result<MailSnap, Fail> {
                 snap.errors.push(json!({"code": "snapshot.malformed", "context": "batch", "object": id}));
                 return Ok(snap);
             };
-            let Some(room) = o.get("room").and_then(Value::as_str).map(str::to_string) else {
-                snap.errors.push(json!({"code": "snapshot.no_room", "object": id}));
-                continue;
+            let room = match rooms_of(&o) {
+                Rooms::Known(r) => r,
+                Rooms::Unknown => {
+                    snap.errors.push(json!({"code": "snapshot.no_room", "object": id}));
+                    continue;
+                }
+                Rooms::Malformed => {
+                    snap.errors.push(json!({"code": "snapshot.malformed", "context": "rooms", "object": id}));
+                    continue;
+                }
             };
+            if room.is_empty() {
+                snap.roomless += 1;
+            }
             let hash = parts
                 .iter()
                 .find_map(|p| p.pointer("/attributes/contentHash").filter(|v| !v.is_null()).cloned());
@@ -1006,6 +1026,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
     counts["other_files"] = json!(local.listing.other_files);
     if let Some(s) = &c.snapshot {
         counts["target_unhashed"] = json!(s.unhashed);
+        counts["target_roomless"] = json!(s.roomless);
     }
     let mut errors: Vec<Value> = c.snapshot.as_ref().map(|s| s.errors.clone()).unwrap_or_default();
     for d in &c.unreadable_dirs {
@@ -1030,7 +1051,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         // `--only`: the walked account as a salted hash (the count report names no account);
         // other accounts were not walked and are not counted
         "only": only_key(salt, local.only.as_deref()),
-        "kernel": kernel_json(&remote.found, &remote.upload),
+        "kernel": kernel_json(&remote.found, &remote.upload, None),
         "modules": remote.modules,
         "target": {"tenant": cfg.target.tenant, "mailboxes": remote.rooms},
         "errors": errors,

@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Kernel 0.12
+
+- Rooms in both forms: `rooms` (kernel 0.12, ids or objects with `id`) and `room` (kernel 0.11); an
+  object in further rooms still counts as in its room; an empty list counts as elsewhere
+  (`counts.target_roomless`). The room of a scan source or mailbox comes from its end `room` when its
+  rooms contain it, else from its one room; never guessed (decision 0030).
+- New error classes: `tenant.upgrade_pending`, `dms.source_closing` and `mail.cannot_freeze` stop at
+  once; `dms.content_changed`, `mail.content_changed` and `mail.not_a_pdf` reject the entry.
+- Reports name `kernel.render_form`; `scan apply` and `mail apply` refuse a report made against
+  another kernel version, upload path, render form or `dms`/`mail` version
+  (`apply.no_report` at `kernel`). On the ticket path, uploads of the old path in the state are
+  dropped without a request.
+
 ### Added
 
 - `scan check`, `scan simulate`, `scan apply`: scanned files from directory trees into a scan source

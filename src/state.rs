@@ -72,6 +72,10 @@ pub struct Entry {
     pub done_at: Option<String>,
     /// The file name sent with the first `dms:import` (repeats send the same body).
     pub filename: Option<String>,
+    /// `frozen` of the `mail:import` answer (kernel 0.12); `None` when the answer had none.
+    pub frozen: Option<bool>,
+    /// `waiting` of the `mail:import` answer (`tnef`, `folder`), when the mail was not frozen.
+    pub waiting: Option<String>,
 }
 
 /// What the state must belong to.
@@ -129,7 +133,15 @@ fn sql_err(_: rusqlite::Error) -> Fail {
     Fail::new("state.io")
 }
 
-const COLS: &str = "key, path, path_hash, size, sha256, stage, upload_key, upload_id, uploaded_at, import_sent_at, object_id, import_result, text_result, error_id, http_status, detail, updated_at, done_at, filename";
+const COLS: &str = "key, path, path_hash, size, sha256, stage, upload_key, upload_id, uploaded_at, import_sent_at, object_id, import_result, text_result, error_id, http_status, detail, updated_at, done_at, filename, frozen, waiting";
+
+/// Columns added after the first schema: (table, column, type). Added when missing; older rows
+/// have no value.
+const ADDED: [(&str, &str, &str); 3] = [
+    ("entry", "frozen", "INTEGER"),
+    ("entry", "waiting", "TEXT"),
+    ("orphan_upload", "size", "INTEGER"),
+];
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry {
@@ -152,6 +164,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         updated_at: r.get(16)?,
         done_at: r.get(17)?,
         filename: r.get(18)?,
+        frozen: r.get::<_, Option<i64>>(19)?.map(|x| x != 0),
+        waiting: r.get(20)?,
     })
 }
 
@@ -170,6 +184,14 @@ impl State {
         db.pragma_update(None, "journal_mode", "WAL").map_err(sql_err)?;
         db.pragma_update(None, "synchronous", "FULL").map_err(sql_err)?;
         db.execute_batch(SCHEMA).map_err(sql_err)?;
+        for (table, col, ty) in ADDED {
+            let present: i64 = db
+                .query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"), [col], |r| r.get(0))
+                .map_err(sql_err)?;
+            if present == 0 {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}")).map_err(sql_err)?;
+            }
+        }
         let get = |k: &str| -> Result<Option<String>, Fail> {
             db.query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get(0))
                 .optional()
@@ -343,7 +365,7 @@ impl State {
     pub fn put(&self, e: &Entry) -> Result<(), Fail> {
         self.db
             .execute(
-                &format!("INSERT OR REPLACE INTO entry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
+                &format!("INSERT OR REPLACE INTO entry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
                 params![
                     e.key,
                     e.path,
@@ -363,19 +385,62 @@ impl State {
                     e.detail,
                     e.updated_at,
                     e.done_at,
-                    e.filename
+                    e.filename,
+                    e.frozen.map(i64::from),
+                    e.waiting
                 ],
             )
             .map_err(sql_err)?;
         Ok(())
     }
 
-    pub fn add_orphan(&self, upload_id: &str, at: &str, reason: &str) -> Result<(), Fail> {
+    /// Records an upload that can no longer be assigned, with its size (it binds staging space in
+    /// the kernel until it expires).
+    pub fn add_orphan(&self, upload_id: &str, at: &str, reason: &str, size: u64) -> Result<(), Fail> {
         self.db
             .execute(
-                "INSERT OR REPLACE INTO orphan_upload (upload_id, at, reason) VALUES (?1, ?2, ?3)",
-                params![upload_id, at, reason],
+                "INSERT OR REPLACE INTO orphan_upload (upload_id, at, reason, size) VALUES (?1, ?2, ?3, ?4)",
+                params![upload_id, at, reason, size as i64],
             )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Own unconsumed uploads and their bytes: entries with a handle in stage `seen` or `uploaded`
+    /// (their `size`), plus orphans recorded after `since` (rows from before the size was recorded
+    /// count with 0 bytes).
+    pub fn staged(&self, since: &str) -> Result<(u64, u64), Fail> {
+        let (a, ab): (i64, i64) = self
+            .db
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM entry WHERE upload_id IS NOT NULL AND stage IN ('seen', 'uploaded')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(sql_err)?;
+        let (b, bb): (i64, i64) = self
+            .db
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(COALESCE(size, 0)), 0) FROM orphan_upload WHERE at > ?1",
+                [since],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(sql_err)?;
+        Ok(((a + b) as u64, (ab + bb) as u64))
+    }
+
+    /// A value of `meta`.
+    pub fn meta_get(&self, key: &str) -> Result<Option<String>, Fail> {
+        self.db
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
+            .optional()
+            .map_err(sql_err)
+    }
+
+    /// Sets a value of `meta`.
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<(), Fail> {
+        self.db
+            .execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])
             .map_err(sql_err)?;
         Ok(())
     }
@@ -397,12 +462,15 @@ impl State {
         Ok((a + b) as u64)
     }
 
-    pub fn orphans(&self) -> Result<Vec<(String, String, String)>, Fail> {
+    /// Orphans: handle, time, reason, size (0 when not recorded).
+    pub fn orphans(&self) -> Result<Vec<(String, String, String, u64)>, Fail> {
         let mut st = self
             .db
-            .prepare("SELECT upload_id, at, reason FROM orphan_upload ORDER BY at")
+            .prepare("SELECT upload_id, at, reason, COALESCE(size, 0) FROM orphan_upload ORDER BY at")
             .map_err(sql_err)?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql_err)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as u64)))
+            .map_err(sql_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
     }
 

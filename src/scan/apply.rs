@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::{ApplyOpts, Env, Item, Local, Remote, Scan, Status, open_state, pull, report_base, scan};
 use crate::api::{Api, Class, Client, KernelApi, op_key};
-use crate::common::{min_limit, uploader};
+use crate::common::{min_limit, same_kernel, uploader};
 use crate::engine::{Core, Limits, Stop, Uploaded, bump};
 use crate::errors::Fail;
 use crate::log::rfc3339;
@@ -67,6 +67,11 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     if rep.get("errors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
         return Err(Fail::new("apply.report_errors"));
     }
+    // a report made against another kernel, upload path, module version or render form does not
+    // serve (for example one from before a kernel upgrade)
+    if !same_kernel(&rep, &remote.kernel_json(), &remote.modules) {
+        return Err(Fail::new("apply.no_report").at("kernel"));
+    }
     let skipped: u64 = rep
         .pointer("/counts/skipped")
         .and_then(Value::as_object)
@@ -103,6 +108,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         items_name: "limits.max_files",
         bytes_name: "limits.max_bytes",
         max_open_uploads: local.cfg.limits.max_open_uploads,
+        max_staged_bytes: matches!(remote.upload, super::UploadPath::V012 { .. }).then_some(local.cfg.limits.max_staged_bytes),
     };
     let mut run = Run {
         core: Core::new(env, &state, &*up, limits),

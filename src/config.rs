@@ -70,6 +70,8 @@ pub struct Limits {
     pub max_files: u64,
     pub max_bytes: u64,
     pub max_open_uploads: u64,
+    /// On the ticket path: the own bound on the bytes of unconsumed tickets.
+    pub max_staged_bytes: u64,
     pub report_max_age_h: u64,
     pub drift_percent: u64,
 }
@@ -311,11 +313,20 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
         max_files: 0,
         max_bytes: 0,
         max_open_uploads: 80,
+        max_staged_bytes: STAGED_DEFAULT,
         report_max_age_h: 12,
         drift_percent: 5,
     };
     if let Some(l) = root.node("limits")? {
-        l.allow(&["max_files", "max_bytes", "max_open_uploads", "report_max_age_h", "drift_percent"])?;
+        l.allow(&[
+            "max_files",
+            "max_bytes",
+            "max_open_uploads",
+            "max_staged_bytes",
+            "report_max_age_h",
+            "drift_percent",
+        ])?;
+        limits.max_staged_bytes = staged_bytes(&l)?;
         if let Some(x) = l.u64_opt("max_files")? {
             limits.max_files = x;
         }
@@ -556,6 +567,9 @@ pub struct MailSource {
     pub no_date: NoDate,
     /// The archive PDF beside the original, carried over after the import; `None`: step off.
     pub archive_pdf: Option<ArchivePdf>,
+    /// Carry an archive PDF over also to a mail of the target whose original has other bytes
+    /// (another variant of the same mail), without `sha256` (kernel 0.12 contract only).
+    pub archive_accept_other_variant: bool,
 }
 
 /// The archive PDF of a mail directory and what the configuration says about how it was made.
@@ -566,6 +580,21 @@ pub struct ArchivePdf {
     pub tool: Option<String>,
     pub tool_version: Option<String>,
     pub pdf_a: Option<String>,
+}
+
+/// Default of `limits.max_staged_bytes` (4 GiB).
+pub const STAGED_DEFAULT: u64 = 4 * 1024 * 1024 * 1024;
+/// Upper bound of `limits.max_staged_bytes`: the kernel's default bound on unconsumed upload bytes
+/// per account (8 GiB).
+pub const STAGED_MAX: u64 = 8 * 1024 * 1024 * 1024;
+
+/// `limits.max_staged_bytes`: at least 1, at most [`STAGED_MAX`].
+fn staged_bytes(l: &Node<'_>) -> Result<u64, Fail> {
+    match l.u64_opt("max_staged_bytes")? {
+        None => Ok(STAGED_DEFAULT),
+        Some(x) if (1..=STAGED_MAX).contains(&x) => Ok(x),
+        Some(_) => Err(invalid("limits.max_staged_bytes")),
+    }
 }
 
 /// Largest archive PDF the `mail` module stores.
@@ -630,6 +659,10 @@ pub struct MailLimits {
     pub max_bytes: u64,
     pub max_original_bytes: u64,
     pub max_open_uploads: u64,
+    /// On the ticket path: the own bound on the bytes of unconsumed tickets.
+    pub max_staged_bytes: u64,
+    /// Mails rejected with `mail.no_date` per run before the run stops (0: no bound).
+    pub max_no_date: u64,
     pub report_max_age_h: u64,
     pub drift_percent: u64,
 }
@@ -885,6 +918,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
         "no_date",
         "archive_pdf",
         "archive_meta",
+        "archive_accept_other_variant",
     ])?;
     if s.str_req("form")? != "mirror" {
         return Err(invalid("source.form"));
@@ -956,6 +990,11 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
             }
             Some(a)
         }
+    };
+    let archive_accept_other_variant = match s.get("archive_accept_other_variant") {
+        None => false,
+        Some(Value::Bool(b)) if archive_pdf.is_some() || !*b => *b,
+        Some(_) => return Err(invalid("source.archive_accept_other_variant")),
     };
     let no_date = match s.str_opt("no_date")?.as_deref() {
         None | Some("skip") => NoDate::Skip,
@@ -1053,6 +1092,8 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
         max_bytes: 0,
         max_original_bytes: MAIL_ORIGINAL_LIMIT,
         max_open_uploads: 80,
+        max_staged_bytes: STAGED_DEFAULT,
+        max_no_date: 100,
         report_max_age_h: 12,
         drift_percent: 5,
     };
@@ -1062,11 +1103,17 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
             "max_bytes",
             "max_original_bytes",
             "max_open_uploads",
+            "max_staged_bytes",
+            "max_no_date",
             "report_max_age_h",
             "drift_percent",
         ])?;
         if let Some(x) = l.u64_opt("max_mails")? {
             limits.max_mails = x;
+        }
+        limits.max_staged_bytes = staged_bytes(&l)?;
+        if let Some(x) = l.u64_opt("max_no_date")? {
+            limits.max_no_date = x;
         }
         if let Some(x) = l.u64_opt("max_bytes")? {
             limits.max_bytes = x;
@@ -1123,6 +1170,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
             received_at_pointers,
             no_date,
             archive_pdf,
+            archive_accept_other_variant,
         },
         include,
         map,
@@ -1187,6 +1235,9 @@ impl MailConfig {
             },
         });
         // only when set, so that configurations without it keep their `config_sha256`
+        if self.source.archive_accept_other_variant {
+            v["source"]["archive_accept_other_variant"] = json!(true);
+        }
         if let Some(a) = &self.texts {
             v["texts"] = json!({"attachments": a.canonical()});
         }

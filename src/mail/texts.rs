@@ -1047,7 +1047,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         "config_sha256": local.config_sha,
         "map_sha256": local.map_sha,
         "only": only_key(&state.salt, local.only.as_deref()),
-        "kernel": kernel_json(&remote.found, &remote.upload),
+        "kernel": kernel_json(&remote.found, &remote.upload, Some(form)),
         "modules": remote.modules,
         "render_form": form.label(),
         "target": {"tenant": local.cfg.target.tenant},

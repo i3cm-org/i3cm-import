@@ -8,7 +8,7 @@ use super::{ApplyOpts, Classified, Item, Local, MailSnap, RFC822, Remote, Status
 use crate::api::version_triple;
 use crate::api::{Api, Class, Client, KernelApi, op_key};
 use crate::common::hash_cached;
-use crate::common::{Env, min_limit, uploader};
+use crate::common::{Env, kernel_json, min_limit, same_kernel, uploader};
 use crate::config::{ARCHIVE_PDF_LIMIT, NoDate};
 use crate::engine::{Core, Limits, Stop, Uploaded};
 use crate::errors::Fail;
@@ -103,6 +103,10 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     if rep.get("errors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
         return Err(Fail::new("apply.report_errors"));
     }
+    // a report made against another kernel, upload path or module version does not serve
+    if !same_kernel(&rep, &kernel_json(&remote.found, &remote.upload, None), &remote.modules) {
+        return Err(Fail::new("apply.no_report").at("kernel"));
+    }
     let skipped: u64 = rep
         .pointer("/counts/skipped")
         .and_then(Value::as_object)
@@ -173,6 +177,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         items_name: "limits.max_mails",
         bytes_name: "limits.max_bytes",
         max_open_uploads: local.cfg.limits.max_open_uploads,
+        max_staged_bytes: remote.found.tickets.then_some(local.cfg.limits.max_staged_bytes),
     };
     // archive PDFs follow their mails without a bound of their own; a run that only carries archive
     // PDFs is bounded by the run limits of the mails

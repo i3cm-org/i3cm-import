@@ -58,7 +58,11 @@ pub(crate) struct Limits {
     pub max_bytes: u64,
     pub items_name: &'static str,
     pub bytes_name: &'static str,
+    /// The own bound on open uploads (upload path of kernel 0.11).
     pub max_open_uploads: u64,
+    /// On the ticket path: the own bound on the bytes of unconsumed tickets
+    /// (`limits.max_staged_bytes`); `None` on the upload path of kernel 0.11.
+    pub max_staged_bytes: Option<u64>,
 }
 
 pub(crate) struct Core<'a> {
@@ -123,7 +127,7 @@ impl<'a> Core<'a> {
                 Ok(Discard::Deleted) => self.t.uploads_deleted += 1,
                 Ok(Discard::Gone) => {}
                 Ok(Discard::Unsupported) => {
-                    self.state.add_orphan(&id, &self.now(), reason)?;
+                    self.state.add_orphan(&id, &self.now(), reason, e.size)?;
                     self.t.orphan_uploads += 1;
                 }
                 Err(err) => return Err(Stop::Fail(stop(&err))),
@@ -199,7 +203,19 @@ impl<'a> Core<'a> {
     /// entries in stage `seen` whose multipart upload cannot be resumed, are discarded (else they
     /// would count against the open uploads until the file is walked again).
     pub fn check_uploaded(&mut self) -> Result<(), Stop> {
+        let tickets = self.limits.max_staged_bytes.is_some();
         for mut e in self.state.all()? {
+            // over a kernel upgrade: uploads of the old path expired with it. They are dropped
+            // without a request and without an orphan (they bind nothing any more).
+            if tickets && old_path_handle(&e) {
+                e.upload_id = None;
+                e.upload_key = None;
+                e.uploaded_at = None;
+                e.import_sent_at = None;
+                e.stage = "seen".into();
+                self.save(&mut e)?;
+                continue;
+            }
             let keep = match e.stage.as_str() {
                 "uploaded" => self.upload_usable(&mut e)?,
                 "seen" if e.upload_id.is_some() => self.resumable(&mut e)?,
@@ -272,8 +288,21 @@ impl<'a> Core<'a> {
         }
         if e.upload_id.is_none() {
             let since = rfc3339(self.env.clock.now() - chrono::Duration::hours(24));
-            if self.state.open_uploads(&since)? >= self.limits.max_open_uploads {
-                return Err(Stop::Fail(Fail::new("apply.open_uploads")));
+            match self.limits.max_staged_bytes {
+                // the kernel bounds the unconsumed bytes per account; tickets cannot be deleted.
+                // With no unconsumed ticket held, an upload is always allowed (else a file larger
+                // than the bound would never get its turn).
+                Some(max) => {
+                    let (held, bytes) = self.state.staged(&since)?;
+                    if held > 0 && bytes + size > max {
+                        return Err(Stop::Fail(Fail::new("apply.open_uploads").at("limits.max_staged_bytes")));
+                    }
+                }
+                None => {
+                    if self.state.open_uploads(&since)? >= self.limits.max_open_uploads {
+                        return Err(Stop::Fail(Fail::new("apply.open_uploads")));
+                    }
+                }
             }
         }
         let sha = e.sha256.clone();
@@ -345,5 +374,16 @@ impl<'a> Core<'a> {
                 Ok(Uploaded::Booked)
             }
         }
+    }
+}
+
+/// A handle of the upload path of kernel 0.11 held by an entry: in stage `uploaded` any handle that
+/// is no pickup ticket (`tk_…`), in stage `seen` a multipart upload `upl_…` (sessions of the ticket
+/// path are kept for resuming).
+fn old_path_handle(e: &Entry) -> bool {
+    match (e.stage.as_str(), e.upload_id.as_deref()) {
+        ("uploaded", Some(id)) => !id.starts_with("tk_"),
+        ("seen", Some(id)) => id.starts_with("upl_"),
+        _ => false,
     }
 }

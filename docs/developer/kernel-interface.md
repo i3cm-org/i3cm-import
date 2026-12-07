@@ -54,18 +54,34 @@ needs `storeArchivePdf` (otherwise it does not start). On the ticket path the `d
 the default ticket parameter (`ticket` from `dms` 0.5.0 on). The built tool does not yet choose the
 form of `dms:render` by the `dms` version (see below).
 
+### Rooms of an object
+
+Kernel 0.11 names one room per object (`room`, an id). Kernel 0.12 names the readable rooms of an
+object (`rooms`, a list). The tool reads both, in this order:
+
+1. `rooms` present: its entries, each an id or an object with `id`. An empty list means the object
+   lies only in rooms this account cannot read. Any other form of `rooms` is `response.malformed`
+   (`snapshot.malformed` in the target snapshot).
+2. No `rooms`, but `room`: this one id.
+3. Neither: the room is unknown.
+
+"Lies in room R" means R is one of these rooms. Under kernel 0.12 an object can lie in work rooms
+besides its own room; that does not change the result.
+
 ### `GET /v1/objects/{source}`
 
 The scan source (`target.source`). Reads `types` (an array of `{type, …}`, which must contain
-`dms:ScanSource`) and `room`. An error answer that is not "everything stops" or transient is
-`target.source_not_readable`. Without `target.source_room`, `room` must be present
-(`target.source_room_unknown`).
+`dms:ScanSource`) and its rooms. An error answer that is not "everything stops" or transient is
+`target.source_not_readable`.
 
 ### `GET /v1/objects/{source}/ends/room`
 
-Cross-check of the room, only when `target.source_room` is not set: an array of `{id, …}`. If its
-first id differs from `room` above, `target.source_room_unknown`. An empty or unreadable end is
-ignored (except "everything stops").
+Only when `target.source_room` is not set. The room of the scan source is the first id of this end
+(an array of `{id, …}`) if the source's rooms contain it, else `target.source_room_unknown`. When
+the end is empty or cannot be read, it is the one room the source names; with no room or more than
+one, `target.source_room_unknown`. "Everything stops" and transient errors stop the command. The
+room of a mailbox (`map[].mailbox`) is found the same way, with `target.mailbox_not_readable` in
+place of `target.source_room_unknown`.
 
 ## Target snapshot (simulate and apply)
 
@@ -83,7 +99,7 @@ From each object:
 | Field | Use |
 |---|---|
 | `id` | document id |
-| `room` | compared with the room of the scan source; missing → report error `snapshot.no_room` |
+| `rooms` or `room` | [rooms of the object](#rooms-of-an-object); the document is "in the source" when they contain the room of the scan source; neither → report error `snapshot.no_room`; an empty list → "elsewhere", counted as `target_roomless` |
 | `parts[].attributes.contentHash` | `sha256:<hex>` (prefix optional, case ignored); missing in the source room → `snapshot.no_hash`, elsewhere counted as `target_unhashed` |
 | `parts[].attributes.archiveId` | present → the document is a part of an unpacked archive and counts as "elsewhere" |
 | `texts` | array of text kinds; `dms:md` present → the document has a text |
@@ -322,7 +338,25 @@ full table):
   precedence), then the run stops (exit 3).
 - `idempotency.in_progress`, `upload.completing`: repeated up to five times with pauses of 5, 15, 30,
   60, 120 s with the same key, then the entry stays open.
-- 401, 403, `auth.*`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`: stop at
-  once (exit 3).
+- 401, 403, `auth.*`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`,
+  `tenant.upgrade_pending` (the tenant is still closed after a kernel upgrade), `dms.source_closing`
+  (the scan source is being taken down), `mail.cannot_freeze` (the account may not freeze in the room
+  of the mailbox; nothing was created): stop at once (exit 3).
+- `upload.staging_full`, `ticket.too_many`: repeated once after a pause, then the run stops with
+  `apply.open_uploads` (exit 3). The kernel's bound holds per account, over all its tickets.
+- `dms.content_changed`, `mail.content_changed`, `mail.not_a_pdf`: the entry is rejected.
+
+### Reports and a change of kernel
+
+Every report names under `kernel` the `version`, `upload_path` and `render_form` (the form of
+`dms:render` the command uses: `dms-0.4`, `dms-0.5`, or `null` without a text step), and under
+`modules` the versions of `dms` and `mail`. `scan apply` and `mail apply` need a `simulate` report
+whose five values equal those found now, else `apply.no_report` with the context `kernel`; a report
+made before a kernel upgrade does not serve after it.
+
+On the ticket path, `apply` drops at the start, without a request and without an orphan, every
+upload of the old path the state still holds: a handle that is no ticket (`tk_…`) in stage
+`uploaded`, and a multipart upload `upl_…` in stage `seen`. Uploads of the old path expire with the
+upgrade. Sessions of the ticket path in stage `seen` are kept for resuming.
 
 HTTP timeouts: connect 20 s, read and write 600 s each.

@@ -158,6 +158,10 @@ pub struct Fake {
     pub ends: HashMap<(String, String), Vec<String>>,
     /// `dms:render` follows the contract of `dms` 0.5 (no `mdplain`, `contentHash` required).
     pub render_v05: bool,
+    /// Object views name `rooms` (a list of ids) instead of `room` (kernel 0.12).
+    pub rooms_v012: bool,
+    /// Further rooms an object lies in besides its own (work rooms), shown with `rooms_v012`.
+    pub extra_rooms: HashMap<String, Vec<String>>,
 }
 
 /// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
@@ -273,6 +277,8 @@ impl Mock {
             archive_pdfs: BTreeMap::new(),
             ends: HashMap::new(),
             render_v05: false,
+            rooms_v012: false,
+            extra_rooms: HashMap::new(),
         };
         Mock {
             fake: RefCell::new(fake),
@@ -328,6 +334,11 @@ impl Mock {
                 }
             }
         }
+    }
+
+    /// Object views name `rooms` instead of `room`, as kernel 0.12 does.
+    pub fn rooms(&self) {
+        self.fake.borrow_mut().rooms_v012 = true;
     }
 
     /// Adds a mailbox (`mail:Mailbox`) living in `room`.
@@ -653,7 +664,7 @@ impl Fake {
                     return error_response(404, "rights.denied", json!({}));
                 }
                 match self.objects.get(*id) {
-                    Some(o) => json_response(200, o.clone()),
+                    Some(o) => json_response(200, self.view(id, o)),
                     None => error_response(404, "object.not_found", json!({})),
                 }
             }
@@ -661,7 +672,11 @@ impl Fake {
                 if let Some(r) = self.ends_room.get(*id) {
                     return r.clone();
                 }
-                match self.objects.get(*id).and_then(|o| o.get("room").cloned()) {
+                let own = self
+                    .objects
+                    .get(*id)
+                    .and_then(|o| o.get("room").cloned().or_else(|| o.pointer("/rooms/0").cloned()));
+                match own {
                     Some(room) => json_response(200, json!([{"id": room, "displayName": "room", "types": ["base:Room"]}])),
                     None => json_response(200, json!([])),
                 }
@@ -716,7 +731,7 @@ impl Fake {
                 let mut missing = Vec::new();
                 for id in ids {
                     match self.objects.get(&id) {
-                        Some(o) if !self.unreadable.contains(&id) => objects.push(o.clone()),
+                        Some(o) if !self.unreadable.contains(&id) => objects.push(self.view(&id, o)),
                         _ => missing.push(json!(id)),
                     }
                 }
@@ -724,6 +739,22 @@ impl Fake {
             }
             _ => error_response(404, "request.unknown_path", json!({})),
         }
+    }
+
+    /// An object as the kernel shows it: with `rooms_v012`, `room` becomes `rooms` (its own room
+    /// and the further rooms); an object that already names `rooms` is shown as it is.
+    fn view(&self, id: &str, o: &Value) -> Value {
+        let mut o = o.clone();
+        if self.rooms_v012
+            && o.get("rooms").is_none()
+            && let Some(m) = o.as_object_mut()
+            && let Some(room) = m.remove("room")
+        {
+            let mut rooms = vec![room];
+            rooms.extend(self.extra_rooms.get(id).into_iter().flatten().map(|r| json!(r)));
+            m.insert("rooms".into(), Value::Array(rooms));
+        }
+        o
     }
 
     fn dms_import(&mut self, body: &Value) -> Response {

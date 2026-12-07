@@ -21,6 +21,7 @@
       "unreadable": 0
     },
     "symlink": 0,
+    "target_roomless": 0,
     "target_unhashed": 0
   },
   "entries": [
@@ -62,6 +63,7 @@
   },
   "kernel": {
     "delete": false,
+    "render_form": "dms-0.4",
     "revision": "rev0",
     "upload_path": "v0.11",
     "version": "0.11.0"

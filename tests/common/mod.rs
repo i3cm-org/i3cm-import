@@ -1,6 +1,8 @@
 //! Test harness: a synthetic source tree in a temporary directory, the fake kernel, a mock clock.
 #![allow(dead_code)]
 
+pub mod mail;
+
 use std::cell::RefCell;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
