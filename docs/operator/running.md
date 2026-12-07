@@ -419,6 +419,9 @@ nothing and imports no mail.
    documents of the mail from the target and pairs them. It writes the report
    `mail-texts-simulate-<time>.json`/`.md` and nothing to the target.
 2. Read the report: `errors` must be empty; look at `pairing`, `texts.would_write` and the reasons.
+   Many `attachments.unusable.not_json` may be plain Markdown files of earlier converter runs; see
+   `plain_markdown` and the procedure for it in
+   [configuration.md](configuration.md#texts-for-mail-attachments) before switching it on.
 3. `mail texts apply --max-docs 20` for the first run (until the first text was stored a bound is
    required: `apply.first_run_unbounded`), then `mail texts apply`. `apply` needs the approval of the
    mapping and a simulate report of the same configuration and the same `--only` that is younger than
@@ -461,6 +464,8 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
   When the same bytes occur twice, each document gets the text of the first file with a usable
   response.
 - **Text:** the response beside the file, if usable (see the reasons in
+  [configuration.md](configuration.md#texts-for-mail-attachments)); with `plain_markdown` also a
+  plain Markdown file under the response's name, without the guards of the JSON form (see
   [configuration.md](configuration.md#texts-for-mail-attachments)).
 - **Write:** only to documents without `dms:md`, only when a stage family fits the document's media
   type (else `stage_unsupported`), only through `dms:render` with `outcome: ok`, `note: imported` and
@@ -496,10 +501,10 @@ salted hash as in the mail reports):
 | `render_form` | `dms-0.4` or `dms-0.5` |
 | `keys` | SHA-256 and lines of the key table, or null |
 | `mails` | `walked`, `skipped`, `identical`, `matched_state`, `matched_key`, `unmatched`, `same_target`, `target_unreadable`, `no_attachment_dir`, `attachment_dir_unreadable` |
-| `attachments` | `local` (attachment files of every walked mail), `of_unmatched_mails`, `checked` (of matched mails), `unreadable`, `with_response`, `no_response`, `usable`, `usable_plain` (of `usable`: plain Markdown files, with `plain_markdown`), `unusable` (per reason, for example `not_json`, `not_utf8`, `status`, `empty`; see [configuration.md](configuration.md#texts-for-mail-attachments)), `ignored` (per configured suffix), `other_entries` |
+| `attachments` | `local` (attachment files of every walked mail), `of_unmatched_mails`, `checked` (of matched mails), `unreadable`, `with_response`, `no_response`, `usable`, `usable_plain` (of `usable`: plain Markdown files; 0 without `plain_markdown`), `unusable` (per reason, for example `not_json`, `not_utf8`, `status`, `empty`; see [configuration.md](configuration.md#texts-for-mail-attachments)), `ignored` (per configured suffix), `other_entries` |
 | `target_attachments` | `read`, `missing` (listed but not readable), `malformed` (an object without `id`, `parts` or `texts`: counted and left out), `unhashed` |
 | `pairing` | `paired` (documents), `unpaired_local`, `unpaired_target` |
-| `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `would_write_plain` (of `would_write`: from plain Markdown files), `bytes_md` |
+| `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `would_write_plain` (of `would_write`: from plain Markdown files; 0 without `plain_markdown`), `bytes_md` |
 | `by_extension` | per file type: a known lower-case extension from a fixed list (office, text, image, archive and mail types), `(none)`, or `(other)` for every other ending, so no part of a file name that merely contains a dot reaches a report: `local`, `paired`, `would_write` |
 | `hashing` | `originals` and `attachments`: `read`, `cached` |
 | `results` (`apply`) | `ok`, `present`, `done`, `locked`, `conflict`, `changed`, `response_changed`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `drift` (`would_write_report`, `would_write_now`, `finished_since_report`), `stopped` |

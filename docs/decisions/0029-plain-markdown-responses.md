@@ -17,12 +17,14 @@ applied to it.
 
 1. A new key `texts.attachments.plain_markdown` (boolean, default `false`). Absent or `false`, the
    tool behaves exactly as before, and the key does not enter `config_sha256`; `true` does.
-2. When it is `true`, a response file that does not parse as JSON, or parses to something other than
-   a JSON object, is plain Markdown: it must be valid UTF-8 (else `not_utf8`) and its whole content
-   is the Markdown. A JSON object is evaluated as JSON, as before. A leading UTF-8 byte order mark
-   is dropped first; a file whose first character other than blanks is `{` but that does not parse
-   (a truncated or garbled response) stays `not_json` and is never taken as Markdown. Without the
-   option the bytes are parsed as they are.
+2. This extends point 4 of [0028](0028-texts-for-mail-attachments.md). When the key is `true`, a
+   response file that does not parse as JSON is plain Markdown: it must be valid UTF-8 (else
+   `not_utf8`) and its whole content is the Markdown. Valid JSON of any form is evaluated as JSON,
+   exactly as without the option. A leading UTF-8 byte order mark is dropped first; a file whose
+   first character other than white space is `{` but that does not parse (a truncated or garbled
+   response) stays `not_json` and is never taken as Markdown. An empty or white-space-only file is
+   `empty` with the option and `not_json` without it. Without the option the bytes are parsed as
+   they are.
 3. The status, errors and file name pointers do not apply to a plain file. `max_response_bytes` and
    the checks of the Markdown (`empty`, `data_image`, `image_ref`) apply as for a JSON response.
    `tool` and `tool_version` are sent as configured.
@@ -45,6 +47,9 @@ applied to it.
 
 Texts converted by earlier runs are taken over without computing them again. A stale plain file
 beside a replaced attachment is not caught by a file name check: the text is bound to a document
-only through the attachment file it lies beside. The operator should therefore switch the option on
-only for holdings whose plain files came from the converter. The simulate report shows how many
+only through the attachment file it lies beside. Likewise an error page or a log under the
+response's name is sent as a text when it passes the Markdown checks. The operator should therefore
+switch the option on only for holdings whose plain files came from the converter, after comparing
+`not_json` of a simulate without the option with `usable_plain` of one with it. Switching the key
+changes `config_sha256`, so apply needs a fresh simulate report. The simulate report shows how many
 texts come from plain files before anything is sent.

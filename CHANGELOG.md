@@ -72,8 +72,10 @@ All notable changes to this project are documented in this file. The format foll
   or locked stop the run (`apply.open_in_a_row`, `apply.locked_in_a_row`); the idempotency key of a
   text includes a hash of its Markdown; `dms` pre-release versions are not guessed.
 - `texts.attachments.plain_markdown` (opt-in): a response file that holds plain Markdown instead of a
-  JSON answer is taken as a whole; not UTF-8 is `not_utf8`; counted as `attachments.usable_plain` and
-  `texts.would_write_plain` (decision 0029).
+  JSON answer is taken as a whole. A leading UTF-8 byte order mark is dropped; a file that begins
+  with `{` but does not parse (truncated JSON) stays `not_json`; valid JSON of any form is still
+  read as JSON; a file that is not valid UTF-8 is counted as `not_utf8`. Plain texts are counted as
+  `attachments.usable_plain` and `texts.would_write_plain` (decision 0029).
 
 ### Fixed
 

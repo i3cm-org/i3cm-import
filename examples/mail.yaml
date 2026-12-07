@@ -75,5 +75,6 @@ texts:
     # stages: { image/jpeg: ocr, image/png: ocr }
     max_response_bytes: 4194304
     # earlier runs of some converters wrote the plain Markdown instead of the JSON response under
-    # the same name; with this, a response file that is not a JSON object is taken as Markdown
+    # the same name; with this, a response file that does not parse as JSON is taken as Markdown.
+    # Switch it on only if those files came from the converter; check with simulate first
     # plain_markdown: true

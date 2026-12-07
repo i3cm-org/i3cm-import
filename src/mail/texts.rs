@@ -212,10 +212,10 @@ pub(crate) fn evaluate_bytes(buf: &[u8], tc: &AttachmentTexts, name: &[u8]) -> R
     }
     let buf = buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(buf);
     match serde_json::from_slice::<Value>(buf) {
-        Ok(v) if v.is_object() => evaluate_json(&v, tc, name).map(|md| Taken { md, plain: false }),
+        // valid JSON of any form is evaluated as JSON, exactly as without the option
+        Ok(v) => evaluate_json(&v, tc, name).map(|md| Taken { md, plain: false }),
         Err(_) if buf.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') => Err("not_json"),
-        // a Markdown file may by chance be a JSON scalar (`42`, `"x"`); responses are objects
-        _ => evaluate_plain(buf).map(|md| Taken { md, plain: true }),
+        Err(_) => evaluate_plain(buf).map(|md| Taken { md, plain: true }),
     }
 }
 
@@ -1196,9 +1196,16 @@ mod tests {
         // the Markdown checks apply to plain files too
         assert_eq!(bytes(&on, b"a ![x](pic.png)"), Err("image_ref"));
         assert_eq!(bytes(&on, b"a ![x](data:image/png;base64,AA)"), Err("data_image"));
-        // a JSON scalar is no response: plain Markdown when switched on
-        assert_eq!(bytes(&on, b"42").map(|t| t.plain), Ok(true));
-        assert_eq!(bytes(&off, b"42"), Err("status"));
+        // valid JSON that is no object is evaluated as JSON either way, never as plain Markdown
+        for j in [b"42".as_slice(), b"null", b"true", b"[1, 2]", b"\"# text\""] {
+            assert_eq!(bytes(&on, j), Err("status"), "{}", String::from_utf8_lossy(j));
+            assert_eq!(bytes(&off, j), Err("status"));
+        }
+        // an empty or white-space-only file: not_json without the option, empty with it
+        for e in [b"".as_slice(), b" \n\t "] {
+            assert_eq!(bytes(&off, e), Err("not_json"));
+            assert_eq!(bytes(&on, e), Err("empty"));
+        }
         // a JSON response is still read as JSON when switched on
         let resp = json!({"document": {"md_content": "# From JSON", "filename": "a.pdf"}, "status": "success", "errors": []});
         let buf = serde_json::to_vec(&resp).unwrap();

@@ -145,7 +145,8 @@ The general rules above apply. `config_sha256` is computed the same way, **witho
 the directory `texts.attachments.dir`. Each regular file there is an attachment, the response of an
 attachment (`<name><response_suffix>` beside a file `<name>`), or an ignored derived file (a name
 ending in one of `ignore_suffixes`); directories and symbolic links are counted and never followed.
-A response is a JSON document; the pointers say where the Markdown and the outcome lie in it.
+A response is a JSON document (or, with `plain_markdown`, a plain Markdown file; see below); the
+pointers say where the Markdown and the outcome lie in it.
 
 | Key | Type | Required | Default | Validation |
 |---|---|---|---|---|
@@ -161,26 +162,42 @@ A response is a JSON document; the pointers say where the Markdown and the outco
 | `texts.attachments.ignore_suffixes` | list of strings | no | `[]` | ends of names of other derived files; counted per suffix, never read; not equal to `response_suffix` |
 | `texts.attachments.stages` | mapping | no | `{}` | media type (lower case, without parameters) → stage family of `dms:render`: `docling`, `ocr`, `convert`, `text`, or `none` (no text for that type). Without an entry, PDF and the Office Open XML formats (`.docx`, `.xlsx`, `.pptx` types) go to `docling` and every other type is counted as `stage_unsupported` |
 | `texts.attachments.max_response_bytes` | integer | no | `4194304` (4 MiB) | 1 to 16 MiB: larger response files are `too_large` |
-| `texts.attachments.plain_markdown` | boolean | no | `false` | when `true`, a response file that is not a JSON object is taken as plain Markdown as a whole (see below). Part of `config_sha256` only when `true` |
+| `texts.attachments.plain_markdown` | boolean | no | `false` | when `true`, a response file that does not parse as JSON is taken as plain Markdown as a whole (see below). Part of `config_sha256` only when `true` |
 
-A response is usable when it is JSON, the status and errors pointers (when set) say success, and the
-Markdown is not empty (also after reduction to plain text), holds no `data:` address and no image
-reference (`![`), and (with `filename_pointer`) names the attachment's file. Otherwise its reason is
-counted: `unreadable`, `too_large`, `not_json`, `not_utf8` (with `plain_markdown`), `status`,
-`errors`, `name_mismatch`, `empty`, `data_image`, `image_ref`; an attachment without a response counts as
-`no_response`.
+A response is usable when it is JSON (or, with `plain_markdown`, a plain Markdown file; see below),
+the status and errors pointers (when set) say success, and the Markdown is not empty (also after
+reduction to plain text), holds no `data:` address and no image reference (`![`), and (with
+`filename_pointer`) names the attachment's file. Otherwise its reason is counted: `unreadable`,
+`too_large`, `not_json`, `not_utf8` (with `plain_markdown`), `status`, `errors`, `name_mismatch`,
+`empty`, `data_image`, `image_ref`; an attachment without a response counts as `no_response`.
 
 Some converter runs write the plain Markdown output under the response file's name instead of the
 JSON answer. With `plain_markdown: true` such a file is taken: a response file that does not parse as
-JSON, or parses to something other than a JSON object, is read as UTF-8 and its whole content is the
-Markdown. A leading UTF-8 byte order mark is dropped first (a response with one is still read as
-JSON; a file holding only the mark is `empty`), and a file whose first character other than blanks is
-`{` but that does not parse (a truncated or garbled response) stays `not_json`. The status, errors and file name pointers do not apply to it; `tool` and `tool_version` are
-sent as for a JSON response; `max_response_bytes` and the Markdown checks above (`empty`,
-`data_image`, `image_ref`) apply. A file that is not valid UTF-8 is counted as `not_utf8`. A response
-that is a JSON object is evaluated as JSON as before. Without the key (or with `false`) a file that is
-not JSON stays `not_json`. The reports count the plain files separately (`attachments.usable_plain`,
-`texts.would_write_plain`).
+JSON is read as UTF-8 and its whole content is the Markdown. Valid JSON of any form (an object, but
+also `null`, a number, a string or a list) is evaluated as JSON exactly as without the option. A
+leading UTF-8 byte order mark is dropped first (a response with one is still read as JSON). A file
+whose first character other than white space is `{` but that does not parse (a truncated or garbled
+response) stays `not_json`. The status, errors and file name pointers do not apply to a plain file;
+`tool` and `tool_version` are sent as for a JSON response; `max_response_bytes` and the Markdown
+checks above (`empty`, `data_image`, `image_ref`) apply. A file that is not valid UTF-8 is counted as
+`not_utf8`. An empty file, or one that holds only white space or only the byte order mark, is
+`not_json` without the option and `empty` with it. Without the key (or with `false`) a file that is
+not JSON stays `not_json`. The reports count the plain files separately
+(`attachments.usable_plain`, `texts.would_write_plain`; both 0 without the option).
+
+With the option on, any response file that does not parse as JSON, is valid UTF-8 and does not
+begin with `{` is sent as a text when it passes the Markdown checks: an error page, a log or a stale file under the response's
+name as well as a real conversion. No status, errors or file name guard applies to it. Proceed
+like this:
+
+1. Run `mail texts simulate` without the option and read `attachments.unusable.not_json`: these
+   are the candidates.
+2. Switch the option on only for holdings whose plain files came from the converter.
+3. Run `mail texts simulate` again and compare `attachments.usable_plain` and
+   `texts.would_write_plain` with the count from step 1.
+
+Switching the key on or off changes `config_sha256`, so `mail texts apply` needs a fresh simulate
+report afterwards.
 
 Example for the JSON answer of docling-serve (`{document: {md_content, …}, status, errors, …}`), with
 the response stored as `<name>.md` beside each attachment and two other derived files:
