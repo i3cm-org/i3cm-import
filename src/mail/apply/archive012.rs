@@ -153,6 +153,7 @@ impl Run<'_> {
         if mail.stage != "imported" && mail.stage != "text" {
             return Ok(None);
         }
+        let begin = self.may_begin(it, &mail, begin);
         let Some(id) = mail.object_id.clone() else { return Ok(None) };
         let arc = self.core.state.get(&format!("{mail_key}|archive"))?;
         let open = match &arc {
@@ -199,6 +200,14 @@ impl Run<'_> {
     /// The mail was created by this run (not a mail known before).
     fn created_now(&self, it: &Item, mail: &Entry) -> bool {
         matches!(mail.import_result.as_deref(), Some("created" | "duplicate_elsewhere")) && it.status != Status::Known
+    }
+
+    /// Whether the step may start new uploads for this mail: under `--archive-only` (bounded by
+    /// the first-run rule), else only for a mail this run created. A mail booked `existing` (after
+    /// `mail.duplicate` or `integrity.not_unique`) is an earlier mail: it waits for
+    /// `--archive-only`.
+    fn may_begin(&self, it: &Item, mail: &Entry, begin: bool) -> bool {
+        begin && (self.opts.archive_only || self.created_now(it, mail))
     }
 
     /// A mail passed over: a ticket it holds is discarded (an orphan with its size), the entry goes
@@ -278,6 +287,7 @@ impl Run<'_> {
         if mail.stage != "imported" && mail.stage != "text" {
             return Ok(());
         }
+        let begin = self.may_begin(it, &mail, begin);
         let key = format!("{mail_key}|archive");
         let existing = self.core.state.get(&key)?;
         // outside --archive-only (and for mails this run did not import) only an entry that holds a
