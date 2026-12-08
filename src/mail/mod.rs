@@ -1211,6 +1211,10 @@ fn pending_lines(c: &Classified, state: &State, cfg: &MailConfig) -> Result<Vec<
         if !normal {
             continue;
         }
+        // a mail left out itself never reaches the archive step: its archive PDF waits with it
+        if matches!(it.status, Status::Skipped(_)) {
+            continue;
+        }
         if let Some((_, size)) = &it.archive
             && *size > crate::config::ARCHIVE_PDF_LIMIT
         {
