@@ -27,7 +27,8 @@ frozen only by a separate step; how and by whom is not settled.
 5. Answers that may mean "someone else stored it" are never repeated; the task is read again. Five
    lost races in a row end the step (a worker runs), three unreadable tasks in a row end it (a
    missing read profile); both end the run with exit code 1.
-6. The first run of `--archive-only` under this contract needs `--max-mails`.
+6. `--archive-only` under this contract needs `--max-mails` until a bounded `--archive-only` run
+   has stored an archive PDF; stores of a plain `mail apply` do not lift the bound.
 
 ## Alternatives considered
 

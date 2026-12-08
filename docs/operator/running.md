@@ -501,8 +501,9 @@ module that does not know the dry run or the operation answers the probe with `m
 mails only). The dry run needs neither `approval.freeze_stock` nor the owner's decision; its numbers
 are the basis of it.
 
-**First run.** A stored archive PDF is frozen and never replaced: until the first one was stored under
-this contract (`meta.archive_012_first_stored_at`), `mail apply --archive-only` needs `--max-mails`
+**First run.** A stored archive PDF is frozen and never replaced: until a bounded `--archive-only` run
+has stored one under this contract (`meta.archive_012_first_stored_at`; stores of a plain
+`mail apply` for the mails it imported do not count), `mail apply --archive-only` needs `--max-mails`
 greater than 0 (`apply.first_run_unbounded` at `archive`). Have the archive worker on the tenant
 stopped while archive PDFs are carried over.
 

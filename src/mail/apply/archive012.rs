@@ -22,8 +22,8 @@ pub(super) const PREFETCH: usize = 200;
 const UNREADABLE_IN_A_ROW: u32 = 3;
 /// Lost races in a row that end the archive step.
 const RACES_IN_A_ROW: u32 = 5;
-/// The `meta` entry set at the first `stored` under this contract (the first-run bound of
-/// `--archive-only` holds until then).
+/// The `meta` entry set at the first `stored` of an `--archive-only` run under this contract (the
+/// first-run bound of `--archive-only` holds until then; stores of a plain apply do not set it).
 pub(super) const FIRST_STORED: &str = "archive_012_first_stored_at";
 
 /// The reasons a mail is passed over; none is an end state: the next run looks at the mail again.
@@ -509,7 +509,8 @@ impl Run<'_> {
                             }
                             self.a12.race_row = 0;
                             self.a12.unreadable_row = 0;
-                            if self.core.state.meta_get(FIRST_STORED)?.is_none() {
+                            // only a store of a bounded --archive-only run lifts its first-run bound
+                            if self.opts.archive_only && self.core.state.meta_get(FIRST_STORED)?.is_none() {
                                 self.core.state.meta_set(FIRST_STORED, &self.core.now())?;
                             }
                             return Ok(());

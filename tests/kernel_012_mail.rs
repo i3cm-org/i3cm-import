@@ -1817,7 +1817,8 @@ fn a_plain_apply_does_not_start_archive_uploads_for_existing_mails() {
 }
 
 #[test]
-fn a_store_in_a_plain_apply_lifts_the_first_run_bound() {
+fn only_a_store_of_archive_only_lifts_the_first_run_bound() {
+    // a plain apply stores the PDF of a mail it created: the mark stays unset
     let h = k012();
     arc_config(&h, &line("INBOX", ""), "");
     let p = h.mail(&h.cur, "alice/INBOX/1", &eml("f1"), None);
@@ -1825,7 +1826,19 @@ fn a_store_in_a_plain_apply_lifts_the_first_run_bound() {
     approved(&h);
     assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
     assert_eq!(arc_report(&h)["stored"], 1);
+    assert!(h.state().meta_get("archive_012_first_stored_at").unwrap().is_none());
+    // --archive-only without --max-mails is still refused
+    let q = h.mail(&h.cur, "alice/INBOX/2", &eml("f2"), None);
+    let _ = q;
+    assert_eq!(arc_run(&h, None), 2);
+    assert!(h.err.text().contains("apply.first_run_unbounded"));
+    // a stock mail, frozen with a task, gets its PDF in a bounded --archive-only run: the mark is set
+    let s = stock(&h, 1);
+    let _ = s;
+    assert_eq!(arc_run(&h, Some(5)), 0, "{}", h.err.text());
+    assert!(arc_report(&h)["stored"].as_u64().unwrap() >= 1);
     assert!(h.state().meta_get("archive_012_first_stored_at").unwrap().is_some());
+    // now --archive-only runs without a bound
     assert_eq!(arc_run(&h, None), 0, "{}", h.err.text());
 }
 
