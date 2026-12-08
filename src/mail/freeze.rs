@@ -6,7 +6,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{Local, Remote};
-use crate::api::{Api, ApiError, Client, KernelApi, op_key};
+use crate::api::{ApiError, Client, op_key};
 use crate::common::{Env, stop};
 use crate::errors::Fail;
 use crate::log::rfc3339;
@@ -116,7 +116,6 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
     if !remote.found.has("mail", &["freezeStock"]) {
         return Err(Fail::new("archive.freeze_unsupported").at("freezeStock"));
     }
-    let api = KernelApi { c: client };
     let start = run_start(env);
     let tenant = &local.cfg.target.tenant;
     let mut sums = Sums::default();
@@ -127,14 +126,37 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
     let result = (|| -> Result<(), Fail> {
         while budget > 0 {
             let limit = if probe { 1 } else { PAGE.min(budget) };
-            // never repeated here, also not after `module.timeout`: every call is accounted for
-            let reply = match api.module_op_once(
-                "mail",
-                "freezeStock",
-                &body(after.as_deref(), limit, true),
-                &key(tenant, after.as_deref(), limit, &start, true),
-            ) {
+            // one request per page, never repeated (no repeat after a network error, 5xx, 408, 429,
+            // a busy code, `idempotency.in_progress` or `module.timeout`): every call is accounted for
+            let k = key(tenant, after.as_deref(), limit, &start, true);
+            let bytes = serde_json::to_vec(&body(after.as_deref(), limit, true)).unwrap_or_default();
+            let answer = client
+                .once(
+                    "POST",
+                    "/v1/modules/mail/ops/freezeStock",
+                    &[("Content-Type", "application/json"), ("Idempotency-Key", &k)],
+                    bytes,
+                    true,
+                )
+                .and_then(|r| {
+                    let replay = r.header("idempotent-replay").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                    let v = crate::api::parse(&r)?;
+                    if v.is_object() {
+                        Ok(crate::api::Reply { body: v, replay })
+                    } else {
+                        Err(ApiError::malformed())
+                    }
+                });
+            let reply = match answer {
                 Ok(r) => r,
+                // whether the call ran is unknown: stop, naming what it may have touched at most
+                Err(e)
+                    if !e.is("response.malformed") && e.status.is_none_or(|s| s >= 500 || s == 408 || s == 429)
+                        || matches!(e.class(), crate::api::Class::Transient | crate::api::Class::InProgress)
+                        || e.is("module.timeout") =>
+                {
+                    return Err(Fail::halt(&e.code(), e.status).at(format!("at most {limit} mails may have been frozen by this call")));
+                }
                 // the module does not know the dry run or the operation: nothing was frozen
                 Err(e) if probe && (e.is("mail.bad_params") || e.is("mail.unknown_operation") || e.is("module.unknown_operation")) => {
                     return Err(Fail::new("archive.freeze_unsupported").at("dryRun"));
