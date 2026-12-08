@@ -127,6 +127,7 @@ pub fn markdown(r: &Value) -> String {
         s.push_str("Duplicates not predicted (no key table given).\n\n");
     }
     for (title, key) in [
+        ("Not imported", "not_imported"),
         ("Errors", "errors"),
         ("Counts", "counts"),
         ("Texts", "texts"),

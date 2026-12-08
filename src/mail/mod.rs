@@ -1111,6 +1111,37 @@ pub(crate) fn classify(
 }
 
 /// The count report of `simulate` and `apply`.
+/// The mails left out because their original is larger than `limits.max_original_bytes`: never
+/// silent, listed by path hash and size.
+pub(crate) fn too_large_mails(c: &Classified, limit: u64) -> Value {
+    let list: Vec<Value> = c
+        .items
+        .iter()
+        .filter(|it| matches!(it.status, Status::Skipped("too_large")))
+        .map(|it| json!({"path_hash": it.path_hash, "size": it.size}))
+        .collect();
+    let bytes: u64 = list.iter().filter_map(|x| x["size"].as_u64()).sum();
+    json!({"count": list.len(), "bytes": bytes, "limit": limit, "entries": list})
+}
+
+/// One warning line per item left out, and the number of them.
+pub(crate) fn warn_not_imported(env: &Env, code: &str, list: &Value) -> u64 {
+    let entries = list["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    for e in entries {
+        env.log.event(
+            env.clock.now(),
+            "WARN",
+            "not_imported",
+            Event {
+                path_hash: e["path_hash"].as_str().or_else(|| e["mail"].as_str()),
+                code: Some(code),
+                ..Default::default()
+            },
+        );
+    }
+    entries.len() as u64
+}
+
 pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remote, c: &Classified, salt: &[u8], keys: Option<(&Keys, Option<&str>)>) -> Value {
     let prediction = keys.is_some();
     let cfg = &local.cfg;
@@ -1207,6 +1238,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         },
         "hashing": {"read": c.hashing.read, "cached": c.hashing.cached},
         "results": null,
+        "not_imported": json!({"mails_too_large": too_large_mails(c, cfg.limits.max_original_bytes)}),
         "entries": entries,
     });
     if cfg.source.archive_pdf.is_some() {
@@ -1374,6 +1406,8 @@ fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts
         keys.as_ref().map(|k| (k, opts.keys_label.as_deref())),
     );
     let errors = report["errors"].as_array().map(|a| a.len()).unwrap_or(0);
+    // content left out is never silent: a warning per mail, and the exit code 1
+    let left_out = warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"]);
     crate::report::write(&local.report_dir, "mail-simulate", env.clock.now(), &report)?;
     let (table, md) = mapping_table(env, local, &c, keys.is_some());
     crate::report::write_md(&local.report_dir, "mail-mapping", env.clock.now(), &table, &md)?;
@@ -1386,7 +1420,7 @@ fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts
             ..Default::default()
         },
     );
-    Ok(if errors > 0 { 1 } else { 0 })
+    Ok(if errors > 0 || left_out > 0 { 1 } else { 0 })
 }
 
 pub(crate) fn open_state(env: &Env, local: &Local) -> Result<State, Fail> {

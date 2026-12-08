@@ -453,7 +453,8 @@ fn case_43_walk() {
     // too large for the configured bound
     h.mail(&h.cur, "alice/INBOX/2026-01-08_big", &vec![b'x'; 2000], None);
     h.write(&h.yaml(MAP, "  max_original_bytes: 1000\n"));
-    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    // a mail left out is never silent: exit code 1
+    assert_eq!(h.simulate(), 1, "{}", h.err.text());
     let c = &h.latest("mail-simulate")["counts"];
     assert_eq!(c["seen"], 4, "{c}");
     assert_eq!(c["new"], 2);
@@ -463,6 +464,50 @@ fn case_43_walk() {
     );
     let rows = h.latest("mail-mapping")["rows"].as_array().unwrap().clone();
     assert!(rows.iter().all(|r| r["source"].as_str().unwrap().starts_with("current/")));
+}
+
+#[test]
+fn too_large_mails_are_listed_warned_and_end_with_one() {
+    let h = MH::new();
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_small", &eml("small"), None);
+    let big = h.cur.join("alice/INBOX/2026-01-02_big");
+    h.mail(&h.cur, "alice/INBOX/2026-01-02_big", &vec![b'x'; 2000], None);
+    h.write(&h.yaml(MAP, "  max_original_bytes: 1000\n"));
+    h.approve();
+    assert_eq!(h.simulate(), 1, "{}", h.err.text());
+    let r = h.latest("mail-simulate");
+    let n = &r["not_imported"]["mails_too_large"];
+    assert_eq!(n["count"], 1, "{n}");
+    assert_eq!(n["bytes"], 2000);
+    assert_eq!(n["limit"], 1000);
+    let ph = n["entries"][0]["path_hash"].as_str().unwrap().to_string();
+    assert_eq!(n["entries"][0]["size"], 2000);
+    let log = h.err.text();
+    assert!(log.contains(&format!("WARN not_imported path={ph} code=skipped.original_too_large")), "{log}");
+    assert!(!log.contains(big.to_str().unwrap()), "no path in the log");
+    let md = std::fs::read_dir(&h.report_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().starts_with("mail-simulate-") && e.file_name().to_string_lossy().ends_with(".md"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .unwrap();
+    assert!(md.contains("## Not imported") && md.contains(&ph), "{md}");
+    // apply still needs --accept-skips; it imports the rest and ends with 1 again
+    assert_eq!(h.apply_n(10), 2);
+    assert_eq!(
+        h.apply(ApplyOpts {
+            max_mails: Some(10),
+            accept_skips: true,
+            ..Default::default()
+        }),
+        1,
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.imports().len(), 1);
+    let r = h.latest("mail-apply");
+    assert_eq!(r["not_imported"]["mails_too_large"]["count"], 1);
+    assert_eq!(r["results"]["rejected"], json!({}));
 }
 
 // ---------------------------------------------------------------- 44, 45, 54
@@ -1185,6 +1230,33 @@ fn archive_pdfs_follow_their_mails() {
     assert_eq!(h.simulate(), 0);
     assert_eq!(h.apply(ApplyOpts::default()), 0, "{}", h.err.text());
     assert_eq!(h.stores().len(), 2);
+}
+
+#[test]
+fn too_large_archive_pdfs_are_listed_warned_and_end_with_one() {
+    let h = MH::new();
+    h.with_archive();
+    let a = eml("a");
+    let pa = h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a, None);
+    // a sparse file one byte over the bound
+    let f = std::fs::File::create(pa.parent().unwrap().join("copy.pdf")).unwrap();
+    f.set_len(i3cm_import::config::ARCHIVE_PDF_LIMIT + 1).unwrap();
+    assert_eq!(approved_run(&h, 10), 1, "{}", h.err.text());
+    assert!(h.stores().is_empty());
+    let r = h.latest("mail-apply");
+    assert_eq!(r["results"]["created"], 1);
+    let n = &r["not_imported"]["archive_pdfs_too_large"];
+    assert_eq!(n["count"], 1, "{n}");
+    assert_eq!(n["entries"][0]["size"], i3cm_import::config::ARCHIVE_PDF_LIMIT + 1);
+    let ph = n["entries"][0]["path_hash"].as_str().unwrap();
+    assert!(
+        h.err
+            .text()
+            .contains(&format!("WARN not_imported path={ph} code=skipped.archive_pdf_too_large")),
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(r["not_imported"]["mails_too_large"]["count"], 0);
 }
 
 #[test]

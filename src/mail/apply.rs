@@ -37,8 +37,17 @@ struct ArcResults {
     stored: u64,
     existing: u64,
     too_large: u64,
+    /// The archive PDFs left out as too large, by path hash of the mail and size.
+    too_large_list: Vec<Value>,
     missing: u64,
     no_id: u64,
+}
+
+impl ArcResults {
+    fn too_large(&mut self, path_hash: &str, size: u64) {
+        self.too_large += 1;
+        self.too_large_list.push(json!({"path_hash": path_hash, "size": size}));
+    }
 }
 
 struct Run<'a> {
@@ -341,6 +350,14 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             }
         }
     }
+    if at.is_some() {
+        let bytes: u64 = ar.too_large_list.iter().filter_map(|x| x["size"].as_u64()).sum();
+        report["not_imported"]["archive_pdfs_too_large"] =
+            json!({"count": ar.too_large, "bytes": bytes, "limit": ARCHIVE_PDF_LIMIT, "entries": &ar.too_large_list});
+    }
+    // content left out is never silent: a warning per mail or archive PDF, and the exit code 1
+    let mut left_out = crate::mail::warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"]);
+    left_out += crate::mail::warn_not_imported(env, "skipped.archive_pdf_too_large", &report["not_imported"]["archive_pdfs_too_large"]);
     if let Some(entries) = report["entries"].as_array_mut() {
         for (e, it) in entries.iter_mut().zip(&c.items) {
             if let Some(k) = it.state_key()
@@ -370,7 +387,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     // any stop of the archive step during the run, and any stop of freezeStock, ends the run with
     // 1: the step did not do all it could
     let arc_halted = (arc_stopped_code.is_some() && !arc_preset) || freeze_stopped;
-    Ok(exit.unwrap_or(if open_n + rejected_n > 0 || arc_halted { 1 } else { 0 }))
+    Ok(exit.unwrap_or(if open_n + rejected_n > 0 || arc_halted || left_out > 0 { 1 } else { 0 }))
 }
 
 impl Run<'_> {
@@ -619,7 +636,7 @@ impl Run<'_> {
             return Ok(());
         };
         if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large += 1;
+            self.ar.too_large(&it.path_hash, size);
             return Ok(());
         }
         let mut tally = crate::common::HashTally::default();
@@ -628,7 +645,7 @@ impl Run<'_> {
             return Ok(());
         };
         if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large += 1;
+            self.ar.too_large(&it.path_hash, size);
             return Ok(());
         }
         let mut e = match existing {

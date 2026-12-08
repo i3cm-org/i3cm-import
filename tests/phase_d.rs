@@ -661,6 +661,30 @@ fn example_config_has_attachment_texts() {
 }
 
 #[test]
+fn too_large_responses_are_listed_warned_and_end_with_one() {
+    let s = scene();
+    let h = &s.h;
+    let cfg = std::fs::read_to_string(&h.cfg).unwrap();
+    h.write(&format!("{cfg}    max_response_bytes: 1048576\n"));
+    let d1 = h.cur.join("alice/INBOX/2026-01-01_one");
+    h.file(&d1, "w.pdf", &att("w"));
+    h.file(&d1, "w.pdf.md", &vec![b' '; 1048577]);
+    assert_eq!(h.simulate(with_keys(&s.keys)), 1, "{}", h.err.text());
+    let r = h.latest("mail-texts-simulate");
+    assert_eq!(r["attachments"]["unusable"]["too_large"], 1);
+    let n = &r["not_imported"]["texts_too_large"];
+    assert_eq!(n["count"], 1, "{n}");
+    assert_eq!(n["limit"], 1048576);
+    assert_eq!(n["entries"][0]["sha256"], sha(&att("w")).as_str());
+    let ph = n["entries"][0]["mail"].as_str().unwrap();
+    assert!(
+        h.err.text().contains(&format!("WARN not_imported path={ph} code=skipped.text_too_large")),
+        "{}",
+        h.err.text()
+    );
+}
+
+#[test]
 fn plain_markdown_files_are_taken_when_switched_on() {
     let s = scene();
     let h = &s.h;

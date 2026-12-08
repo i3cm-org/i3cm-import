@@ -318,6 +318,24 @@ pub const CODES: &[Code] = &[
         remedy: "Clear up why the mails have no date lines (for example drafts, or a module version that drops every date); adjust limits.max_no_date.",
     },
     Code {
+        id: "skipped.original_too_large",
+        severity: Warning,
+        explanation: "The original of a mail is larger than limits.max_original_bytes: the mail is not imported. It is listed under not_imported.mails_too_large and the run ends with exit code 1.",
+        remedy: "Keep the mail; import it once the target takes originals of this size (raise limits.max_original_bytes up to what the target accepts), then run again.",
+    },
+    Code {
+        id: "skipped.archive_pdf_too_large",
+        severity: Warning,
+        explanation: "An archive PDF is larger than 16 MiB: it is not carried over. It is listed under not_imported.archive_pdfs_too_large and the run ends with exit code 1.",
+        remedy: "Keep the file; have the archive PDF made by the target's archive worker, or carry it over once the target takes files of this size.",
+    },
+    Code {
+        id: "skipped.text_too_large",
+        severity: Warning,
+        explanation: "A text response file is larger than texts.attachments.max_response_bytes: the text is not taken. It is listed under not_imported.texts_too_large and the run ends with exit code 1.",
+        remedy: "Raise texts.attachments.max_response_bytes (at most 16 MiB), or leave the text to the target's text drones.",
+    },
+    Code {
         id: "archive.task_unreadable",
         severity: Warning,
         explanation: "Three times in a row the archive task of a frozen mail could not be read: the archive step ends for this run (the run goes on and ends with exit code 1).",

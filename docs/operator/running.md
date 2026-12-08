@@ -33,7 +33,7 @@ a first run and [../agent-guide.md](../agent-guide.md) for the steps as a checkl
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Finished; nothing rejected or left open in this run. Also when a run limit was reached (`results.stopped` names it). | nothing, or run again for the rest |
-| 1 | Finished; at least one entry or text was rejected or left open in this run, or the archive step or the freezing of the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`); `simulate`: the report lists errors. | read the report and the log; rejected entries are tried again only with `--retry-rejected`, open ones by every run; for a stopped step the log line names the remedy |
+| 1 | Finished; at least one entry or text was rejected or left open in this run, or content was left out as too large (`not_imported`, also in `simulate`), or the archive step or the freezing of the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`); `simulate`: the report lists errors. | read the report and the log; rejected entries are tried again only with `--retry-rejected`, open ones by every run; for a stopped step the log line names the remedy |
 | 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. | fix the named cause (the log line carries the remedy) |
 | 3 | The run stopped; the state is valid. | fix the cause if one is named, then run again; the run continues where it ended |
 
@@ -41,6 +41,16 @@ Entries rejected by earlier runs and not tried again do not make a run end with 
 archive step that is known before it starts (a kernel older than 0.11.1, or a `mail` module without
 `storeArchivePdf`) is a warning with the code in `results.archive.stopped` and does not change the
 exit code; every stop during the run does.
+
+### Content left out is never silent
+
+A mail original over `limits.max_original_bytes`, an archive PDF over 16 MiB and a text response
+over `texts.attachments.max_response_bytes` are not imported. Each one gets a warning line
+`WARN not_imported path=<path hash> code=<code>` (`skipped.original_too_large`,
+`skipped.archive_pdf_too_large`, `skipped.text_too_large`), the report lists each one under
+`not_imported` (path hash, size, bound; for texts the attachment's SHA-256), the Markdown report
+shows that section first, and the command ends with exit code 1. This holds for every run in which
+such content is still left out, until the target takes it.
 
 ## Output and logs
 

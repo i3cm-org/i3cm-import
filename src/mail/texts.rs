@@ -366,6 +366,8 @@ struct Tally {
     /// Of `usable`: taken from plain Markdown files.
     usable_plain: u64,
     unusable: BTreeMap<String, u64>,
+    /// Responses left out as larger than `max_response_bytes`: mail path hash and attachment hash.
+    too_large_list: Vec<Value>,
     ignored: Vec<u64>,
     other_entries: u64,
     // target
@@ -852,7 +854,12 @@ fn plan(
                             t.usable += 1;
                             t.usable_plain += u64::from(x.plain);
                         }
-                        Err(reason) => bump(&mut t.unusable, reason),
+                        Err(reason) => {
+                            bump(&mut t.unusable, reason);
+                            if *reason == "too_large" {
+                                t.too_large_list.push(json!({"mail": it.path_hash, "sha256": sha}));
+                            }
+                        }
                     }
                     r
                 }
@@ -1112,6 +1119,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             "attachments": {"read": t.hashing.read, "cached": t.hashing.cached},
         },
         "results": null,
+        "not_imported": {"texts_too_large": {
+            "count": t.too_large_list.len(), "limit": tc.max_response_bytes, "entries": &t.too_large_list,
+        }},
     });
     if apply {
         let r = &w.r;
@@ -1124,6 +1134,8 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         });
     }
     let n_errors = report["errors"].as_array().map(Vec::len).unwrap_or(0);
+    // texts left out are never silent: a warning per attachment, and the exit code 1
+    let left_out = super::warn_not_imported(env, "skipped.text_too_large", &report["not_imported"]["texts_too_large"]);
     crate::report::write(&local.report_dir, if apply { APPLY } else { SIMULATE }, env.clock.now(), &report)?;
     env.log.event(
         env.clock.now(),
@@ -1139,9 +1151,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
     }
     if apply {
         let bad: u64 = w.r.rejected.values().sum::<u64>() + w.r.open.values().sum::<u64>();
-        return Ok(if bad > 0 { 1 } else { 0 });
+        return Ok(if bad > 0 || left_out > 0 { 1 } else { 0 });
     }
-    Ok(if n_errors > 0 { 1 } else { 0 })
+    Ok(if n_errors > 0 || left_out > 0 { 1 } else { 0 })
 }
 
 #[cfg(test)]

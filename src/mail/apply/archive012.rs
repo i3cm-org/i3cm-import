@@ -310,7 +310,7 @@ impl Run<'_> {
             return Ok(());
         };
         if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large += 1;
+            self.ar.too_large(&it.path_hash, size);
             return Ok(());
         }
         // trash, junk and drafts never freeze and never get a task: passed over without a call
@@ -323,7 +323,7 @@ impl Run<'_> {
             return Ok(());
         };
         if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large += 1;
+            self.ar.too_large(&it.path_hash, size);
             return Ok(());
         }
         // the entry is written only once it holds a ticket or reaches an end state: a mail passed

@@ -44,7 +44,8 @@ i3cm-import mail texts apply    --config FILE [--keys FILE] [--only ACCOUNT] [--
   them with `dms:import` and takes over usable texts with `dms:render` (`outcome: ok` only; `dms`
   0.4.x). The state (SQLite in `state_dir`) makes every run resumable.
 
-Exit codes: 0 done; 1 done with rejected or open entries, or the archive step or the freezing of
+Exit codes: 0 done; 1 done with rejected or open entries, or content left out as too large
+(`not_imported`, never silent), or the archive step or the freezing of
 the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`);
 2 configuration, overlap, precondition or check failed (nothing written to the target); 3 stopped
 (the state is valid; run again).
