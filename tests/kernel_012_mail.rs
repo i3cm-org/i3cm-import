@@ -1778,3 +1778,185 @@ fn upgrade_pending_stops_the_mail_import() {
         assert_eq!(h.imports().len(), 1);
     }
 }
+
+// ================================================================ review round 2
+
+#[test]
+fn a_plain_apply_does_not_start_archive_uploads_for_existing_mails() {
+    // the mails exist in the mailbox already (frozen, with a task): the import answers mail.duplicate
+    let h = k012();
+    arc_config(&h, &line("INBOX", ""), "");
+    for i in 0..3 {
+        let d = eml(&format!("dup{i}"));
+        let p = h.mail(&h.cur, &format!("alice/INBOX/{i}"), &d, None);
+        put_pdf(&p, &format!("dup{i}"));
+        let id = format!("00000000-0000-4000-9000-0000000ee00{i}");
+        h.mock.add_mail(&id, ROOM_A, Some(&i3cm_import::transport::mock::fake_mail_key(&d)));
+        h.mock.set_frozen(&id, true, None);
+        h.mock.add_task(&id, "open");
+    }
+    approved(&h);
+    h.mock.clear_log();
+    assert_eq!(
+        h.apply(ApplyOpts {
+            upload_all: true,
+            max_mails: Some(10),
+            ..Default::default()
+        }),
+        0,
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.latest("mail-apply")["results"]["existing"], 3);
+    assert!(stores(&h).is_empty() && pdf_uploads(&h) == 0, "earlier mails wait for --archive-only");
+    // --archive-only carries them over
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["stored"], 3);
+}
+
+#[test]
+fn a_store_in_a_plain_apply_lifts_the_first_run_bound() {
+    let h = k012();
+    arc_config(&h, &line("INBOX", ""), "");
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("f1"), None);
+    put_pdf(&p, "f1");
+    approved(&h);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["stored"], 1);
+    assert!(h.state().meta_get("archive_012_first_stored_at").unwrap().is_some());
+    assert_eq!(arc_run(&h, None), 0, "{}", h.err.text());
+}
+
+#[test]
+fn the_preview_never_repeats_a_call() {
+    for answer in [
+        Action::Respond(err(503, "tenant.busy")),
+        Action::Respond(err(502, "http.502")),
+        Action::Network,
+        Action::Respond(err(409, "idempotency.in_progress")),
+        Action::Respond(err(504, "module.timeout")),
+    ] {
+        let h = preview_scene(10);
+        h.mock.rule(Rule::new(
+            "POST",
+            "/v1/modules/mail/ops/freezeStock",
+            vec![answer.clone(), answer.clone(), answer],
+        ));
+        assert_eq!(preview(&h, Some(50)), 3);
+        assert_eq!(freezes(&h).len(), 1, "exactly one request");
+        assert!(h.err.text().contains("at most 1 mails"), "{}", h.err.text());
+    }
+}
+
+#[test]
+fn preset_stops_keep_the_exit_code() {
+    // kernel 0.11.0 with a mail module without storeArchivePdf: known before the step starts
+    let h = MH::new();
+    if let Some(list) = h.mock.fake.borrow_mut().modules.as_array_mut() {
+        for m in list {
+            if m["name"] == "mail" {
+                m["operations"] = json!(["import"]);
+            }
+        }
+    }
+    let y = h.yaml(&line("INBOX", ""), "").replace(
+        "  received_at_pointers: [/received]",
+        "  received_at_pointers: [/received]\n  archive_pdf: archive.pdf",
+    );
+    h.write(&y);
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("p1"), None);
+    put_pdf(&p, "p1");
+    approved(&h);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    assert!(h.err.text().contains("WARN archive_stopped code=module.unknown_operation"));
+    assert_eq!(arc_report(&h)["stopped"], "module.unknown_operation");
+}
+
+#[test]
+fn entries_holding_a_ticket_are_carried_on_outside_archive_only() {
+    let h = k012();
+    let s = stock(&h, 2);
+    // entry 0: a ticket uploaded by an interrupted run; entry 1: an upload of the old path
+    let pdf0 = apdf(&s[0].2);
+    {
+        let mut f = h.mock.fake.borrow_mut();
+        f.tickets.insert("tk_kept".into(), (sha(&pdf0), pdf0.len(), false));
+        f.ticket_data.insert("tk_kept".into(), pdf0.clone());
+    }
+    let st = h.state();
+    for (i, (stage, id)) in [("uploaded", "tk_kept"), ("seen", "upl_0042")].iter().enumerate() {
+        let path = s[i].1.parent().unwrap().join("archive.pdf");
+        let data = std::fs::read(&path).unwrap();
+        st.put(&i3cm_import::state::Entry {
+            key: format!("{}|{MB_A}|archive", sha(&s[i].0)),
+            path: path.to_string_lossy().into_owned(),
+            path_hash: "x".into(),
+            size: data.len() as u64,
+            sha256: sha(&data),
+            stage: stage.to_string(),
+            upload_id: Some(id.to_string()),
+            upload_key: Some("k".into()),
+            uploaded_at: Some("2026-01-31T09:59:00Z".into()),
+            updated_at: "2026-01-31T09:59:00Z".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    drop(st);
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    h.mock.clear_log();
+    assert_eq!(h.apply(ApplyOpts::default()), 0, "{}", h.err.text());
+    let st = stores(&h);
+    assert_eq!(st.len(), 1, "only the entry holding a ticket is carried on");
+    assert_eq!(st[0]["upload"], "tk_kept");
+    assert_eq!(pdf_uploads(&h), 0);
+    // the old upload was dropped without a request, and the mail waits for --archive-only
+    assert!(h.log().iter().all(|l| !l.path.contains("upl_0042")));
+    let e1 = arc_entry(&h, &s[1].0).unwrap();
+    assert!(e1.upload_id.is_none() && e1.stage == "seen");
+}
+
+#[test]
+fn the_random_part_of_the_freeze_key_differs_between_runs() {
+    let (h, _) = freeze_scene(1);
+    tenant_mails(&h, 5);
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        h.mock.clear_log();
+        assert_eq!(h.apply(freeze_opts(Some(100), Some(10))), 0, "{}", h.err.text());
+        let f = freezes(&h);
+        assert!(f[0].json().get("after").is_none(), "each run starts at the beginning");
+        keys.push(f[0].header("idempotency-key").unwrap().to_string());
+    }
+    assert_ne!(keys[0], keys[1], "same clock, same after and limit, other key");
+}
+
+#[test]
+fn rooms_null_in_mail_objects_is_malformed() {
+    let h = k012();
+    config(&h, &line("INBOX", ""), "");
+    let d = eml("n1");
+    let p = h.mail(&h.cur, "alice/INBOX/1", &d, None);
+    h.mock.add_mail(
+        "00000000-0000-4000-9000-00000000e0f1",
+        ROOM_A,
+        Some(&i3cm_import::transport::mock::fake_mail_key(&d)),
+    );
+    h.mock.fake.borrow_mut().objects.get_mut("00000000-0000-4000-9000-00000000e0f1").unwrap()["rooms"] = Value::Null;
+    let keys = h.keys(&[&p]);
+    h.approve();
+    assert_eq!(h.simulate_keys(&keys, None), 1);
+    let errs = h.latest("mail-simulate")["errors"].clone();
+    assert!(errs.as_array().unwrap().iter().any(|e| e["code"] == "snapshot.malformed"), "{errs}");
+
+    // the room of a mailbox: rooms null stops the check
+    let h = k012();
+    config(&h, &line("INBOX", ""), "");
+    h.mail(&h.cur, "alice/INBOX/1", &eml("n2"), None);
+    set_rooms(&h, MB_A, Value::Null);
+    assert_eq!(h.check(), 3);
+    assert!(h.err.text().contains("response.malformed"));
+}
