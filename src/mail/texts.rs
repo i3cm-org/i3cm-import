@@ -767,6 +767,8 @@ fn plan(
     let mut done_targets: HashSet<String> = HashSet::new();
     // documents decided with a usable response (also when visited again)
     let mut decided: HashSet<String> = HashSet::new();
+    // documents listed as left out (once each, also when visited again)
+    let mut listed: HashSet<String> = HashSet::new();
     for it in &c.items {
         if pending.is_some_and(|p| !p.contains(&it.path_hash)) {
             continue;
@@ -860,13 +862,7 @@ fn plan(
                             t.usable += 1;
                             t.usable_plain += u64::from(x.plain);
                         }
-                        Err(reason) => {
-                            bump(&mut t.unusable, reason);
-                            if *reason == "too_large" {
-                                t.too_large_list.push(json!({"mail": it.path_hash, "sha256": sha}));
-                                t.pending.push(json!({"kind": "text_too_large", "mail": it.path_hash, "sha256": sha}));
-                            }
-                        }
+                        Err(reason) => bump(&mut t.unusable, reason),
                     }
                     r
                 }
@@ -926,6 +922,11 @@ fn plan(
                 Ok(x) => x,
                 Err(reason) => {
                     bump(&mut t.no_text, reason);
+                    // left out although the document has no text: never silent
+                    if *reason == "too_large" && listed.insert(doc.id.clone()) {
+                        t.too_large_list.push(json!({"mail": it.path_hash, "sha256": sha}));
+                        t.pending.push(json!({"kind": "text_too_large", "mail": it.path_hash, "sha256": sha}));
+                    }
                     continue;
                 }
             };
@@ -971,6 +972,11 @@ fn plan(
 }
 
 pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &TextsOpts, apply: bool) -> Result<i32, Fail> {
+    // read before any request: a malformed list stops at once
+    let pending = match &opts.pending {
+        Some(p) => Some(super::load_pending(p, super::PENDING_TEXTS)?),
+        None => None,
+    };
     let tc = local.cfg.texts.as_ref().ok_or_else(|| Fail::new("config.invalid").at("texts.attachments"))?;
     if !remote.found.has("dms", &["render"]) {
         return Err(Fail::new("target.module_missing").at("dms"));
@@ -1003,10 +1009,6 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
     let mut t = Tally {
         ignored: vec![0; tc.ignore_suffixes.len()],
         ..Default::default()
-    };
-    let pending = match &opts.pending {
-        Some(p) => Some(super::load_pending(p)?),
-        None => None,
     };
     // a pending list: only its mails, and rejected texts among them are sent again
     let retry_rejected = opts.retry_rejected || pending.is_some();

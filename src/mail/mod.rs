@@ -367,11 +367,20 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
             if o.archive_only && local.cfg.source.archive_pdf.is_none() {
                 return Err(Fail::new("config.invalid").at("source.archive_pdf"));
             }
+            // a pending list is read before any request: a malformed one stops at once
+            if let Some(p) = &o.pending {
+                load_pending(p, PENDING_MAIL)?;
+            }
             approval(&local)?;
         }
         Command::TextsSimulate(_) | Command::TextsApply(_) => {
             if local.cfg.texts.is_none() {
                 return Err(Fail::new("config.invalid").at("texts.attachments"));
+            }
+            if let Command::TextsApply(o) = cmd
+                && let Some(p) = &o.pending
+            {
+                load_pending(p, PENDING_TEXTS)?;
             }
             if matches!(cmd, Command::TextsApply(_)) {
                 approval(&local)?;
@@ -1119,6 +1128,21 @@ pub(crate) fn classify(
 /// The count report of `simulate` and `apply`.
 /// The mails left out because their original is larger than `limits.max_original_bytes`: never
 /// silent, listed by path hash and size.
+/// The archive PDFs left out because they are larger than 16 MiB: in folders that get archive PDFs
+/// (not trash, junk, drafts), for mails not left out themselves; listed by path hash and size.
+pub(crate) fn too_large_archive_pdfs(c: &Classified, cfg: &MailConfig) -> Value {
+    let list: Vec<Value> = c
+        .items
+        .iter()
+        .filter(|it| cfg.map[it.line].kind == "normal" && !matches!(it.status, Status::Skipped(_)))
+        .filter_map(|it| it.archive.as_ref().map(|(_, size)| (it, *size)))
+        .filter(|(_, size)| *size > crate::config::ARCHIVE_PDF_LIMIT)
+        .map(|(it, size)| json!({"path_hash": it.path_hash, "size": size}))
+        .collect();
+    let bytes: u64 = list.iter().filter_map(|x| x["size"].as_u64()).sum();
+    json!({"count": list.len(), "bytes": bytes, "limit": crate::config::ARCHIVE_PDF_LIMIT, "entries": list})
+}
+
 pub(crate) fn too_large_mails(c: &Classified, limit: u64) -> Value {
     let list: Vec<Value> = c
         .items
@@ -1130,9 +1154,15 @@ pub(crate) fn too_large_mails(c: &Classified, limit: u64) -> Value {
     json!({"count": list.len(), "bytes": bytes, "limit": limit, "entries": list})
 }
 
+/// The kinds of a pending list of `mail apply`.
+pub(crate) const PENDING_MAIL: &str = "mail_|archive_pdf_";
+/// The kinds of a pending list of `mail texts apply`.
+pub(crate) const PENDING_TEXTS: &str = "text_";
+
 /// Reads a pending list (JSON Lines): the path hashes of its mails (`path_hash`, or `mail` for
-/// texts). A line that is no JSON object with one of them is `config.invalid` at `--pending`.
-pub(crate) fn load_pending(path: &Path) -> Result<HashSet<String>, Fail> {
+/// texts). A line that is no JSON object with one of them, or whose `kind` does not start with one
+/// of `kinds` (separated by `|`), is `config.invalid` at `--pending`.
+pub(crate) fn load_pending(path: &Path, kinds: &str) -> Result<HashSet<String>, Fail> {
     let text = std::fs::read_to_string(path).map_err(|_| Fail::new("config.invalid").at("--pending"))?;
     let mut set = HashSet::new();
     for (i, line) in text.lines().enumerate() {
@@ -1140,6 +1170,14 @@ pub(crate) fn load_pending(path: &Path) -> Result<HashSet<String>, Fail> {
             continue;
         }
         let v: Value = serde_json::from_str(line).map_err(|_| Fail::new("config.invalid").at(format!("--pending line {}", i + 1)))?;
+        // a list of the other command (texts against mails or back) is refused
+        let kind_ok = v
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| kinds.split('|').any(|p| k.starts_with(p)));
+        if !kind_ok {
+            return Err(Fail::new("config.invalid").at(format!("--pending line {}", i + 1)));
+        }
         let ph = v
             .get("path_hash")
             .or_else(|| v.get("mail"))
@@ -1152,7 +1190,7 @@ pub(crate) fn load_pending(path: &Path) -> Result<HashSet<String>, Fail> {
 
 /// The pending list of a mail walk: every mail and archive PDF still left out or rejected, one
 /// JSON object per line (hashes, sizes and error codes only).
-fn pending_lines(c: &Classified, state: &State) -> Result<Vec<Value>, Fail> {
+fn pending_lines(c: &Classified, state: &State, cfg: &MailConfig) -> Result<Vec<Value>, Fail> {
     let mut out = Vec::new();
     for it in &c.items {
         match &it.status {
@@ -1167,6 +1205,11 @@ fn pending_lines(c: &Classified, state: &State) -> Result<Vec<Value>, Fail> {
                 out.push(json!({"kind": "mail_rejected", "path_hash": it.path_hash, "sha256": it.sha, "error_id": error_id, "line": it.line + 1}));
             }
             _ => {}
+        }
+        // trash, junk and drafts never get an archive PDF: nothing is pending there
+        let normal = cfg.map[it.line].kind == "normal";
+        if !normal {
+            continue;
         }
         if let Some((_, size)) = &it.archive
             && *size > crate::config::ARCHIVE_PDF_LIMIT
@@ -1310,6 +1353,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "entries": entries,
     });
     if cfg.source.archive_pdf.is_some() {
+        r["not_imported"]["archive_pdfs_too_large"] = too_large_archive_pdfs(c, cfg);
         let a = &c.archive;
         r["archive_pdf"] =
             json!({"present": a.present, "bytes": a.bytes, "missing": a.missing, "too_large": a.too_large, "excluded_folder": a.excluded_folder});
@@ -1475,9 +1519,10 @@ fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts
     );
     let errors = report["errors"].as_array().map(|a| a.len()).unwrap_or(0);
     // content left out is never silent: a warning per mail, and the exit code 1
-    let left_out = warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"]);
+    let left_out = warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"])
+        + warn_not_imported(env, "skipped.archive_pdf_too_large", &report["not_imported"]["archive_pdfs_too_large"]);
     // everything still pending, over all runs, for a later `apply --pending`
-    let pending = pending_lines(&c, &state)?;
+    let pending = pending_lines(&c, &state, &local.cfg)?;
     let mut report = report;
     report["pending"] = pending_counts(&pending);
     crate::report::write_lines(&local.report_dir, "mail-pending", env.clock.now(), &pending)?;

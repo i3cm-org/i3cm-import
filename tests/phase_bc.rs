@@ -974,11 +974,21 @@ fn pending_list_names_all_left_out_and_apply_pending_takes_only_them() {
     assert_eq!(h.imports().len(), 3);
     assert_eq!(h.entry(&a, MB_A).import_result.as_deref(), Some("created"));
     assert_eq!(h.latest("mail-apply")["results"]["pending"], true);
+    // a list of the texts command is refused
+    std::fs::write(&file, br#"{"kind":"text_rejected","mail":"x","sha256":"y"}"#).unwrap();
+    assert_eq!(
+        h.apply(ApplyOpts {
+            pending: Some(file.clone()),
+            ..skips.clone()
+        }),
+        2
+    );
     // a malformed list stops before any request
     std::fs::write(&file, b"not json\n").unwrap();
     h.mock.clear_log();
     assert_eq!(h.apply(ApplyOpts { pending: Some(file), ..skips }), 2);
     assert!(h.err.text().contains("config.invalid"));
+    assert!(h.log().is_empty(), "no request before the list is read");
 }
 
 // ---------------------------------------------------------------- 58
@@ -1301,10 +1311,19 @@ fn too_large_archive_pdfs_are_listed_warned_and_end_with_one() {
     // a sparse file one byte over the bound
     let f = std::fs::File::create(pa.parent().unwrap().join("copy.pdf")).unwrap();
     f.set_len(i3cm_import::config::ARCHIVE_PDF_LIMIT + 1).unwrap();
-    assert_eq!(approved_run(&h, 10), 1, "{}", h.err.text());
+    // the same big file in the trash: never carried, so not left out
+    let pt = h.mail(&h.cur, "alice/Trash/2026-01-02_t", &eml("t"), None);
+    let f = std::fs::File::create(pt.parent().unwrap().join("copy.pdf")).unwrap();
+    f.set_len(i3cm_import::config::ARCHIVE_PDF_LIMIT + 1).unwrap();
+    h.approve();
+    // simulate already names it: warning, list, exit 1
+    assert_eq!(h.simulate(), 1, "{}", h.err.text());
+    let s = h.latest("mail-simulate");
+    assert_eq!(s["not_imported"]["archive_pdfs_too_large"]["count"], 1, "{}", s["not_imported"]);
+    assert_eq!(s["pending"]["archive_pdf_too_large"], 1, "{}", s["pending"]);
+    assert_eq!(h.apply_n(10), 1, "{}", h.err.text());
     assert!(h.stores().is_empty());
     let r = h.latest("mail-apply");
-    assert_eq!(r["results"]["created"], 1);
     let n = &r["not_imported"]["archive_pdfs_too_large"];
     assert_eq!(n["count"], 1, "{n}");
     assert_eq!(n["entries"][0]["size"], i3cm_import::config::ARCHIVE_PDF_LIMIT + 1);

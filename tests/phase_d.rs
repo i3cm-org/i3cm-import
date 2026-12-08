@@ -676,12 +676,41 @@ fn too_large_responses_are_listed_warned_and_end_with_one() {
     assert_eq!(n["count"], 1, "{n}");
     assert_eq!(n["limit"], 1048576);
     assert_eq!(n["entries"][0]["sha256"], sha(&att("w")).as_str());
-    let ph = n["entries"][0]["mail"].as_str().unwrap();
+    let ph = n["entries"][0]["mail"].as_str().unwrap().to_string();
     assert!(
         h.err.text().contains(&format!("WARN not_imported path={ph} code=skipped.text_too_large")),
         "{}",
         h.err.text()
     );
+    assert_eq!(r["pending"]["text_too_large"], 1);
+    // a malformed pending list stops before any request
+    let list = h.root.join("pending.jsonl");
+    std::fs::write(&list, b"{}\n").unwrap();
+    h.mock.clear_log();
+    assert_eq!(
+        h.apply(TextsOpts {
+            pending: Some(list),
+            max_docs: Some(10),
+            ..with_keys(&s.keys)
+        }),
+        2
+    );
+    assert!(h.err.text().contains("config.invalid"));
+    assert!(h.mock.requests().is_empty(), "no request before the list is read");
+}
+
+#[test]
+fn too_large_response_of_a_document_with_text_is_not_listed() {
+    let s = scene();
+    let h = &s.h;
+    let cfg = std::fs::read_to_string(&h.cfg).unwrap();
+    h.write(&format!("{cfg}    max_response_bytes: 1048576\n"));
+    // e.pdf: its document already has a text in the target
+    let d1 = h.cur.join("alice/INBOX/2026-01-01_one");
+    h.file(&d1, "e.pdf.md", &vec![b' '; 1048577]);
+    assert_eq!(h.simulate(with_keys(&s.keys)), 0, "{}", h.err.text());
+    let r = h.latest("mail-texts-simulate");
+    assert_eq!(r["not_imported"]["texts_too_large"]["count"], 0);
 }
 
 #[test]

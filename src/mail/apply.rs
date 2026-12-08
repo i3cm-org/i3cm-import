@@ -37,17 +37,8 @@ struct ArcResults {
     stored: u64,
     existing: u64,
     too_large: u64,
-    /// The archive PDFs left out as too large, by path hash of the mail and size.
-    too_large_list: Vec<Value>,
     missing: u64,
     no_id: u64,
-}
-
-impl ArcResults {
-    fn too_large(&mut self, path_hash: &str, size: u64) {
-        self.too_large += 1;
-        self.too_large_list.push(json!({"path_hash": path_hash, "size": size}));
-    }
 }
 
 struct Run<'a> {
@@ -95,7 +86,7 @@ fn work(c: &Classified, opts: &ApplyOpts) -> Vec<usize> {
 pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &ApplyOpts) -> Result<i32, Fail> {
     // a pending list: only its mails, and rejected ones among them are tried again
     let pending = match &opts.pending {
-        Some(p) => Some(super::load_pending(p)?),
+        Some(p) => Some(super::load_pending(p, super::PENDING_MAIL)?),
         None => None,
     };
     let with_retry;
@@ -371,11 +362,6 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
                 x["freeze_stock"] = f.json();
             }
         }
-    }
-    if at.is_some() {
-        let bytes: u64 = ar.too_large_list.iter().filter_map(|x| x["size"].as_u64()).sum();
-        report["not_imported"]["archive_pdfs_too_large"] =
-            json!({"count": ar.too_large, "bytes": bytes, "limit": ARCHIVE_PDF_LIMIT, "entries": &ar.too_large_list});
     }
     // content left out is never silent: a warning per mail or archive PDF, and the exit code 1
     let mut left_out = crate::mail::warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"]);
@@ -658,7 +644,7 @@ impl Run<'_> {
             return Ok(());
         };
         if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large(&it.path_hash, size);
+            self.ar.too_large += 1;
             return Ok(());
         }
         let mut tally = crate::common::HashTally::default();
@@ -667,7 +653,7 @@ impl Run<'_> {
             return Ok(());
         };
         if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large(&it.path_hash, size);
+            self.ar.too_large += 1;
             return Ok(());
         }
         let mut e = match existing {

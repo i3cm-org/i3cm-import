@@ -50,7 +50,11 @@ over `texts.attachments.max_response_bytes` are not imported. Each one gets a wa
 `skipped.archive_pdf_too_large`, `skipped.text_too_large`), the report lists each one under
 `not_imported` (path hash, size, bound; for texts the attachment's SHA-256), the Markdown report
 shows that section first, and the command ends with exit code 1. This holds for every run in which
-such content is still left out, until the target takes it.
+such content is still left out, until the target takes it. The lists cover the whole walk, also
+with `--only` or `--pending`. Archive PDFs count only in folders that get them (not trash, junk,
+drafts) and only for mails that are not left out themselves. A text counts only when its
+attachment document is already in the target and has no text yet; texts of mails not imported yet
+show up once the mail is in the target.
 
 ### Pending lists and `--pending`
 
@@ -67,7 +71,11 @@ archive PDFs or attachment texts) named in the list; rejected ones among them ar
 without `--retry-rejected`. All other rules hold (approval, a fresh simulate report, run limits,
 `--accept-skips`); the drift rule does not apply to such a run. Content that is still too large for
 the target stays left out, with its warning and exit code 1, until the target takes it.
-`--pending` cannot be combined with `--freeze-stock`.
+`--pending` cannot be combined with `--freeze-stock`. A list is read before any request; a line
+that is no JSON object, has no path hash, or whose `kind` belongs to the other command
+(`mail_*`/`archive_pdf_*` for `mail apply`, `text_*` for `mail texts apply`) ends the command
+with `config.invalid` (exit code 2). Rejected archive PDFs (`archive_pdf_rejected`) are tried
+again only together with `--archive-only`.
 
 ## Output and logs
 
