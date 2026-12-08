@@ -689,7 +689,7 @@ fn case_112_135_read_ahead() {
         .as_object_mut()
         .unwrap()
         .remove("frozen");
-    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_run(&h, Some(10)), 1, "a stopped archive step ends the run with 1");
     assert_eq!(arc_report(&h)["stopped"], "response.malformed");
     assert!(stores(&h).is_empty());
 
@@ -1401,7 +1401,7 @@ fn case_121_freeze_errors() {
         "/v1/modules/mail/ops/freezeStock",
         vec![Action::Respond(err(403, "rights.denied"))],
     ));
-    assert_eq!(freeze_run(&h, Some(500), Some(10)), 0, "{}", h.err.text());
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 1, "a stopped freeze ends the run with 1");
     assert_eq!(freezes(&h).len(), 1);
     assert_eq!(freeze_report(&h)["stopped"], "rights.denied");
     assert_eq!(arc_report(&h)["stored"], 1);
@@ -1428,7 +1428,7 @@ fn case_121_freeze_errors() {
     h.state().meta_set("freeze_stock_after", "00000000-0000-4000-a000-000000000010").unwrap();
     let t = || Action::Respond(err(504, "module.timeout"));
     h.mock.rule(Rule::new("POST", "/v1/modules/mail/ops/freezeStock", vec![t(), t()]));
-    assert_eq!(freeze_run(&h, Some(500), Some(10)), 0, "{}", h.err.text());
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 1);
     assert_eq!(limits(&h), [100, 50]);
     let r = freeze_report(&h);
     assert_eq!((r["timeouts"].clone(), r["stopped"].clone()), (json!(2), json!("module.timeout")));
@@ -1445,7 +1445,7 @@ fn case_121_freeze_errors() {
         "/v1/modules/mail/ops/freezeStock",
         vec![Action::Respond(err(409, "idempotency.conflict"))],
     ));
-    assert_eq!(freeze_run(&h, Some(500), Some(10)), 0, "{}", h.err.text());
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 1);
     assert_eq!(freezes(&h).len(), 1);
     assert_eq!(freeze_report(&h)["stopped"], "idempotency.conflict");
     assert!(h.state().meta_get("freeze_stock_after").unwrap().is_none());
@@ -1595,4 +1595,186 @@ fn case_134_freeze_preview() {
         2
     );
     assert!(h.err.text().contains("config.invalid"));
+}
+
+// ================================================================ review fixes
+
+#[test]
+fn archive_only_before_freezing_leaves_nothing_for_a_plain_apply() {
+    // --archive-only on a holding that is not frozen yet: every mail passed over, no entry kept
+    let h = k012();
+    let s = stock_unfrozen(&h, 3);
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["skipped"]["not_frozen"], 3);
+    for m in &s {
+        assert!(arc_entry(&h, &m.0).is_none(), "a passed-over mail leaves no entry");
+    }
+    // the holding is frozen meanwhile, with tasks
+    for m in &s {
+        h.mock.set_frozen(&m.2, true, None);
+        h.mock.add_task(&m.2, "open");
+    }
+    // a plain mail apply (no new mails, no bound) carries nothing over
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    h.mock.clear_log();
+    assert_eq!(h.apply(ApplyOpts::default()), 0, "{}", h.err.text());
+    assert!(stores(&h).is_empty() && pdf_uploads(&h) == 0);
+    // --archive-only with its first-run bound does
+    assert_eq!(arc_run(&h, None), 2);
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["stored"], 3);
+}
+
+#[test]
+fn a_mail_without_task_counts_as_no_task_before_its_variant() {
+    let h = k012();
+    let s = stock(&h, 1);
+    let st = h.state();
+    let mut e = st.get(&format!("{}|{MB_A}", sha(&s[0].0))).unwrap().unwrap();
+    e.import_result = Some("existing".into());
+    st.put(&e).unwrap();
+    drop(st);
+    h.mock.fake.borrow_mut().objects.get_mut(&s[0].2).unwrap()["content"]["sha256"] = json!("ab".repeat(32));
+    drop_task(&h, &s[0].2);
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let r = arc_report(&h);
+    assert_eq!((r["skipped"]["no_task"].clone(), r["skipped"]["other_variant"].clone()), (json!(1), json!(0)));
+}
+
+#[test]
+fn freeze_stock_refuses_only() {
+    let (h, _) = freeze_scene(1);
+    h.mock.clear_log();
+    let code = h.apply(ApplyOpts {
+        only: Some("alice".into()),
+        ..freeze_opts(Some(10), Some(5))
+    });
+    assert_eq!(code, 2);
+    assert!(h.err.text().contains("config.invalid") && h.err.text().contains("--only"));
+    assert!(h.log().is_empty(), "no request");
+}
+
+#[test]
+fn a_stopped_freeze_keeps_the_cursor_and_ends_with_1() {
+    let (h, _) = freeze_scene(1);
+    tenant_mails(&h, 10);
+    h.state().meta_set("freeze_stock_after", "00000000-0000-4000-a000-000000000003").unwrap();
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(err(403, "rights.denied"))],
+    ));
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 1);
+    assert_eq!(freeze_report(&h)["stopped"], "rights.denied");
+    assert_eq!(
+        h.state().meta_get("freeze_stock_after").unwrap().as_deref(),
+        Some("00000000-0000-4000-a000-000000000003")
+    );
+
+    // idempotency.in_progress: repeated with the same key, then no further call
+    let (h, _) = freeze_scene(1);
+    tenant_mails(&h, 10);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        (0..6).map(|_| Action::Respond(err(409, "idempotency.in_progress"))).collect(),
+    ));
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 1);
+    let f = freezes(&h);
+    assert_eq!(f.len(), 6, "the first call and five repeats");
+    assert!(f.iter().all(|l| l.header("idempotency-key") == f[0].header("idempotency-key")));
+    assert_eq!(freeze_report(&h)["stopped"], "idempotency.in_progress");
+    assert!(h.state().meta_get("freeze_stock_after").unwrap().is_none());
+}
+
+#[test]
+fn preview_names_counts_only_and_partial_sums() {
+    // an unconfirmed answer with text where counts belong: only counts or `-` in the message
+    let h = preview_scene(10);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(json_response(200, json!({"frozen": "SECRET-TEXT", "waiting": 2, "next": "x"})))],
+    ));
+    assert_eq!(preview(&h, Some(50)), 3);
+    let e = h.err.text();
+    assert!(e.contains("frozen -, waiting 2, skipped -") && !e.contains("SECRET-TEXT"), "{e}");
+
+    // rights.denied on a later page: the sums of the confirmed pages, marked partial
+    let h = preview_scene(400);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Forward, Action::Forward, Action::Respond(err(403, "rights.denied"))],
+    ));
+    assert_eq!(preview(&h, Some(250)), 2);
+    let out = h.out.text();
+    assert!(out.contains("partial") && out.contains("pages: 2") && out.contains("checked: 101"), "{out}");
+
+    // module.timeout is not repeated in the preview
+    let h = preview_scene(10);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(err(504, "module.timeout"))],
+    ));
+    assert_eq!(preview(&h, Some(50)), 3);
+    assert_eq!(freezes(&h).len(), 1);
+}
+
+#[test]
+fn no_date_with_mtime_when_the_repeat_fails() {
+    // the repeat fails with another error: an ordinary rejection in the row
+    let h = k012();
+    let y = h
+        .yaml(&line("INBOX", ""), "")
+        .replace("  received_at_pointers: [/received]", "  received_at_pointers: [/received]\n  no_date: mtime");
+    h.write(&with_ticket_param(&y, "upload"));
+    for i in 0..10 {
+        // neither a date nor a subject: no_date first, then unparsable on the repeat
+        let m = format!("From: a@mail.example\r\nMessage-ID: <x{i}@mail.example>\r\n\r\nBody\r\n").into_bytes();
+        h.mail(&h.cur, &format!("alice/INBOX/{i:02}"), &m, None);
+    }
+    approved(&h);
+    assert_eq!(h.apply_n(100), 3);
+    assert!(h.err.text().contains("apply.rejected_in_a_row"));
+    let r = h.latest("mail-apply");
+    assert_eq!((r["results"]["no_date"].clone(), r["results"]["no_date_mtime"].clone()), (json!(0), json!(0)));
+    assert_eq!(r["results"]["rejected"]["mail.unparsable"], 10);
+
+    // the repeat gives mail.no_date again: counted as under skip, outside the row
+    let h = k012();
+    let y = h
+        .yaml(&line("INBOX", ""), "")
+        .replace("  received_at_pointers: [/received]", "  received_at_pointers: [/received]\n  no_date: mtime");
+    h.write(&with_ticket_param(&y, "upload"));
+    h.mail(&h.cur, "alice/INBOX/01", &eml_nodate("a"), None);
+    approved(&h);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(err(422, "mail.no_date")), Action::Respond(err(422, "mail.no_date"))],
+    ));
+    assert_eq!(h.apply_n(100), 1);
+    let r = h.latest("mail-apply");
+    assert_eq!((r["results"]["no_date"].clone(), r["results"]["no_date_mtime"].clone()), (json!(1), json!(0)));
+    assert_eq!(h.imports().len(), 2);
+}
+
+#[test]
+fn upgrade_pending_stops_the_mail_import() {
+    for code in ["tenant.upgrade_pending", "module.upgrade_pending"] {
+        let h = k012();
+        config(&h, &line("INBOX", ""), "");
+        h.mail(&h.cur, "alice/INBOX/1", &eml("u1"), None);
+        h.mail(&h.cur, "alice/INBOX/2", &eml("u2"), None);
+        approved(&h);
+        h.mock
+            .rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::Respond(err(503, code))]));
+        assert_eq!(h.apply_n(10), 3, "{code}");
+        assert!(h.err.text().contains(code));
+        assert!(h.log().last().unwrap().is("POST", "/v1/modules/mail/ops/import"), "no request after the stop");
+        assert_eq!(h.imports().len(), 1);
+    }
 }
