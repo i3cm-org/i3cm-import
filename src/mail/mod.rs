@@ -67,6 +67,9 @@ pub struct ApplyOpts {
     pub freeze_stock: bool,
     /// The budget of mails `freezeStock` checks in this run (required with `freeze_stock`).
     pub max_freeze: Option<u64>,
+    /// A pending list (`mail-pending-*.jsonl`): only its mails and archive PDFs are worked on,
+    /// rejected ones among them are tried again.
+    pub pending: Option<PathBuf>,
 }
 
 /// Options of `mail check`.
@@ -89,6 +92,9 @@ pub struct TextsOpts {
     pub max_docs: Option<u64>,
     /// Send at most N bytes of Markdown in this run.
     pub max_bytes: Option<u64>,
+    /// A pending list (`mail-texts-pending-*.jsonl`): only the attachments of its mails are worked
+    /// on, rejected texts among them are sent again.
+    pub pending: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -1124,6 +1130,68 @@ pub(crate) fn too_large_mails(c: &Classified, limit: u64) -> Value {
     json!({"count": list.len(), "bytes": bytes, "limit": limit, "entries": list})
 }
 
+/// Reads a pending list (JSON Lines): the path hashes of its mails (`path_hash`, or `mail` for
+/// texts). A line that is no JSON object with one of them is `config.invalid` at `--pending`.
+pub(crate) fn load_pending(path: &Path) -> Result<HashSet<String>, Fail> {
+    let text = std::fs::read_to_string(path).map_err(|_| Fail::new("config.invalid").at("--pending"))?;
+    let mut set = HashSet::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line).map_err(|_| Fail::new("config.invalid").at(&format!("--pending line {}", i + 1)))?;
+        let ph = v
+            .get("path_hash")
+            .or_else(|| v.get("mail"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("config.invalid").at(&format!("--pending line {}", i + 1)))?;
+        set.insert(ph.to_string());
+    }
+    Ok(set)
+}
+
+/// The pending list of a mail walk: every mail and archive PDF still left out or rejected, one
+/// JSON object per line (hashes, sizes and error codes only).
+fn pending_lines(c: &Classified, state: &State) -> Result<Vec<Value>, Fail> {
+    let mut out = Vec::new();
+    for it in &c.items {
+        match &it.status {
+            Status::Skipped("too_large") => {
+                out.push(json!({"kind": "mail_too_large", "path_hash": it.path_hash, "size": it.size, "line": it.line + 1}));
+            }
+            Status::Rejected => {
+                let error_id = match it.state_key() {
+                    Some(k) => state.get(&k)?.and_then(|e| e.error_id),
+                    None => None,
+                };
+                out.push(json!({"kind": "mail_rejected", "path_hash": it.path_hash, "sha256": it.sha, "error_id": error_id, "line": it.line + 1}));
+            }
+            _ => {}
+        }
+        if let Some((_, size)) = &it.archive
+            && *size > crate::config::ARCHIVE_PDF_LIMIT
+        {
+            out.push(json!({"kind": "archive_pdf_too_large", "path_hash": it.path_hash, "size": size, "line": it.line + 1}));
+        } else if it.archive.is_some()
+            && let Some(k) = it.state_key()
+            && let Some(e) = state.get(&format!("{k}|archive"))?
+            && e.import_result.as_deref() == Some("rejected")
+        {
+            out.push(json!({"kind": "archive_pdf_rejected", "path_hash": it.path_hash, "error_id": e.error_id, "line": it.line + 1}));
+        }
+    }
+    Ok(out)
+}
+
+/// Counts of a pending list by kind.
+pub(crate) fn pending_counts(lines: &[Value]) -> Value {
+    let mut m: BTreeMap<String, u64> = BTreeMap::new();
+    for l in lines {
+        *m.entry(l["kind"].as_str().unwrap_or("-").to_string()).or_insert(0) += 1;
+    }
+    json!(m)
+}
+
 /// One warning line per item left out, and the number of them.
 pub(crate) fn warn_not_imported(env: &Env, code: &str, list: &Value) -> u64 {
     let entries = list["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -1408,6 +1476,11 @@ fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts
     let errors = report["errors"].as_array().map(|a| a.len()).unwrap_or(0);
     // content left out is never silent: a warning per mail, and the exit code 1
     let left_out = warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"]);
+    // everything still pending, over all runs, for a later `apply --pending`
+    let pending = pending_lines(&c, &state)?;
+    let mut report = report;
+    report["pending"] = pending_counts(&pending);
+    crate::report::write_lines(&local.report_dir, "mail-pending", env.clock.now(), &pending)?;
     crate::report::write(&local.report_dir, "mail-simulate", env.clock.now(), &report)?;
     let (table, md) = mapping_table(env, local, &c, keys.is_some());
     crate::report::write_md(&local.report_dir, "mail-mapping", env.clock.now(), &table, &md)?;

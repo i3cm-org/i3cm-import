@@ -921,6 +921,66 @@ fn case_57_rejected_mails() {
     assert_eq!(h.imports().len(), 1, "nothing after the stop");
 }
 
+#[test]
+fn pending_list_names_all_left_out_and_apply_pending_takes_only_them() {
+    let h = MH::new();
+    let a = eml("a");
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_a", &a, None);
+    h.mail(&h.cur, "alice/INBOX/2026-01-02_big", &vec![b'x'; 2000], None);
+    h.mail(&h.cur, "alice/INBOX/2026-01-03_c", &eml("c"), None);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::Respond(err(422, "mail.unparsable"))]).with_body("upl_0001"));
+    h.write(&h.yaml(MAP, "  max_original_bytes: 1000\n"));
+    h.approve();
+    assert_eq!(h.simulate(), 1);
+    let skips = ApplyOpts {
+        max_mails: Some(10),
+        accept_skips: true,
+        ..Default::default()
+    };
+    assert_eq!(h.apply(skips.clone()), 1, "{}", h.err.text());
+    assert_eq!(h.imports().len(), 2);
+    h.advance(60);
+    assert_eq!(h.simulate(), 1);
+    let file = std::fs::read_dir(&h.report_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("mail-pending-"))
+        .max()
+        .unwrap();
+    let lines: Vec<Value> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let kinds: Vec<&str> = lines.iter().map(|l| l["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds.len(), 2, "{lines:?}");
+    assert!(kinds.contains(&"mail_too_large") && kinds.contains(&"mail_rejected"), "{lines:?}");
+    let rej = lines.iter().find(|l| l["kind"] == "mail_rejected").unwrap();
+    assert_eq!(rej["error_id"], "mail.unparsable");
+    assert_eq!(rej["sha256"], sha(&a).as_str());
+    assert_eq!(h.latest("mail-simulate")["pending"], json!({"mail_rejected": 1, "mail_too_large": 1}));
+    // only the pending mails: the rejected one is tried again without --retry-rejected
+    assert_eq!(
+        h.apply(ApplyOpts {
+            pending: Some(file.clone()),
+            ..skips.clone()
+        }),
+        1,
+        "{}",
+        h.err.text()
+    );
+    assert_eq!(h.imports().len(), 3);
+    assert_eq!(h.entry(&a, MB_A).import_result.as_deref(), Some("created"));
+    assert_eq!(h.latest("mail-apply")["results"]["pending"], true);
+    // a malformed list stops before any request
+    std::fs::write(&file, b"not json\n").unwrap();
+    h.mock.clear_log();
+    assert_eq!(h.apply(ApplyOpts { pending: Some(file), ..skips }), 2);
+    assert!(h.err.text().contains("config.invalid"));
+}
+
 // ---------------------------------------------------------------- 58
 
 #[test]

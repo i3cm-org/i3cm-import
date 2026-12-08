@@ -52,6 +52,23 @@ over `texts.attachments.max_response_bytes` are not imported. Each one gets a wa
 shows that section first, and the command ends with exit code 1. This holds for every run in which
 such content is still left out, until the target takes it.
 
+### Pending lists and `--pending`
+
+Every `mail simulate` also writes `mail-pending-<time>.jsonl` to `report_dir`: one JSON object per
+line for everything still pending over all runs, with `kind` (`mail_too_large`, `mail_rejected`,
+`archive_pdf_too_large`, `archive_pdf_rejected`), `path_hash`, and as far as known `sha256`, `size`,
+`error_id` and the map `line`. Every `mail texts simulate` writes `mail-texts-pending-<time>.jsonl`
+with `text_too_large` and `text_rejected` (`mail` is the mail's path hash, `sha256` the
+attachment's). The counts by kind are in the report under `pending`. The lists hold hashes, sizes
+and error codes only.
+
+`mail apply --pending FILE` and `mail texts apply --pending FILE` work only on the mails (and their
+archive PDFs or attachment texts) named in the list; rejected ones among them are tried again
+without `--retry-rejected`. All other rules hold (approval, a fresh simulate report, run limits,
+`--accept-skips`); the drift rule does not apply to such a run. Content that is still too large for
+the target stays left out, with its warning and exit code 1, until the target takes it.
+`--pending` cannot be combined with `--freeze-stock`.
+
 ## Output and logs
 
 - **stdout:** the result of `check` (`kernel:`, `upload_path:`, `ticket_param:` on the ticket path,

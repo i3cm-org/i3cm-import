@@ -139,6 +139,10 @@ enum MailCmd {
         /// freezeStock in this run; --max-mails still counts the archive PDFs carried over.
         #[arg(long, value_name = "N")]
         max_freeze: Option<u64>,
+        /// Work only on the mails and archive PDFs of a pending list (mail-pending-*.jsonl of a
+        /// simulate); rejected ones among them are tried again.
+        #[arg(long, value_name = "FILE", conflicts_with = "freeze_stock")]
+        pending: Option<PathBuf>,
     },
     /// Texts already made for mail attachments, attached to the attachment documents.
     #[command(subcommand)]
@@ -184,6 +188,10 @@ enum TextsCmd {
         /// Send at most N bytes of Markdown in this run.
         #[arg(long, value_name = "N")]
         max_bytes: Option<u64>,
+        /// Work only on the attachments of the mails of a pending list (mail-texts-pending-*.jsonl
+        /// of a texts simulate); rejected texts among them are sent again.
+        #[arg(long, value_name = "FILE")]
+        pending: Option<PathBuf>,
     },
 }
 
@@ -244,6 +252,7 @@ fn main() -> ExitCode {
                     retry_rejected,
                     max_docs,
                     max_bytes,
+                    pending,
                 }) => {
                     env.rehash = c.rehash.rehash;
                     (
@@ -253,6 +262,7 @@ fn main() -> ExitCode {
                             retry_rejected,
                             max_docs,
                             max_bytes,
+                            pending,
                         }),
                         c.config.config,
                     )
@@ -280,6 +290,7 @@ fn main() -> ExitCode {
                     archive_only,
                     freeze_stock,
                     max_freeze,
+                    pending,
                 } => {
                     env.rehash = rehash.rehash;
                     (
@@ -294,6 +305,7 @@ fn main() -> ExitCode {
                             only,
                             freeze_stock,
                             max_freeze,
+                            pending,
                         }),
                         config.config,
                     )

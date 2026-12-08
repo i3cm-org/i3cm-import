@@ -93,6 +93,22 @@ fn work(c: &Classified, opts: &ApplyOpts) -> Vec<usize> {
 }
 
 pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &ApplyOpts) -> Result<i32, Fail> {
+    // a pending list: only its mails, and rejected ones among them are tried again
+    let pending = match &opts.pending {
+        Some(p) => Some(super::load_pending(p)?),
+        None => None,
+    };
+    let with_retry;
+    let opts = if pending.is_some() {
+        with_retry = ApplyOpts {
+            retry_rejected: true,
+            ..opts.clone()
+        };
+        &with_retry
+    } else {
+        opts
+    };
+    let in_pending = |it: &Item| pending.as_ref().is_none_or(|p| p.contains(&it.path_hash));
     // report preconditions; without a state there was no simulate (nothing is created then)
     if !local.state_dir.join("state.sqlite").exists() {
         return Err(Fail::new("apply.no_report"));
@@ -181,12 +197,17 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     } else {
         (new_report * local.cfg.limits.drift_percent).div_ceil(100)
     };
-    // the drift rule concerns the mails to import; a run that only carries archive PDFs imports none
-    if !opts.archive_only && actual.abs_diff(new_report) > allowed {
+    // the drift rule concerns the mails to import; a run that only carries archive PDFs imports none,
+    // a run over a pending list works on a chosen part only
+    if !opts.archive_only && pending.is_none() && actual.abs_diff(new_report) > allowed {
         return Err(Fail::new("apply.drift"));
     }
 
-    let order = if opts.archive_only { Vec::new() } else { work(&c, opts) };
+    let order: Vec<usize> = if opts.archive_only {
+        Vec::new()
+    } else {
+        work(&c, opts).into_iter().filter(|&i| in_pending(&c.items[i])).collect()
+    };
     // the first run into a mailbox needs a limit
     let max_mails = min_limit(local.cfg.limits.max_mails, opts.max_mails);
     if max_mails == 0 {
@@ -273,7 +294,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     // archive step an earlier run began
     if stopped.is_none() && run.arc.is_some() {
         let mut known: Vec<usize> = (0..c.items.len())
-            .filter(|&i| c.items[i].status == Status::Known && opts.only.as_ref().is_none_or(|a| *a == c.items[i].account))
+            .filter(|&i| c.items[i].status == Status::Known && opts.only.as_ref().is_none_or(|a| *a == c.items[i].account) && in_pending(&c.items[i]))
             .collect();
         known.sort_by(|&a, &b| {
             let (x, y) = (&c.items[a], &c.items[b]);
@@ -319,6 +340,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         "uploads_deleted": t.uploads_deleted, "orphan_uploads": t.orphan_uploads, "bytes_uploaded": t.bytes_uploaded,
         "deviation": {"new_predicted": new_report, "new_actual": new_now},
         "only": opts.only.is_some(),
+        "pending": opts.pending.is_some(),
         "upload_all": opts.upload_all,
         "archive_only": opts.archive_only,
         "stopped": stopped_code,
