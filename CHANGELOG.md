@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Content left out is never silent
+
+- Mail originals over `limits.max_original_bytes`, archive PDFs over 16 MiB and text responses over
+  `texts.attachments.max_response_bytes` each get a warning line (`skipped.original_too_large`,
+  `skipped.archive_pdf_too_large`, `skipped.text_too_large`), are listed under `not_imported` in the
+  report (shown first in the Markdown form) and make `simulate` and `apply` end with exit code 1.
+- Pending lists: `mail simulate` writes `mail-pending-*.jsonl` and `mail texts simulate` writes
+  `mail-texts-pending-*.jsonl` with everything still left out or rejected, over all runs; the report
+  counts them under `pending`. `mail apply --pending FILE` and `mail texts apply --pending FILE` work
+  only on the listed mails and try rejected ones again.
+
 ### Kernel 0.12
 
 - Rooms in both forms: `rooms` (kernel 0.12, ids or objects with `id`) and `room` (kernel 0.11); an

@@ -309,13 +309,13 @@ impl Run<'_> {
             self.ar.missing += 1;
             return Ok(());
         };
-        if size > ARCHIVE_PDF_LIMIT {
-            self.ar.too_large += 1;
-            return Ok(());
-        }
         // trash, junk and drafts never freeze and never get a task: passed over without a call
         if self.local.cfg.map[it.line].kind != "normal" {
             return self.pass_over(None, "folder");
+        }
+        if size > ARCHIVE_PDF_LIMIT {
+            self.ar.too_large += 1;
+            return Ok(());
         }
         let mut tally = crate::common::HashTally::default();
         let Some((size, sha)) = hash_cached(self.core.env, self.core.state, &path, &mut tally)? else {

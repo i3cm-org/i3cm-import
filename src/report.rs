@@ -35,6 +35,20 @@ pub fn write_md(dir: &Path, prefix: &str, at: DateTime<Utc>, report: &Value, md:
     Ok(json_path)
 }
 
+/// Writes `<prefix>-<YYYYMMDDTHHMMSSZ>.jsonl`, one JSON object per line; returns its path.
+pub fn write_lines(dir: &Path, prefix: &str, at: DateTime<Utc>, lines: &[Value]) -> Result<PathBuf, Fail> {
+    make_dir(dir).map_err(|_| Fail::new("state.io"))?;
+    let stamp = at.format("%Y%m%dT%H%M%SZ").to_string();
+    let path = dir.join(format!("{prefix}-{stamp}.jsonl"));
+    let mut body = String::new();
+    for l in lines {
+        body.push_str(&l.to_string());
+        body.push('\n');
+    }
+    write_600(&path, body.as_bytes())?;
+    Ok(path)
+}
+
 fn write_600(p: &Path, bytes: &[u8]) -> Result<(), Fail> {
     let mut f = touch_600(p).map_err(|_| Fail::new("state.io"))?;
     f.set_len(0).map_err(|_| Fail::new("state.io"))?;
@@ -127,6 +141,8 @@ pub fn markdown(r: &Value) -> String {
         s.push_str("Duplicates not predicted (no key table given).\n\n");
     }
     for (title, key) in [
+        ("Not imported", "not_imported"),
+        ("Pending (all runs)", "pending"),
         ("Errors", "errors"),
         ("Counts", "counts"),
         ("Texts", "texts"),

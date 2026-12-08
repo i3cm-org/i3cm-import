@@ -366,6 +366,10 @@ struct Tally {
     /// Of `usable`: taken from plain Markdown files.
     usable_plain: u64,
     unusable: BTreeMap<String, u64>,
+    /// Responses left out as larger than `max_response_bytes`: mail path hash and attachment hash.
+    too_large_list: Vec<Value>,
+    /// The pending list: texts left out as too large and texts rejected before.
+    pending: Vec<Value>,
     ignored: Vec<u64>,
     other_entries: u64,
     // target
@@ -752,6 +756,7 @@ fn plan(
     remote: &Remote,
     tc: &AttachmentTexts,
     retry_rejected: bool,
+    pending: Option<&HashSet<String>>,
     t: &mut Tally,
     errors: &mut Vec<Value>,
 ) -> Result<Vec<Work>, Fail> {
@@ -762,7 +767,12 @@ fn plan(
     let mut done_targets: HashSet<String> = HashSet::new();
     // documents decided with a usable response (also when visited again)
     let mut decided: HashSet<String> = HashSet::new();
+    // documents listed as left out (once each, also when visited again)
+    let mut listed_left_out: HashSet<String> = HashSet::new();
     for it in &c.items {
+        if pending.is_some_and(|p| !p.contains(&it.path_hash)) {
+            continue;
+        }
         progress.tick(
             &env.log,
             env.clock.now(),
@@ -912,6 +922,11 @@ fn plan(
                 Ok(x) => x,
                 Err(reason) => {
                     bump(&mut t.no_text, reason);
+                    // left out although the document has no text: never silent
+                    if *reason == "too_large" && listed_left_out.insert(doc.id.clone()) {
+                        t.too_large_list.push(json!({"mail": it.path_hash, "sha256": sha}));
+                        t.pending.push(json!({"kind": "text_too_large", "mail": it.path_hash, "sha256": sha}));
+                    }
                     continue;
                 }
             };
@@ -928,6 +943,8 @@ fn plan(
                     continue;
                 }
                 Some(r) if text_rejected(r) && !retry_rejected => {
+                    t.pending
+                        .push(json!({"kind": "text_rejected", "mail": it.path_hash, "sha256": sha, "error_id": r}));
                     t.rejected_before += 1;
                     continue;
                 }
@@ -955,6 +972,11 @@ fn plan(
 }
 
 pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts: &TextsOpts, apply: bool) -> Result<i32, Fail> {
+    // read before any request: a malformed list stops at once
+    let pending = match &opts.pending {
+        Some(p) => Some(super::load_pending(p, super::PENDING_TEXTS)?),
+        None => None,
+    };
     let tc = local.cfg.texts.as_ref().ok_or_else(|| Fail::new("config.invalid").at("texts.attachments"))?;
     if !remote.found.has("dms", &["render"]) {
         return Err(Fail::new("target.module_missing").at("dms"));
@@ -988,7 +1010,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         ignored: vec![0; tc.ignore_suffixes.len()],
         ..Default::default()
     };
-    let work = plan(env, &api, &state, &c, remote, tc, opts.retry_rejected, &mut t, &mut errors)?;
+    // a pending list: only its mails, and rejected texts among them are sent again
+    let retry_rejected = opts.retry_rejected || pending.is_some();
+    let work = plan(env, &api, &state, &c, remote, tc, retry_rejected, pending.as_ref(), &mut t, &mut errors)?;
 
     let mut w = Writer {
         env,
@@ -1033,7 +1057,8 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             (expected * local.cfg.limits.drift_percent).div_ceil(100)
         };
         drift = json!({"would_write_report": expected, "would_write_now": work.len(), "finished_since_report": finished});
-        if actual.abs_diff(expected) > allowed {
+        // a run over a pending list works on a chosen part only
+        if pending.is_none() && actual.abs_diff(expected) > allowed {
             return Err(Fail::new("apply.drift"));
         }
         for x in &work {
@@ -1112,6 +1137,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
             "attachments": {"read": t.hashing.read, "cached": t.hashing.cached},
         },
         "results": null,
+        "not_imported": {"texts_too_large": {
+            "count": t.too_large_list.len(), "limit": tc.max_response_bytes, "entries": &t.too_large_list,
+        }},
     });
     if apply {
         let r = &w.r;
@@ -1124,6 +1152,12 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         });
     }
     let n_errors = report["errors"].as_array().map(Vec::len).unwrap_or(0);
+    // texts left out are never silent: a warning per attachment, and the exit code 1
+    let left_out = super::warn_not_imported(env, "skipped.text_too_large", &report["not_imported"]["texts_too_large"]);
+    if !apply {
+        report["pending"] = super::pending_counts(&t.pending);
+        crate::report::write_lines(&local.report_dir, "mail-texts-pending", env.clock.now(), &t.pending)?;
+    }
     crate::report::write(&local.report_dir, if apply { APPLY } else { SIMULATE }, env.clock.now(), &report)?;
     env.log.event(
         env.clock.now(),
@@ -1139,9 +1173,9 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
     }
     if apply {
         let bad: u64 = w.r.rejected.values().sum::<u64>() + w.r.open.values().sum::<u64>();
-        return Ok(if bad > 0 { 1 } else { 0 });
+        return Ok(if bad > 0 || left_out > 0 { 1 } else { 0 });
     }
-    Ok(if n_errors > 0 { 1 } else { 0 })
+    Ok(if n_errors > 0 || left_out > 0 { 1 } else { 0 })
 }
 
 #[cfg(test)]

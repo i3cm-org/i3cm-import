@@ -33,7 +33,7 @@ a first run and [../agent-guide.md](../agent-guide.md) for the steps as a checkl
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Finished; nothing rejected or left open in this run. Also when a run limit was reached (`results.stopped` names it). | nothing, or run again for the rest |
-| 1 | Finished; at least one entry or text was rejected or left open in this run, or the archive step or the freezing of the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`); `simulate`: the report lists errors. | read the report and the log; rejected entries are tried again only with `--retry-rejected`, open ones by every run; for a stopped step the log line names the remedy |
+| 1 | Finished; at least one entry or text was rejected or left open in this run, or content was left out as too large (`not_imported`, also in `simulate`), or the archive step or the freezing of the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`); `simulate`: the report lists errors. | read the report and the log; rejected entries are tried again only with `--retry-rejected`, open ones by every run; for a stopped step the log line names the remedy |
 | 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. | fix the named cause (the log line carries the remedy) |
 | 3 | The run stopped; the state is valid. | fix the cause if one is named, then run again; the run continues where it ended |
 
@@ -41,6 +41,41 @@ Entries rejected by earlier runs and not tried again do not make a run end with 
 archive step that is known before it starts (a kernel older than 0.11.1, or a `mail` module without
 `storeArchivePdf`) is a warning with the code in `results.archive.stopped` and does not change the
 exit code; every stop during the run does.
+
+### Content left out is never silent
+
+A mail original over `limits.max_original_bytes`, an archive PDF over 16 MiB and a text response
+over `texts.attachments.max_response_bytes` are not imported. Each one gets a warning line
+`WARN not_imported path=<path hash> code=<code>` (`skipped.original_too_large`,
+`skipped.archive_pdf_too_large`, `skipped.text_too_large`), the report lists each one under
+`not_imported` (path hash, size, bound; for texts the attachment's SHA-256), the Markdown report
+shows that section first, and the command ends with exit code 1. This holds for every run in which
+such content is still left out, until the target takes it. The lists cover the whole walk, also
+with `--only` or `--pending`. Archive PDFs count only in folders that get them (not trash, junk,
+drafts) and only for mails that are not left out themselves. A text counts only when its
+attachment document is already in the target and has no text yet; texts of mails not imported yet
+show up once the mail is in the target.
+
+### Pending lists and `--pending`
+
+Every `mail simulate` also writes `mail-pending-<time>.jsonl` to `report_dir`: one JSON object per
+line for everything still pending over all runs, with `kind` (`mail_too_large`, `mail_rejected`,
+`archive_pdf_too_large`, `archive_pdf_rejected`), `path_hash`, and as far as known `sha256`, `size`,
+`error_id` and the map `line`. Every `mail texts simulate` writes `mail-texts-pending-<time>.jsonl`
+with `text_too_large` and `text_rejected` (`mail` is the mail's path hash, `sha256` the
+attachment's). The counts by kind are in the report under `pending`. The lists hold hashes, sizes
+and error codes only.
+
+`mail apply --pending FILE` and `mail texts apply --pending FILE` work only on the mails (and their
+archive PDFs or attachment texts) named in the list; rejected ones among them are tried again
+without `--retry-rejected`. All other rules hold (approval, a fresh simulate report, run limits,
+`--accept-skips`); the drift rule does not apply to such a run. Content that is still too large for
+the target stays left out, with its warning and exit code 1, until the target takes it.
+`--pending` cannot be combined with `--freeze-stock`. A list is read before any request; a line
+that is no JSON object, has no path hash, or whose `kind` belongs to the other command
+(`mail_*`/`archive_pdf_*` for `mail apply`, `text_*` for `mail texts apply`) ends the command
+with `config.invalid` (exit code 2). Rejected archive PDFs (`archive_pdf_rejected`) are tried
+again only together with `--archive-only`.
 
 ## Output and logs
 
