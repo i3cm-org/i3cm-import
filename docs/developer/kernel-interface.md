@@ -234,7 +234,7 @@ Idempotency key: `op_key("mail", tenant, mailbox, sha256 of the PDF, "archive", 
 |---|---|
 | `{mail, archivePdf, replaced}` | `stored` |
 | `mail.not_waiting` | read the mail: `existing` when `archivePdfAt` is set, else rejected (`mail.not_waiting`) |
-| `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run; the mails go on |
+| `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run; the mails go on; exit code 1 (a kernel older than 0.11.1 or a module without `storeArchivePdf` is known before the step: a warning, exit code unchanged) |
 | `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, other 4xx | the archive PDF is rejected |
 
 The table above is the contract of `mail` under kernel 0.11 (`mail-0.11`, the upload path of
@@ -262,7 +262,7 @@ module's maintainers, not verified by this repository):
 | `module.timeout` | once more with the same key and body, then rejected |
 | `ticket.invalid` | one new upload (new ticket, new key), then rejected |
 | `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, `mail.bad_params`, other 4xx | rejected; ten in a row end the step |
-| `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run |
+| `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run; exit code 1 |
 
 #### `mail:freezeStock`
 

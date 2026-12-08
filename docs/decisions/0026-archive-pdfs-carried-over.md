@@ -24,8 +24,9 @@ it, an archiving worker renders every imported mail again.
    upload, resume and idempotency rules as a mail. Archive entries do not count for the drift rule.
 4. After `mail.not_waiting` the mail is read: it is booked `existing` only when it has an archive PDF
    (`archivePdfAt`); otherwise the archive PDF is rejected (tried again with `--retry-rejected`). `mail.kernel_too_old` and `mail.not_archiver` stop the
-   archive step for the rest of the run, not the run; the step also does not start against a kernel
-   older than 0.11.1 or a `mail` module without `storeArchivePdf`. Other refusals reject the archive
+   archive step for the rest of the run, not the run (exit code 1); the step also does not start
+   against a kernel older than 0.11.1 or a `mail` module without `storeArchivePdf` (a warning, exit
+   code unchanged). Other refusals reject the archive
    entry; ten in a row stop the step.
 5. Archive PDFs over 16 MiB are counted as `too_large` and not uploaded; a missing file is counted.
 6. `mail apply --archive-only` imports no mail and carries archive PDFs over to mails imported

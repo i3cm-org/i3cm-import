@@ -50,8 +50,11 @@ All notable changes to this project are documented in this file. The format foll
   outside `--archive-only` the archive step starts no upload for earlier mails (the first-run bound
   cannot be bypassed); any stop of the archive step or of `freezeStock` ends the run with exit code
   1; `--freeze-stock` refuses `--only`; the dry run names counts only, prints partial sums when it
-  stops, and never repeats a call; `rooms: null` is malformed; the task is read before the variant
-  check.
+  stops, and never repeats a call (not after a network error, 5xx, 408, 429, a busy code,
+  `idempotency.in_progress` or `module.timeout`; it stops with exit code 3 and names the at-most
+  count); `rooms: null` is malformed; the task is read before the variant check. Outside
+  `--archive-only` archive uploads start only for mails the run created, not for mails booked
+  `existing`; a stop of the archive step known before it starts keeps the exit code (a warning).
 
 ### Added
 

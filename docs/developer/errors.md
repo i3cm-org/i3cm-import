@@ -84,7 +84,8 @@ The mail commands handle some ids before this classification: `mail.duplicate` b
 the entry stays open; `mail.no_date` is rejected, or repeated once with the file
 time under `source.no_date: mtime`. In the archive step `mail.not_waiting` books `existing` only when the mail has an archive PDF (else it
 rejects the archive entry), and
-`mail.kernel_too_old` and `mail.not_archiver` stop the archive step only (the mails go on); other
+`mail.kernel_too_old` and `mail.not_archiver` stop the archive step only (the mails go on; during the
+run the exit code becomes 1, known before the step starts it stays and a warning is logged); other
 archive refusals (`mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`) reject the archive
 entry, and ten in a row stop the archive step, not the run.
 

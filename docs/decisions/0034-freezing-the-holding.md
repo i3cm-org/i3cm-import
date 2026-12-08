@@ -24,11 +24,13 @@ deposits, and cannot be undone. Who freezes the holding is the decision of the o
    paging, not the carrying over of PDFs to mails already frozen, and the run ends with exit code 1.
    Errors of the classes "everything stops" and transient (after their repeats) end the whole run,
    as for every other call.
-7. `--freeze-stock` cannot be combined with `--only`: `freezeStock` acts on the whole tenant.
-5. The numbers for the decision come from a dry run (`mail check --freeze-preview`), which starts
+5. `--freeze-stock` cannot be combined with `--only`: `freezeStock` acts on the whole tenant.
+6. The numbers for the decision come from a dry run (`mail check --freeze-preview`), which starts
    with a probe of one mail and requires every answer to confirm `dryRun: true`; an answer that does
-   not is taken as a real call and stops everything at once.
-6. The help text of the switch, the operator documentation and the message of the missing consent
+   not is taken as a real call and stops everything at once. The dry run never repeats a call, not
+   even after a network error, a 5xx or `module.timeout`; it stops and names how many mails the call
+   may have touched at most.
+7. The help text of the switch, the operator documentation and the message of the missing consent
    name every effect of `freezeStock` in the same words.
 
 ## Alternatives considered

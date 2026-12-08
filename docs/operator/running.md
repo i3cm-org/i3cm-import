@@ -33,11 +33,14 @@ a first run and [../agent-guide.md](../agent-guide.md) for the steps as a checkl
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Finished; nothing rejected or left open in this run. Also when a run limit was reached (`results.stopped` names it). | nothing, or run again for the rest |
-| 1 | Finished; at least one entry or text was rejected or left open in this run; `simulate`: the report lists errors. | read the report and the log; rejected entries are tried again only with `--retry-rejected`, open ones by every run |
+| 1 | Finished; at least one entry or text was rejected or left open in this run, or the archive step or the freezing of the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`); `simulate`: the report lists errors. | read the report and the log; rejected entries are tried again only with `--retry-rejected`, open ones by every run; for a stopped step the log line names the remedy |
 | 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. | fix the named cause (the log line carries the remedy) |
 | 3 | The run stopped; the state is valid. | fix the cause if one is named, then run again; the run continues where it ended |
 
-Entries rejected by earlier runs and not tried again do not make a run end with 1.
+Entries rejected by earlier runs and not tried again do not make a run end with 1. A stop of the
+archive step that is known before it starts (a kernel older than 0.11.1, or a `mail` module without
+`storeArchivePdf`) is a warning with the code in `results.archive.stopped` and does not change the
+exit code; every stop during the run does.
 
 ## Output and logs
 
@@ -345,9 +348,11 @@ original, `filename: archive.pdf`, and `tool`, `toolVersion`, `pdfA` from `sourc
   `--retry-rejected`). `mail.content_changed` (the mail's original is another
   variant), `mail.not_a_pdf`, `mail.too_large` and other refusals reject the archive PDF (exit 1);
   ten in a row stop the archive step.
-- `mail.kernel_too_old` and `mail.not_archiver` stop the archive step for the rest of the run; the
-  mails go on. The step does not start at all against a kernel older than 0.11.1 or a `mail` module
-  without `storeArchivePdf` (`results.archive.stopped` names the reason). Once fixed, run
+- `mail.kernel_too_old` and `mail.not_archiver` answered during the run stop the archive step for
+  the rest of the run; the mails go on, and the run ends with exit code 1. The step does not start
+  at all against a kernel older than 0.11.1 or a `mail` module without `storeArchivePdf`: known
+  before it starts, this is a warning, `results.archive.stopped` names the reason, and the exit code
+  is not changed. Once fixed, run
   `mail apply --archive-only` to carry over the archive PDFs of the mails imported meanwhile.
 - Files over 16 MiB are counted as `too_large`, mails without the file as `missing`; neither is
   uploaded.
@@ -409,14 +414,17 @@ the import:
    tenant.
 
 Passed-over mails (`skipped.*`) are no end state: a ticket already uploaded is discarded (an orphan
-with its size), no entry is kept for a mail without a ticket, and the next `--archive-only` run
-looks at the mail again. Outside `--archive-only` the archive step starts uploads only for mails the
-same run imported, and otherwise carries on only entries that already hold a ticket, so every new
-upload for an earlier mail goes through the bounded `--archive-only`. They never
+with its size), and no entry is written with which a plain `mail apply` would start an upload; the
+next `--archive-only` run looks at the mail again. Outside `--archive-only` the archive step starts
+uploads only for mails the same run created (not for mails booked `existing` after
+`mail.duplicate`), and otherwise carries on only entries that already hold a ticket, so every new
+upload for an earlier mail goes through the bounded `--archive-only`. Rejected archive entries are
+tried again only with `--archive-only --retry-rejected`. They never
 lead to exit code 1 and count in no stop rule, except `task_unreadable`. Every stop of the archive
 step (`results.archive.stopped`: `archive.task_unreadable`, `archive.worker_race`,
 `response.malformed`, `mail.not_archiver`, three `rights.denied` in a row, …) and every stop of
-`freezeStock` (`results.archive.freeze_stock.stopped`) ends the run with exit code 1. When at least 20 and more
+`freezeStock` (`results.archive.freeze_stock.stopped`) ends the run with exit code 1; only a stop
+known before the step starts (see above) does not. When at least 20 and more
 than a tenth of the frozen mails looked at had no task, `results.archive.warnings` names
 `many_no_task`, and the Markdown report explains it: these mails cannot be served by this tool;
 clear it up with the operator of the `mail` module.
@@ -442,7 +450,8 @@ and the own consent ([decisions/0034](../decisions/0034-freezing-the-holding.md)
 after the owner of the mails decided that this account freezes the holding.
 
 **Preconditions, in this order** (the first that fails ends the command with exit code 2 before
-anything is written; 1 to 3 before any request): (1) `--archive-only`, else
+anything is written; 0 to 3 before any request): (0) no `--only`, else `config.invalid`
+(`freezeStock` acts on the whole tenant); (1) `--archive-only`, else
 `archive.freeze_unsupported`; (2) `--max-freeze <N>` greater than 0, in every run, else
 `archive.freeze_unbounded` (`--max-freeze` without `--freeze-stock` is `config.invalid`); (3)
 `approval.freeze_stock`, else `archive.freeze_not_approved`; (4) the other preconditions of
@@ -479,7 +488,11 @@ Counts what `freezeStock` would do, without changing anything: pages of `freezeS
 and no deposits, opens no state and writes nothing. The first call is always a probe of one mail
 (`{"dryRun": true, "limit": 1}`); every answer must repeat `dryRun: true`. An answer that does not
 is taken as a real run: no further call, `archive.dry_run_unconfirmed` (exit 3), and the message
-names how many mails it may have frozen at most (the limit of that call); report it at once. A
+names how many mails it may have frozen at most (the limit of that call); report it at once. The dry
+run never repeats a call: after a network error, a 5xx, 408 or 429, a busy code,
+`idempotency.in_progress` or `module.timeout` it stops at once (exit 3) and names the limit of that
+call as the most it may have touched. When a later page stops it, the sums of the pages confirmed
+before are printed and marked partial. A
 module that does not know the dry run or the operation answers the probe with `mail.bad_params` or
 `mail.unknown_operation`: `archive.freeze_unsupported` (exit 2). Without the right to freeze:
 `archive.freeze_denied` (exit 2; have `mail:mailboxAdmin` assigned for a limited time). Output:

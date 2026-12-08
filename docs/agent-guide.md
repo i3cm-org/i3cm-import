@@ -53,7 +53,9 @@ After every kernel update run `scan check` again before the next `apply`.
    mail cannot be removed.
 5. With `source.archive_pdf`, archive PDFs follow their mails; `mail apply --archive-only` carries
    them over to mails imported earlier (for example after `results.archive.stopped` named
-   `mail.kernel_too_old` or `mail.not_archiver` and the cause was fixed).
+   `mail.kernel_too_old` or `mail.not_archiver` and the cause was fixed). A stop during the run ends
+   the run with 1; one known before the step starts (old kernel, no `storeArchivePdf`) is a warning
+   with exit code 0.
 6. With `texts.attachments` in the configuration: `i3cm-import mail texts simulate --config FILE
    [--keys FILE] [--only ACCOUNT]` pairs the attachment files of each mail directory with the
    attachment documents of its mail (only by SHA-256 = `contentHash`) and writes
@@ -68,7 +70,7 @@ After every kernel update run `scan check` again before the next `apply`.
 | Code | Meaning |
 |---|---|
 | 0 | Finished; no entry rejected or left open. Also when a run limit (`--max-files`, `--max-bytes`, `limits.*`) ended the run; the report names it under `results.stopped`. |
-| 1 | Finished; at least one entry (or text) was rejected or left open **in this run** (see the report and the log). Entries rejected by earlier runs and not tried again do not count. `simulate` also ends with 1 when its report lists errors. |
+| 1 | Finished; at least one entry (or text) was rejected or left open **in this run** (see the report and the log), or the archive step or the freezing of the holding stopped during the run (`results.archive.stopped`, `results.archive.freeze_stock.stopped`). Entries rejected by earlier runs and not tried again do not count, nor does a stop of the archive step known before it starts (a warning). `simulate` also ends with 1 when its report lists errors. |
 | 2 | Configuration, overlap, precondition or check failed; nothing was written to the target. |
 | 3 | The run stopped; the state is valid and the next run continues. Also for `check` when the kernel refuses the token (401, 403), offers no known upload path, or keeps failing after the retries. |
 
