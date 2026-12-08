@@ -117,69 +117,92 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
         return Err(Fail::new("archive.freeze_unsupported").at("freezeStock"));
     }
     let api = KernelApi { c: client };
-    let start = rfc3339(env.clock.now());
+    let start = run_start(env);
     let tenant = &local.cfg.target.tenant;
     let mut sums = Sums::default();
-    let (mut deleted, mut failed) = (0u64, 0u64);
+    let mut deposits = (0u64, 0u64);
     let mut budget = max_freeze;
     let mut after: Option<String> = None;
     let mut probe = true;
-    while budget > 0 {
-        let limit = if probe { 1 } else { PAGE.min(budget) };
-        let reply = match api.module_op(
-            "mail",
-            "freezeStock",
-            &body(after.as_deref(), limit, true),
-            &key(tenant, after.as_deref(), limit, &start, true),
-        ) {
-            Ok(r) => r,
-            // the module does not know the dry run or the operation: nothing was frozen
-            Err(e) if probe && (e.is("mail.bad_params") || e.is("mail.unknown_operation") || e.is("module.unknown_operation")) => {
-                return Err(Fail::new("archive.freeze_unsupported").at("dryRun"));
+    let result = (|| -> Result<(), Fail> {
+        while budget > 0 {
+            let limit = if probe { 1 } else { PAGE.min(budget) };
+            // never repeated here, also not after `module.timeout`: every call is accounted for
+            let reply = match api.module_op_once(
+                "mail",
+                "freezeStock",
+                &body(after.as_deref(), limit, true),
+                &key(tenant, after.as_deref(), limit, &start, true),
+            ) {
+                Ok(r) => r,
+                // the module does not know the dry run or the operation: nothing was frozen
+                Err(e) if probe && (e.is("mail.bad_params") || e.is("mail.unknown_operation") || e.is("module.unknown_operation")) => {
+                    return Err(Fail::new("archive.freeze_unsupported").at("dryRun"));
+                }
+                Err(e) if e.is("rights.denied") => return Err(Fail::new("archive.freeze_denied")),
+                Err(e) => return Err(stop(&e)),
+            };
+            let v = &reply.body;
+            // an answer that does not confirm the dry run counts as a real run: stop at once. Only
+            // counts of the answer are named, never its text
+            if v.get("dryRun") != Some(&Value::Bool(true)) {
+                let n = |k: &str| match v.get(k) {
+                    Some(_) => count(v, k).map(|x| x.to_string()).unwrap_or_else(|_| "-".into()),
+                    None => "-".into(),
+                };
+                return Err(Fail::new("archive.dry_run_unconfirmed").at(format!(
+                    "at most {limit} mails may have been frozen by this call; frozen {}, waiting {}, skipped {}",
+                    n("frozen"),
+                    n("waiting"),
+                    n("skipped")
+                )));
             }
-            Err(e) if e.is("rights.denied") => return Err(Fail::new("archive.freeze_denied")),
-            Err(e) => return Err(stop(&e)),
-        };
-        let v = &reply.body;
-        // an answer that does not confirm the dry run counts as a real run: stop at once
-        if v.get("dryRun") != Some(&Value::Bool(true)) {
-            let n = |k: &str| v.get(k).map(|x| x.to_string()).unwrap_or_else(|| "-".into());
-            return Err(Fail::new("archive.dry_run_unconfirmed").at(format!(
-                "at most {limit} mails may have been frozen by this call; frozen {}, waiting {}, skipped {}",
-                n("frozen"),
-                n("waiting"),
-                n("skipped")
-            )));
-        }
-        let deposits = v
-            .get("deposits")
-            .filter(|d| d.is_object())
-            .ok_or_else(|| Fail::halt("response.malformed", None))?;
-        let bad = |_| Fail::halt("response.malformed", None);
-        deleted += count(deposits, "deleted").map_err(bad)?;
-        failed += count(deposits, "failed").map_err(bad)?;
-        let p = page_of(v).map_err(bad)?;
-        sums.add(&p, limit);
-        budget = budget.saturating_sub(limit);
-        probe = false;
-        match p.next {
-            None => {
-                sums.done = true;
-                break;
+            let bad = |_| Fail::halt("response.malformed", None);
+            let d = v
+                .get("deposits")
+                .filter(|d| d.is_object())
+                .ok_or_else(|| Fail::halt("response.malformed", None))?;
+            let d = (count(d, "deleted").map_err(bad)?, count(d, "failed").map_err(bad)?);
+            let p = page_of(v).map_err(bad)?;
+            deposits.0 += d.0;
+            deposits.1 += d.1;
+            sums.add(&p, limit);
+            budget = budget.saturating_sub(limit);
+            probe = false;
+            match p.next {
+                None => {
+                    sums.done = true;
+                    return Ok(());
+                }
+                Some(n) => after = Some(n),
             }
-            Some(n) => after = Some(n),
         }
+        Ok(())
+    })();
+    // the sums of the pages confirmed so far, also when a later page stopped the preview
+    if result.is_ok() || sums.pages > 0 {
+        let log = &env.log;
+        if result.is_err() {
+            log.out("partial: the preview stopped; the numbers cover only the pages before the stop");
+        }
+        log.out(&format!("pages: {}", sums.pages));
+        log.out(&format!("checked: {}", sums.checked));
+        log.out(&format!("frozen: {}", sums.frozen));
+        log.out(&format!("waiting: {}", sums.waiting));
+        log.out(&format!("skipped: {}", sums.skipped));
+        log.out(&format!("deposits.deleted: {}", deposits.0));
+        log.out(&format!("deposits.failed: {}", deposits.1));
+        log.out(&format!("complete: {}", sums.done));
     }
-    let log = &env.log;
-    log.out(&format!("pages: {}", sums.pages));
-    log.out(&format!("checked: {}", sums.checked));
-    log.out(&format!("frozen: {}", sums.frozen));
-    log.out(&format!("waiting: {}", sums.waiting));
-    log.out(&format!("skipped: {}", sums.skipped));
-    log.out(&format!("deposits.deleted: {deleted}"));
-    log.out(&format!("deposits.failed: {failed}"));
-    log.out(&format!("complete: {}", sums.done));
-    Ok(0)
+    result.map(|_| 0)
+}
+
+/// The start of a run as it enters the idempotency keys of `freezeStock`: the time with a random
+/// suffix, so that two runs started in the same second never share a key.
+pub(crate) fn run_start(env: &Env) -> String {
+    let mut b = [0u8; 8];
+    getrandom::getrandom(&mut b).expect("random bytes");
+    format!("{}#{}", rfc3339(env.clock.now()), crate::config::hex(&b))
 }
 
 #[cfg(test)]
