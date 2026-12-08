@@ -344,10 +344,11 @@ pub(crate) enum Rooms {
 }
 
 /// The rooms of an object: the entries of `rooms` (each an id, or an object with `id`); without
-/// `rooms`, the one id of `room`; without either, unknown.
+/// `rooms`, the one id of `room`; without either, unknown. `rooms` of any other form, `null`
+/// included, is malformed (never read as "no rooms").
 pub(crate) fn rooms_of(o: &Value) -> Rooms {
     match o.get("rooms") {
-        None | Some(Value::Null) => match o.get("room").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+        None => match o.get("room").and_then(Value::as_str).filter(|r| !r.is_empty()) {
             Some(r) => Rooms::Known(vec![r.to_string()]),
             None => Rooms::Unknown,
         },

@@ -549,3 +549,22 @@ fn case_129_late_texts_against_dms_05() {
     assert_eq!(r["results"]["text"]["late"], 1);
     assert_eq!(r["results"]["text"]["present"], 1);
 }
+
+#[test]
+fn rooms_null_is_malformed() {
+    let h = H::new();
+    let a = pdf("n-a");
+    h.file("a.pdf", &a);
+    h.mock.add_doc("00000000-0000-4000-9000-0000000000d9", Some(ROOM), &sha(&a), false, false);
+    // `room` is still there, but `rooms: null` is not read as "no rooms"
+    h.mock.fake.borrow_mut().objects.get_mut("00000000-0000-4000-9000-0000000000d9").unwrap()["rooms"] = Value::Null;
+    assert_eq!(h.simulate(), 1);
+    let errs = h.latest("scan-simulate")["errors"].clone();
+    assert!(
+        errs.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "snapshot.malformed" && e["context"] == "rooms"),
+        "{errs}"
+    );
+}
