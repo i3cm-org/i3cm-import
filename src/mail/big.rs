@@ -1,7 +1,7 @@
 //! Large mails for `mail:import`: a mail above the bound the `mail` module reads goes as three
 //! kinds of uploads: the complete original, a `stripped` copy in which the bodies of the large leaf
 //! parts are empty, and those parts, decoded, by their MIME path in IMAP style (`1`, `1.2`,
-//! `2.1.3`). The same contract as the IMAP importer of the drones.
+//! `2.1.3`), as the `mail` module expects them.
 //!
 //! Numbering as the module mail counts: the children of a multipart are numbered from 1 below the
 //! multipart's own number (the top multipart has none); a message without multipart has `1`; the
@@ -15,6 +15,8 @@
 pub const ORIGINAL_LIMIT: usize = 16 << 20;
 /// Leaf parts whose encoded body is larger than this are cut.
 pub const PART_LIMIT: usize = 4 << 20;
+/// The module takes at most this many parts.
+pub const MAX_PARTS: usize = 100;
 /// Nesting deeper than this is left as it is.
 const MAX_DEPTH: usize = 32;
 
@@ -35,7 +37,7 @@ pub fn cut(raw: &[u8], part_limit: usize) -> Cut {
     let mut found = Vec::new();
     walk(raw, 0, raw.len(), String::new(), part_limit, &mut found, 0);
     found.sort_by_key(|f| f.0);
-    let mut stripped = Vec::with_capacity(raw.len());
+    let mut stripped = Vec::with_capacity(raw.len().min(ORIGINAL_LIMIT));
     let mut last = 0;
     let mut parts = Vec::new();
     for (s, e, path, cte) in found {
@@ -129,7 +131,10 @@ fn children(raw: &[u8], start: usize, end: usize, boundary: &str) -> Vec<(usize,
     let mut i = start;
     while let Some(p) = find(raw, d, i, end) {
         let at_line_start = p == start || raw[p - 1] == b'\n';
-        if at_line_start {
+        // the delimiter ends there: `--`, white space or the end of the line (not `--b2` for `--b`)
+        let tail = &raw[p + d.len()..end];
+        let ends = tail.is_empty() || tail.starts_with(b"--") || matches!(tail[0], b'\r' | b'\n' | b' ' | b'\t');
+        if at_line_start && ends {
             let closing = raw[p + d.len()..end].starts_with(b"--");
             let after = find(raw, b"\n", p, end).map(|n| n + 1).unwrap_or(end);
             marks.push((p, after, closing));
@@ -140,6 +145,10 @@ fn children(raw: &[u8], start: usize, end: usize, boundary: &str) -> Vec<(usize,
         } else {
             i = p + 1;
         }
+    }
+    // a missing closing delimiter: the last child runs to the end
+    if marks.last().is_some_and(|m| !m.2) {
+        marks.push((end, end, true));
     }
     let mut out = Vec::new();
     for w in marks.windows(2) {
@@ -344,6 +353,26 @@ mod tests {
         let c = cut(raw.as_bytes(), 100);
         assert_eq!(c.parts[0].path, "2");
         assert!(c.parts[0].decoded.starts_with(b"Subject: in\n"));
+    }
+
+    #[test]
+    fn boundary_prefix_and_missing_close() {
+        let (data, enc) = b64(900);
+        let raw = format!(
+            "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: multipart/alternative; boundary=b2\r\n\r\n--b2\r\nContent-Type: text/plain\r\n\r\nx\r\n--b2--\r\n--b\r\nContent-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n{enc}\r\n"
+        );
+        let c = cut(raw.as_bytes(), 100);
+        assert_eq!(c.parts.len(), 1);
+        assert_eq!(c.parts[0].path, "2", "--b2 is no delimiter of b; the last child runs to the end");
+        assert_eq!(c.parts[0].decoded, data);
+    }
+
+    #[test]
+    fn base64_tails() {
+        for n in [1usize, 2, 3, 4, 3001] {
+            let d: Vec<u8> = (0..n).map(|i| (i * 13 % 256) as u8).collect();
+            assert_eq!(b64_decode(b64_encode(&d).as_bytes()), d, "{n}");
+        }
     }
 
     #[test]

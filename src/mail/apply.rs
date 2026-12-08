@@ -429,6 +429,15 @@ impl Run<'_> {
         } else if e.import_result.as_deref() == Some("rejected") && !self.opts.retry_rejected {
             return Ok(());
         }
+        // a large mail is cut before anything goes up: one that cannot be sent is booked at once
+        let cut = if it.size > self.local.cfg.limits.max_original_bytes {
+            match self.cut_check(it, &mut e)? {
+                Some(c) => Some(c),
+                None => return Ok(()),
+            }
+        } else {
+            None
+        };
         let mut uploaded_now = false;
         let mut reuploads = 0;
         loop {
@@ -450,18 +459,23 @@ impl Run<'_> {
                     let filename = e.filename.get_or_insert_with(|| self.local.cfg.source.original.clone()).clone();
                     self.core.save(&mut e)?;
                     // a large mail: the stripped copy and the large parts go up beside the original
-                    let large = if it.size > self.local.cfg.limits.max_original_bytes {
-                        match self.cut_large(it, &mut e)? {
+                    let large = match &cut {
+                        Some(c) => match self.put_large(&mut e, c)? {
                             Some(l) => Some(l),
                             None => return Ok(()),
-                        }
-                    } else {
-                        None
+                        },
+                        None => None,
                     };
                     let next = self.import(it, &mut e, &sha, &filename, large.as_ref());
-                    // the stripped copy is only read: away with it (tickets expire by themselves)
                     if let Some(l) = &large {
+                        // the stripped copy is only read; the parts are the attachments' content
+                        // once the mail is imported, else they are away with the rest
                         let _ = self.core.up.discard(&l.stripped);
+                        if e.stage == "imported" {
+                            self.r.large += 1;
+                        } else {
+                            l.discard_parts(self.core.up);
+                        }
                     }
                     match next? {
                         Next::Done => return Ok(()),
@@ -486,32 +500,50 @@ impl Run<'_> {
 
     /// `mail:import` with the handle of the entry; with `no_date: mtime` once more with the
     /// modification time of the original after `mail.no_date`.
-    /// Cuts a large mail and uploads its `stripped` copy and its large parts; `None` when the entry
-    /// was booked instead (not cuttable below the bound, unreadable, upload refused).
-    fn cut_large(&mut self, it: &Item, e: &mut Entry) -> Result<Option<Large>, Stop> {
+    /// Reads and cuts a large mail; `None` when the entry was booked instead: unreadable, changed
+    /// since the walk, nothing to cut, more parts than the module takes, or a `stripped` copy still
+    /// over its bound. These rejections do not count in the row of rejections.
+    fn cut_check(&mut self, it: &Item, e: &mut Entry) -> Result<Option<super::big::Cut>, Stop> {
         let Ok(raw) = std::fs::read(&it.dir.original) else {
             self.core.open(e, &ApiError::local("source.unreadable"))?;
             return Ok(None);
         };
-        let c = super::big::cut(&raw, super::big::PART_LIMIT);
-        if c.parts.is_empty() || c.stripped.len() as u64 > crate::config::MAIL_ORIGINAL_LIMIT {
-            self.core.reject(e, &ApiError::local("mail.too_large"))?;
+        if raw.len() as u64 != it.size {
+            self.core.changed(e, None)?;
             return Ok(None);
         }
+        let c = super::big::cut(&raw, super::big::PART_LIMIT);
+        let refuse = if c.parts.is_empty() || c.stripped.len() as u64 > crate::config::MAIL_ORIGINAL_LIMIT {
+            Some("mail.too_large")
+        } else if c.parts.len() > super::big::MAX_PARTS {
+            Some("mail.too_many_parts")
+        } else {
+            None
+        };
+        if let Some(code) = refuse {
+            self.core.book_rejected(e, &ApiError::local(code))?;
+            return Ok(None);
+        }
+        Ok(Some(c))
+    }
+
+    /// Uploads the `stripped` copy and the large parts of a cut mail; `None` when the entry was
+    /// booked instead (an upload refused); what went up is discarded then.
+    fn put_large(&mut self, e: &mut Entry, c: &super::big::Cut) -> Result<Option<Large>, Stop> {
         let Some(stripped) = self.put_bytes(e, &c.stripped, RFC822)? else {
             return Ok(None);
         };
-        let mut parts = Vec::new();
+        let mut l = Large { stripped, parts: Vec::new() };
         for p in &c.parts {
             let sha = crate::config::hex(&Sha256::digest(&p.decoded));
             let Some(h) = self.put_bytes(e, &p.decoded, "application/octet-stream")? else {
-                let _ = self.core.up.discard(&stripped);
+                let _ = self.core.up.discard(&l.stripped);
+                l.discard_parts(self.core.up);
                 return Ok(None);
             };
-            parts.push(json!({"part": p.path, "upload": h, "size": p.decoded.len(), "sha256": sha}));
+            l.parts.push(json!({"part": p.path, "upload": h, "size": p.decoded.len(), "sha256": sha}));
         }
-        self.r.large += 1;
-        Ok(Some(Large { stripped, parts }))
+        Ok(Some(l))
     }
 
     /// Uploads bytes held in memory; `None` when the entry was booked (left open or rejected).
@@ -530,6 +562,10 @@ impl Run<'_> {
                     return Err(s);
                 }
                 self.core.open(e, &err)?;
+                Ok(None)
+            }
+            Err(PutError::Io) => {
+                self.core.open(e, &ApiError::local("source.unreadable"))?;
                 Ok(None)
             }
             Err(_) => {
@@ -936,6 +972,17 @@ impl Run<'_> {
 struct Large {
     stripped: String,
     parts: Vec<Value>,
+}
+
+impl Large {
+    /// Discards the part uploads (best effort; tickets expire by themselves).
+    fn discard_parts(&self, up: &dyn crate::upload::Uploader) {
+        for p in &self.parts {
+            if let Some(h) = p["upload"].as_str() {
+                let _ = up.discard(h);
+            }
+        }
+    }
 }
 
 enum Next {
