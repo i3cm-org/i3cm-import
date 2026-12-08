@@ -1794,6 +1794,8 @@ fn a_plain_apply_does_not_start_archive_uploads_for_existing_mails() {
         h.mock.add_mail(&id, ROOM_A, Some(&i3cm_import::transport::mock::fake_mail_key(&d)));
         h.mock.set_frozen(&id, true, None);
         h.mock.add_task(&id, "open");
+        // the same bytes as the original in the mirror, so the variant check lets them through
+        h.mock.fake.borrow_mut().objects.get_mut(&id).unwrap()["content"] = json!({"sha256": sha(&d)});
     }
     approved(&h);
     h.mock.clear_log();
