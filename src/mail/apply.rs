@@ -471,7 +471,8 @@ impl Run<'_> {
                         // the stripped copy is only read; the parts are the attachments' content
                         // once the mail is imported, else they are away with the rest
                         let _ = self.core.up.discard(&l.stripped);
-                        if e.stage == "imported" {
+                        // only a mail this import created holds the parts; an existing one does not
+                        if e.stage == "imported" && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere")) {
                             self.r.large += 1;
                         } else {
                             l.discard_parts(self.core.up);
