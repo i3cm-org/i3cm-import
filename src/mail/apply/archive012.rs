@@ -157,7 +157,9 @@ impl Run<'_> {
         let arc = self.core.state.get(&format!("{mail_key}|archive"))?;
         let open = match &arc {
             None => begin,
-            Some(e) => e.stage != "imported" && (e.import_result.as_deref() != Some("rejected") || self.opts.retry_rejected),
+            Some(e) => {
+                (begin || e.upload_id.is_some()) && e.stage != "imported" && (e.import_result.as_deref() != Some("rejected") || self.opts.retry_rejected)
+            }
         };
         let fresh = self.created_now(it, &mail) && mail.frozen.is_some();
         Ok((open && !fresh && !self.a12.seen.contains_key(&id)).then_some(id))
@@ -278,7 +280,10 @@ impl Run<'_> {
         }
         let key = format!("{mail_key}|archive");
         let existing = self.core.state.get(&key)?;
-        if existing.is_none() && !begin {
+        // outside --archive-only (and for mails this run did not import) only an entry that holds a
+        // ticket is carried on: new uploads of the step start only under --archive-only, which has
+        // the first-run bound (A8)
+        if !begin && existing.as_ref().is_none_or(|e| e.upload_id.is_none()) {
             return Ok(());
         }
         if let Some(e) = &existing
@@ -311,8 +316,9 @@ impl Run<'_> {
             self.ar.too_large += 1;
             return Ok(());
         }
+        // the entry is written only once it holds a ticket or reaches an end state: a mail passed
+        // over leaves no trace in the state that a later run could carry on without a bound
         let mut e = self.arc_entry(existing, key.clone(), &path, size, &sha);
-        self.arc.as_mut().expect("archive core").save(&mut e)?;
 
         // A4: frozen and the content hash, from this run's import or from the batch read
         let created_now = self.created_now(it, &mail);
@@ -352,6 +358,19 @@ impl Run<'_> {
             }
         };
 
+        // A5 before A7: a frozen mail without a task is counted as such, whatever its variant
+        if e.stage == "seen" && !(created_now && self.a12.task_open.contains(&key)) {
+            match self.read_task(&mail_id)? {
+                Task::Open => {
+                    self.a12.task_open.insert(key.clone());
+                }
+                Task::Failed => return self.pass_over(Some(&mut e), "task_failed"),
+                Task::None { copies: true } => return self.arc_existing_012(&mut e, false),
+                Task::None { copies: false } => return self.pass_over(Some(&mut e), "no_task"),
+                Task::Unreadable => return self.pass_over(Some(&mut e), "task_unreadable"),
+            }
+        }
+
         // A7: `sha256` only when the original in the mirror is byte for byte the mail in the target
         let ours = matches!(mail.import_result.as_deref(), Some("created" | "duplicate_elsewhere"));
         let send_sha = if ours || content_sha.as_deref() == Some(mail_sha.as_str()) {
@@ -363,7 +382,7 @@ impl Run<'_> {
         } else {
             return self.pass_over(Some(&mut e), "variant_unknown");
         };
-        self.upload_and_store(it, &mut e, &mail_id, send_sha, created_now)
+        self.upload_and_store(it, &mut e, &mail_id, send_sha)
     }
 
     /// The archive entry, new or carried on (as on the contract of kernel 0.11).
@@ -405,7 +424,7 @@ impl Run<'_> {
     }
 
     /// A5, then upload and `mail:storeArchivePdf` (A6).
-    fn upload_and_store(&mut self, it: &Item, e: &mut Entry, mail_id: &str, send_sha: Option<String>, fresh: bool) -> Result<(), Stop> {
+    fn upload_and_store(&mut self, it: &Item, e: &mut Entry, mail_id: &str, send_sha: Option<String>) -> Result<(), Stop> {
         let Some(a) = self.local.cfg.source.archive_pdf.clone() else { return Ok(()) };
         let path = std::path::PathBuf::from(&e.path);
         let mut uploaded_now = false;
@@ -413,8 +432,9 @@ impl Run<'_> {
         loop {
             match e.stage.as_str() {
                 "seen" => {
-                    // a ticket cannot be deleted: upload only for a task read as open
-                    if !(fresh && self.a12.task_open.contains(&e.key)) {
+                    // a ticket cannot be deleted: upload only for a task known as open (read by A5
+                    // above, or opened by this run's import)
+                    if !self.a12.task_open.contains(&e.key) {
                         match self.read_task(mail_id)? {
                             Task::Open => {
                                 self.a12.task_open.insert(e.key.clone());
@@ -597,7 +617,7 @@ impl Run<'_> {
             }
         }
         by_id.sort();
-        let start = self.core.now();
+        let start = freeze::run_start(self.core.env);
         let mut sums = Sums::default();
         let mut cursor = self.core.state.meta_get(freeze::META_AFTER)?;
         let mut budget = max_freeze;
