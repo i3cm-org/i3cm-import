@@ -222,6 +222,20 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     } else {
         None
     };
+    // a stop known before the step starts (the kernel or module cannot carry archive PDFs at all) is
+    // reported as a warning and does not change the exit code; stops during the run do
+    let arc_preset = arc_stopped.is_some();
+    if let Some(code) = &arc_stopped {
+        env.log.event(
+            env.clock.now(),
+            "WARN",
+            "archive_stopped",
+            crate::log::Event {
+                code: Some(code),
+                ..Default::default()
+            },
+        );
+    }
     let mut run = Run {
         arc: local.cfg.source.archive_pdf.as_ref().map(|_| Core::new(env, &state, &*up, arc_limits)),
         arc_stopped,
@@ -353,9 +367,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         );
     }
     crate::report::write_md(&local.report_dir, "mail-apply", env.clock.now(), &report, &md)?;
-    // any stop of the archive step, and any stop of freezeStock, ends the run with 1: the step did
-    // not do all it could
-    let arc_halted = arc_stopped_code.is_some() || freeze_stopped;
+    // any stop of the archive step during the run, and any stop of freezeStock, ends the run with
+    // 1: the step did not do all it could
+    let arc_halted = (arc_stopped_code.is_some() && !arc_preset) || freeze_stopped;
     Ok(exit.unwrap_or(if open_n + rejected_n > 0 || arc_halted { 1 } else { 0 }))
 }
 

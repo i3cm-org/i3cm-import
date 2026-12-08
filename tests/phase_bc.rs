@@ -1199,7 +1199,9 @@ fn archive_backfill_and_kernel_too_old() {
     let b = eml("b");
     let pb = h.mail(&h.cur, "alice/INBOX/2026-01-02_b", &b, None);
     h.archive(&pb, &pdf_bytes("b"));
-    assert_eq!(approved_run(&h, 10), 1, "the stopped archive step ends the run with 1");
+    // known before the step starts: a warning and the code in the report, exit code unchanged
+    assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
+    assert!(h.err.text().contains("WARN archive_stopped code=mail.kernel_too_old"));
     let res = &h.latest("mail-apply")["results"];
     assert_eq!(res["created"], 2);
     assert_eq!(res["archive"]["stopped"], "mail.kernel_too_old");
