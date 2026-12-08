@@ -256,7 +256,7 @@ A folder that does not fit is reported by `mail check` and `mail simulate` as th
 `config.kind_folder_mismatch` with the line number and the number of folders (no names); the count
 report has `kind_folder_mismatch: {folders, lines}` and the mapping table marks the rows.
 **On the ticket path `mail apply` stops with `config.kind_folder_mismatch` (exit 2)** before anything
-is written: otherwise a draft under a folder named, say, `Entwürfe` would freeze for good, or an
+is written: otherwise a draft under a folder named in another language would freeze for good, or an
 ordinary mail in a folder named `Trash` would stay unprotected and get no archive PDF. On the upload
 path of kernel 0.11 it stays a warning. Folders excluded by `include` (the default), unmapped folders
 and `skip` lines are never checked; with `--only` only that account's folders count.

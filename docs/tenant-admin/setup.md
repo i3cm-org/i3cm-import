@@ -47,11 +47,12 @@ profiles answers a token once) or an agent account with a token. Give it these `
 | Profile | What the tool needs it for |
 |---|---|
 | `dms:importer` | create documents in the scan sources (`dms:import`); it reads nothing |
-| `dms:sourceReader` | read the scan sources that name the account in `readers`, and their documents (the check of `target.source`, the snapshot of the source room) |
+| `dms:sourceReader` | read the scan source and its documents (the check of `target.source`, the snapshot of the source room). `dms` 0.4.x: it reads the scan sources that name the account in `readers`. `dms` 0.5: it is assigned by hand per scan source at the source's room (see [Profiles under kernel 0.12](#profiles-under-kernel-012)); `readers` gives no right by itself |
 | `dms:renderer` | read documents in every room: the snapshot compares the walk with all documents of the tenant (`duplicate_elsewhere`, documents outside the source room); report texts through `dms:render` |
 
-Then enter the account (or a group it belongs to) in **`readers`** of the scan source. Without it,
-`check` ends with `target.source_not_readable`.
+With `dms` 0.4.x, enter the account (or a group it belongs to) in **`readers`** of the scan source;
+with `dms` 0.5, assign `dms:sourceReader` to the account at the room of the scan source
+(`POST /v1/assignments` with `room`). Without it, `check` ends with `target.source_not_readable`.
 
 `dms:renderer` sees the documents of every room, also attachments in the rooms of other modules: give
 it only to the tenant's own import account. Without it the snapshot is limited to what the account can

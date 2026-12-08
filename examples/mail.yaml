@@ -25,6 +25,8 @@ source:
   # optional: carry the archive PDF beside each original over after the import
   # archive_pdf: archive-copy.pdf
   # archive_meta: { tool: example-archiver, tool_version: "2.0", pdf_a: PDF/A-2b }
+  # kernel 0.12: carry archive PDFs over also to mails of the target in other bytes (default false)
+  # archive_accept_other_variant: false
 include:
   trash: false
   junk: false
@@ -41,6 +43,9 @@ approval:
   by: ""
   date: ""
   map_sha256: ""
+  # the own consent to `mail apply --archive-only --freeze-stock`, set only after the owner of the
+  # mails decided that this account freezes the mails of the tenant (see docs/operator/running.md)
+  # freeze_stock: { by: "", date: "" }
 state_dir: ~/.local/share/i3cm-import/example-mail/state
 report_dir: ~/.local/share/i3cm-import/example-mail/reports
 limits:

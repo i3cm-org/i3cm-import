@@ -19,8 +19,12 @@ deposits, and cannot be undone. Who freezes the holding is the decision of the o
 2. Every run needs `--max-freeze <N>`: the budget of mails `freezeStock` checks in that run. It is
    independent of `--max-mails`, which still counts the archive PDFs carried over.
 3. The preconditions are checked in a fixed order, the cheap and local ones before any request.
-4. The cursor is kept in the state after every page; a later run goes on there. Errors of
-   `freezeStock` end the paging, never the carrying over of PDFs to mails already frozen.
+4. The cursor is kept in the state after every page; a later run goes on there. Refusals of
+   `freezeStock` (for example `rights.denied`, a second `module.timeout`, `idempotency.*`) end the
+   paging, not the carrying over of PDFs to mails already frozen, and the run ends with exit code 1.
+   Errors of the classes "everything stops" and transient (after their repeats) end the whole run,
+   as for every other call.
+7. `--freeze-stock` cannot be combined with `--only`: `freezeStock` acts on the whole tenant.
 5. The numbers for the decision come from a dry run (`mail check --freeze-preview`), which starts
    with a probe of one mail and requires every answer to confirm `dryRun: true`; an answer that does
    not is taken as a real call and stops everything at once.

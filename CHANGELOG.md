@@ -46,6 +46,12 @@ All notable changes to this project are documented in this file. The format foll
 - `mail texts` under `dms` 0.5: `dms.not_renderable` is `none:not_renderable` and never sent again;
   `object.frozen` leaves the text open for the next run, three in a row stop the run
   (`texts.frozen_not_derivable`); the snapshot reads `rooms`.
+- Review fixes on the kernel 0.12 work: passed-over archive candidates leave no state entry, and
+  outside `--archive-only` the archive step starts no upload for earlier mails (the first-run bound
+  cannot be bypassed); any stop of the archive step or of `freezeStock` ends the run with exit code
+  1; `--freeze-stock` refuses `--only`; the dry run names counts only, prints partial sums when it
+  stops, and never repeats a call; `rooms: null` is malformed; the task is read before the variant
+  check.
 
 ### Added
 

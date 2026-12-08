@@ -409,9 +409,14 @@ the import:
    tenant.
 
 Passed-over mails (`skipped.*`) are no end state: a ticket already uploaded is discarded (an orphan
-with its size), the entry goes back to `seen`, and the next run looks at the mail again. They never
-lead to exit code 1 and count in no stop rule, except `task_unreadable`. `archive.task_unreadable`
-and `archive.worker_race` end the archive step and the run with exit code 1. When at least 20 and more
+with its size), no entry is kept for a mail without a ticket, and the next `--archive-only` run
+looks at the mail again. Outside `--archive-only` the archive step starts uploads only for mails the
+same run imported, and otherwise carries on only entries that already hold a ticket, so every new
+upload for an earlier mail goes through the bounded `--archive-only`. They never
+lead to exit code 1 and count in no stop rule, except `task_unreadable`. Every stop of the archive
+step (`results.archive.stopped`: `archive.task_unreadable`, `archive.worker_race`,
+`response.malformed`, `mail.not_archiver`, three `rights.denied` in a row, …) and every stop of
+`freezeStock` (`results.archive.freeze_stock.stopped`) ends the run with exit code 1. When at least 20 and more
 than a tenth of the frozen mails looked at had no task, `results.archive.warnings` names
 `many_no_task`, and the Markdown report explains it: these mails cannot be served by this tool;
 clear it up with the operator of the `mail` module.
@@ -447,8 +452,10 @@ anything is written; 1 to 3 before any request): (1) `--archive-only`, else
 **Run.** Pages of `freezeStock {limit, after}` from the cursor in the state. `--max-freeze <N>` is the
 budget of mails `freezeStock` checks in this run: each page has the smaller of 100 and the rest of
 the budget as its limit, and the budget drops by it. `--max-mails` and `--max-bytes` still count the
-archive PDFs carried over; when they are reached the archive step ends and no further page is
-called. After every page its `next` is written to the state (`meta.freeze_stock_after`); a later run
+uploads of archive PDFs (an upload that ends as a lost race, a rejection or a passed-over mail uses
+the budget as well); when they are reached the archive step ends and no further page is called.
+`--freeze-stock` cannot be combined with `--only` (`config.invalid`): `freezeStock` acts on the whole
+tenant. After every page its `next` is written to the state (`meta.freeze_stock_after`); a later run
 goes on there; at the end of the tenant (`next: null`) the cursor is removed
 (`meta.freeze_stock_done_at` set) and a further run starts at the beginning. When `next` has the form
 of a UUID, the mails of the work list up to it (ordered by object id) are carried over after each

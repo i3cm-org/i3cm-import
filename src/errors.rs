@@ -302,8 +302,8 @@ pub const CODES: &[Code] = &[
     Code {
         id: "texts.render_contract_unknown",
         severity: Exit2,
-        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x).",
-        remedy: "Check the dms version with check; use a tool version that knows the contract, or run without text sources.",
+        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: plain releases 0.4.x and 0.5.x; pre-releases such as 0.5.0-alpha.1 are refused, their contract may differ).",
+        remedy: "Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract.",
     },
     Code {
         id: "config.kind_folder_mismatch",
@@ -314,7 +314,7 @@ pub const CODES: &[Code] = &[
     Code {
         id: "apply.no_date_limit",
         severity: Exit3,
-        explanation: "More mails than limits.max_no_date were rejected with mail.no_date in this run.",
+        explanation: "The number of mails rejected with mail.no_date in this run reached limits.max_no_date.",
         remedy: "Clear up why the mails have no date lines (for example drafts, or a module version that drops every date); adjust limits.max_no_date.",
     },
     Code {
