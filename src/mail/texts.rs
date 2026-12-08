@@ -408,6 +408,10 @@ struct Results {
     ok: u64,
     present: u64,
     done: u64,
+    /// `dms.not_renderable`: the module keeps no text for the media type (`dms` 0.5).
+    not_renderable: u64,
+    /// `object.frozen`: the text stays open for the next run (`dms` 0.5).
+    frozen: u64,
     locked: u64,
     conflict: u64,
     /// The document changed (other content) while the text was being sent.
@@ -435,13 +439,21 @@ struct Writer<'a> {
     denied_row: u32,
     open_row: u32,
     locked_row: u32,
+    /// `object.frozen` answers in a row.
+    frozen_row: u32,
     r: Results,
 }
 
-/// `skipped:<error_id>`: the kernel rejected the text.
+/// `skipped:<error_id>`: the kernel rejected the text. `skipped:object.frozen` is no rejection: the
+/// text stays open and the next run sends it again by itself.
 fn text_rejected(r: &str) -> bool {
-    r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
+    r != OBJECT_FROZEN && r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
 }
+
+/// The text result of an `object.frozen` answer.
+const OBJECT_FROZEN: &str = "skipped:object.frozen";
+/// `object.frozen` answers in a row that end the run.
+const FROZEN_IN_A_ROW: u32 = 3;
 
 impl Writer<'_> {
     fn now(&self) -> String {
@@ -533,7 +545,28 @@ impl Writer<'_> {
         let key = op_key("mail-texts", self.tenant, &doc.id, &sha, "render", "", &md_hash[..16]);
         let (mut locks, mut conflicts) = (0, 0);
         loop {
-            match self.api.module_op("dms", "render", &body, &key) {
+            let answer = self.api.module_op("dms", "render", &body, &key);
+            if !matches!(&answer, Err(x) if x.is("object.frozen")) {
+                self.frozen_row = 0;
+            }
+            match answer {
+                // `dms` 0.5 keeps no text for this media type: no rejection, in no stop rule
+                Err(err) if err.is("dms.not_renderable") => {
+                    self.r.not_renderable += 1;
+                    return self.finish(e, "none:not_renderable");
+                }
+                // `md` is not declared derived on the frozen attachment, or the account lacks `derive`:
+                // the text stays open; three in a row show that every further call would fail as well
+                Err(err) if err.is("object.frozen") => {
+                    self.log("WARN", "text_open", e, Some(&err));
+                    self.r.frozen += 1;
+                    self.finish(e, OBJECT_FROZEN)?;
+                    self.frozen_row += 1;
+                    if self.frozen_row >= FROZEN_IN_A_ROW {
+                        return Err(Stop::Fail(Fail::new("texts.frozen_not_derivable")));
+                    }
+                    return Ok(());
+                }
                 Ok(reply) => {
                     self.present_row = 0;
                     self.rejected_row = 0;
@@ -889,7 +922,8 @@ fn plan(
             let key = format!("{KEY_PREFIX}{sha}|{}", doc.id);
             let existing = state.get(&key)?;
             match existing.as_ref().and_then(|e| e.text_result.as_deref()) {
-                Some("ok" | "present" | "done") => {
+                // stored, present, done, or no text for the media type: never sent again
+                Some("ok" | "present" | "done" | "none:not_renderable") => {
                     t.known += 1;
                     continue;
                 }
@@ -970,6 +1004,7 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
         denied_row: 0,
         open_row: 0,
         locked_row: 0,
+        frozen_row: 0,
         r: Results::default(),
     };
     let mut stopped: Option<Stop> = None;
@@ -1081,7 +1116,8 @@ pub(super) fn run(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote
     if apply {
         let r = &w.r;
         report["results"] = json!({
-            "ok": r.ok, "present": r.present, "done": r.done, "locked": r.locked, "conflict": r.conflict,
+            "ok": r.ok, "present": r.present, "done": r.done, "not_renderable": r.not_renderable, "frozen": r.frozen,
+            "locked": r.locked, "conflict": r.conflict,
             "changed": r.changed, "response_changed": r.response_changed,
             "rejected": r.rejected, "open": r.open, "sent": r.sent, "bytes_sent": r.bytes_sent,
             "retry_rejected": opts.retry_rejected, "drift": drift, "stopped": stopped_code,

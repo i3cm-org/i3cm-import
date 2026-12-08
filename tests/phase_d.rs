@@ -894,3 +894,107 @@ fn a_second_mail_directory_of_the_same_mail_is_tried_when_the_first_gave_nothing
     assert_eq!(r["mails"]["same_target"], 0);
     assert_eq!(r["texts"]["would_write"], 1);
 }
+
+// ---------------------------------------------------------------- kernel 0.12: 123, T3, T4
+
+fn apply_keys(h: &DH, keys: &Path) -> i32 {
+    h.apply(TextsOpts {
+        max_docs: Some(10),
+        ..with_keys(keys)
+    })
+}
+
+/// `mail texts` against kernel 0.12 with `dms` 0.5: objects name `rooms`.
+fn texts_012(n: usize) -> (DH, PathBuf, String) {
+    let h = DH::new();
+    h.mock.tickets(Some("0.5.0"));
+    h.mock.rooms();
+    let m = eml("t12");
+    let d = h.mail("bob/INBOX/2026-01-03_t12", &m);
+    let mail = "00000000-0000-4000-9000-0000000000f1";
+    h.mock.add_mail(mail, ROOM_B, Some(&fake_mail_key(&m)));
+    // the mail lies in a work room as well
+    h.mock.fake.borrow_mut().extra_rooms.insert(mail.into(), vec!["mail-work-archive".into()]);
+    for i in 0..n {
+        let tag = format!("k{i}");
+        h.file(&d, &format!("{tag}.pdf"), &att(&tag));
+        h.file(&d, &format!("{tag}.pdf.md"), &ok_response(&format!("Text {tag}")));
+        h.mock.add_attachment(
+            mail,
+            &format!("00000000-0000-4000-a000-0000000003{i:02}"),
+            ROOM_B,
+            &sha(&att(&tag)),
+            "application/pdf",
+            false,
+        );
+    }
+    let keys = h.keys(&[&d.join("original.eml")]);
+    h.approve();
+    (h, keys, mail.to_string())
+}
+
+#[test]
+fn case_123_mail_texts_under_kernel_012() {
+    // the snapshot reads rooms; not_renderable is counted, no rejection, never sent again
+    let (h, keys, _) = texts_012(3);
+    assert_eq!(h.simulate(with_keys(&keys)), 0, "{}", h.err.text());
+    let r = h.latest("mail-texts-simulate");
+    assert_eq!(r["mails"]["matched_key"], 1, "the mail is found in the room of its mailbox: {}", r["mails"]);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        vec![Action::Respond(err(409, "dms.not_renderable")), Action::Respond(err(409, "dms.not_renderable"))],
+    ));
+    assert_eq!(apply_keys(&h, &keys), 0, "{}", h.err.text());
+    let res = h.latest("mail-texts-apply")["results"].clone();
+    assert_eq!(
+        (res["not_renderable"].clone(), res["ok"].clone(), res["rejected"].clone()),
+        (json!(2), json!(1), json!({}))
+    );
+    h.clock.advance(std::time::Duration::from_secs(60));
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    h.mock.clear_log();
+    assert_eq!(apply_keys(&h, &keys), 0, "{}", h.err.text());
+    assert!(h.renders().is_empty(), "not_renderable is never sent again");
+
+    // three rights.denied in a row end the run
+    let (h, keys, _) = texts_012(4);
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    let denied = || Action::Respond(err(403, "rights.denied"));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/render", vec![denied(), denied(), denied()]));
+    assert_eq!(apply_keys(&h, &keys), 3);
+    assert!(h.err.text().contains("apply.rejected_in_a_row"));
+}
+
+#[test]
+fn object_frozen_on_attachment_texts() {
+    // frozen, frozen, ok, frozen: the run goes on; the open texts go again in the next run
+    let (h, keys, _) = texts_012(4);
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    let frozen = || Action::Respond(err(409, "object.frozen"));
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/dms/ops/render",
+        vec![frozen(), frozen(), Action::Forward, frozen()],
+    ));
+    assert_eq!(apply_keys(&h, &keys), 0, "{}", h.err.text());
+    let res = h.latest("mail-texts-apply")["results"].clone();
+    assert_eq!(
+        (res["frozen"].clone(), res["ok"].clone(), res["rejected"].clone()),
+        (json!(3), json!(1), json!({}))
+    );
+    h.clock.advance(std::time::Duration::from_secs(60));
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    h.mock.clear_log();
+    assert_eq!(apply_keys(&h, &keys), 0, "{}", h.err.text());
+    assert_eq!(h.renders().len(), 3, "without --retry-rejected");
+    assert_eq!(h.latest("mail-texts-apply")["results"]["ok"], 3);
+
+    // three in a row end the run
+    let (h, keys, _) = texts_012(4);
+    assert_eq!(h.simulate(with_keys(&keys)), 0);
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/render", vec![frozen(), frozen(), frozen()]));
+    assert_eq!(apply_keys(&h, &keys), 3);
+    assert!(h.err.text().contains("texts.frozen_not_derivable"));
+    assert_eq!(h.renders().len(), 3);
+}
