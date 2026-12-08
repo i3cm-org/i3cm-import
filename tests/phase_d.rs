@@ -669,6 +669,16 @@ fn too_large_responses_are_listed_warned_and_end_with_one() {
     let d1 = h.cur.join("alice/INBOX/2026-01-01_one");
     h.file(&d1, "w.pdf", &att("w"));
     h.file(&d1, "w.pdf.md", &vec![b' '; 1048577]);
+    // its document in the target has no text yet
+    let mail1 = h.imported_mail(&eml("one"));
+    h.mock.add_attachment(
+        &mail1,
+        "00000000-0000-4000-a000-000000000009",
+        ROOM_A,
+        &sha(&att("w")),
+        "application/pdf",
+        false,
+    );
     assert_eq!(h.simulate(with_keys(&s.keys)), 1, "{}", h.err.text());
     let r = h.latest("mail-texts-simulate");
     assert_eq!(r["attachments"]["unusable"]["too_large"], 1);
