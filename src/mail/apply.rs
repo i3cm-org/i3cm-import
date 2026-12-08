@@ -270,6 +270,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     let ar = std::mem::take(&mut run.ar);
     let a12 = std::mem::take(&mut run.a12);
     let freeze_sums = run.freeze.take();
+    let freeze_stopped = freeze_sums.as_ref().is_some_and(|f| f.stopped.is_some());
     let arc_stopped = run.arc_stopped.take();
     let arc_stopped_code = arc_stopped.clone();
     drop(run);
@@ -352,8 +353,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         );
     }
     crate::report::write_md(&local.report_dir, "mail-apply", env.clock.now(), &report, &md)?;
-    // the stops of the archive step that point at the account or the tenant end the run with 1
-    let arc_halted = matches!(arc_stopped_code.as_deref(), Some("archive.task_unreadable" | "archive.worker_race"));
+    // any stop of the archive step, and any stop of freezeStock, ends the run with 1: the step did
+    // not do all it could
+    let arc_halted = arc_stopped_code.is_some() || freeze_stopped;
     Ok(exit.unwrap_or(if open_n + rejected_n > 0 || arc_halted { 1 } else { 0 }))
 }
 

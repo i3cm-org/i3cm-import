@@ -343,6 +343,10 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
             }
             // the consent to freeze the holding, in a fixed order, before any request
             if o.freeze_stock {
+                // freezeStock acts on the whole tenant: it cannot be bounded to one account
+                if o.only.is_some() {
+                    return Err(Fail::new("config.invalid").at("--only with --freeze-stock"));
+                }
                 if !o.archive_only {
                     return Err(Fail::new("archive.freeze_unsupported").at("--archive-only"));
                 }

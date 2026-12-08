@@ -1199,7 +1199,7 @@ fn archive_backfill_and_kernel_too_old() {
     let b = eml("b");
     let pb = h.mail(&h.cur, "alice/INBOX/2026-01-02_b", &b, None);
     h.archive(&pb, &pdf_bytes("b"));
-    assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
+    assert_eq!(approved_run(&h, 10), 1, "the stopped archive step ends the run with 1");
     let res = &h.latest("mail-apply")["results"];
     assert_eq!(res["created"], 2);
     assert_eq!(res["archive"]["stopped"], "mail.kernel_too_old");
@@ -1243,7 +1243,7 @@ fn archive_not_archiver_stops_only_the_step() {
         "/v1/modules/mail/ops/storeArchivePdf",
         vec![Action::Respond(err(403, "mail.not_archiver"))],
     ));
-    assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
+    assert_eq!(approved_run(&h, 10), 1, "the stopped archive step ends the run with 1");
     let res = &h.latest("mail-apply")["results"];
     assert_eq!(res["created"], 3);
     assert_eq!(res["archive"]["stopped"], "mail.not_archiver");
