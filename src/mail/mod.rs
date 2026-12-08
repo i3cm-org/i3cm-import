@@ -1139,12 +1139,12 @@ pub(crate) fn load_pending(path: &Path) -> Result<HashSet<String>, Fail> {
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line).map_err(|_| Fail::new("config.invalid").at(&format!("--pending line {}", i + 1)))?;
+        let v: Value = serde_json::from_str(line).map_err(|_| Fail::new("config.invalid").at(format!("--pending line {}", i + 1)))?;
         let ph = v
             .get("path_hash")
             .or_else(|| v.get("mail"))
             .and_then(Value::as_str)
-            .ok_or_else(|| Fail::new("config.invalid").at(&format!("--pending line {}", i + 1)))?;
+            .ok_or_else(|| Fail::new("config.invalid").at(format!("--pending line {}", i + 1)))?;
         set.insert(ph.to_string());
     }
     Ok(set)
