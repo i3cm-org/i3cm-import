@@ -55,7 +55,7 @@ After every kernel update run `scan check` again before the next `apply`.
    them over to mails imported earlier (for example after `results.archive.stopped` named
    `mail.kernel_too_old` or `mail.not_archiver` and the cause was fixed). A stop during the run ends
    the run with 1; one known before the step starts (old kernel, no `storeArchivePdf`) is a warning
-   with exit code 0.
+   that leaves the exit code unchanged.
 6. With `texts.attachments` in the configuration: `i3cm-import mail texts simulate --config FILE
    [--keys FILE] [--only ACCOUNT]` pairs the attachment files of each mail directory with the
    attachment documents of its mail (only by SHA-256 = `contentHash`) and writes

@@ -1535,7 +1535,7 @@ fn case_134_freeze_preview() {
         assert_eq!(preview(&h, Some(250)), 3, "{dry}");
         assert_eq!(freezes(&h).len(), 1);
         let e = h.err.text();
-        assert!(e.contains("archive.dry_run_unconfirmed") && e.contains("at most 1 mails"), "{e}");
+        assert!(e.contains("archive.dry_run_unconfirmed") && e.contains("at most 1 mail may"), "{e}");
     }
     // (e) the third page without confirmation: no fourth call, its limit is named
     let h = preview_scene(400);
@@ -1597,7 +1597,7 @@ fn case_134_freeze_preview() {
     assert!(h.err.text().contains("config.invalid"));
 }
 
-// ================================================================ review fixes
+// ================================================================ further cases
 
 #[test]
 fn archive_only_before_freezing_leaves_nothing_for_a_plain_apply() {
@@ -1779,7 +1779,7 @@ fn upgrade_pending_stops_the_mail_import() {
     }
 }
 
-// ================================================================ review round 2
+// ================================================================ more cases
 
 #[test]
 fn a_plain_apply_does_not_start_archive_uploads_for_existing_mails() {
@@ -1859,7 +1859,7 @@ fn the_preview_never_repeats_a_call() {
         ));
         assert_eq!(preview(&h, Some(50)), 3);
         assert_eq!(freezes(&h).len(), 1, "exactly one request");
-        assert!(h.err.text().contains("at most 1 mails"), "{}", h.err.text());
+        assert!(h.err.text().contains("at most 1 mail may"), "{}", h.err.text());
     }
 }
 
@@ -1974,4 +1974,24 @@ fn rooms_null_in_mail_objects_is_malformed() {
     set_rooms(&h, MB_A, Value::Null);
     assert_eq!(h.check(), 3);
     assert!(h.err.text().contains("response.malformed"));
+}
+
+#[test]
+fn a_preview_answer_that_is_no_json_object_names_the_at_most_count() {
+    for body in [b"not json".to_vec(), b"[1, 2]".to_vec()] {
+        let h = preview_scene(10);
+        h.mock.rule(Rule::new(
+            "POST",
+            "/v1/modules/mail/ops/freezeStock",
+            vec![Action::Respond(i3cm_import::transport::Response {
+                status: 200,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body,
+            })],
+        ));
+        assert_eq!(preview(&h, Some(50)), 3);
+        let e = h.err.text();
+        assert!(e.contains("response.malformed") && e.contains("at most 1 mail may have been frozen"), "{e}");
+        assert_eq!(freezes(&h).len(), 1);
+    }
 }

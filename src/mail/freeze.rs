@@ -155,8 +155,10 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
                         || matches!(e.class(), crate::api::Class::Transient | crate::api::Class::InProgress)
                         || e.is("module.timeout") =>
                 {
-                    return Err(Fail::halt(&e.code(), e.status).at(format!("at most {limit} mails may have been frozen by this call")));
+                    return Err(Fail::halt(&e.code(), e.status).at(at_most(limit)));
                 }
+                // a successful answer that is no JSON object: what the call did is unknown as well
+                Err(e) if e.is("response.malformed") => return Err(Fail::halt(&e.code(), e.status).at(at_most(limit))),
                 // the module does not know the dry run or the operation: nothing was frozen
                 Err(e) if probe && (e.is("mail.bad_params") || e.is("mail.unknown_operation") || e.is("module.unknown_operation")) => {
                     return Err(Fail::new("archive.freeze_unsupported").at("dryRun"));
@@ -173,7 +175,8 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
                     None => "-".into(),
                 };
                 return Err(Fail::new("archive.dry_run_unconfirmed").at(format!(
-                    "at most {limit} mails may have been frozen by this call; frozen {}, waiting {}, skipped {}",
+                    "{}; frozen {}, waiting {}, skipped {}",
+                    at_most(limit),
                     n("frozen"),
                     n("waiting"),
                     n("skipped")
@@ -217,6 +220,12 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
         log.out(&format!("complete: {}", sums.done));
     }
     result.map(|_| 0)
+}
+
+/// "at most N mails may have been frozen by this call", in the singular for one.
+fn at_most(limit: u64) -> String {
+    let noun = if limit == 1 { "mail" } else { "mails" };
+    format!("at most {limit} {noun} may have been frozen by this call")
 }
 
 /// The start of a run as it enters the idempotency keys of `freezeStock`: the time with a random
