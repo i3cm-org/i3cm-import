@@ -530,6 +530,9 @@ impl ScanConfig {
 /// module reads).
 pub const MAIL_ORIGINAL_LIMIT: u64 = 16 * 1024 * 1024;
 
+/// Upper bound of `limits.max_large_original_bytes`: a large mail is cut in memory.
+pub const LARGE_ORIGINAL_LIMIT: u64 = 1024 * 1024 * 1024;
+
 /// One variant of the mail holding (a mirror root), in order of rank.
 #[derive(Clone, Debug)]
 pub struct Mirror {
@@ -662,6 +665,9 @@ pub struct MailLimits {
     pub max_mails: u64,
     pub max_bytes: u64,
     pub max_original_bytes: u64,
+    /// Originals above `max_original_bytes` up to this size go as large mails (original, `stripped`
+    /// copy and large parts); 0: off, larger originals are left out.
+    pub max_large_original_bytes: u64,
     pub max_open_uploads: u64,
     /// On the ticket path: the own bound on the bytes of unconsumed tickets.
     pub max_staged_bytes: u64,
@@ -669,6 +675,13 @@ pub struct MailLimits {
     pub max_no_date: u64,
     pub report_max_age_h: u64,
     pub drift_percent: u64,
+}
+
+impl MailLimits {
+    /// The largest original that is imported at all (as a whole or as a large mail).
+    pub fn original_bound(&self) -> u64 {
+        self.max_original_bytes.max(self.max_large_original_bytes)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1108,6 +1121,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
         max_mails: 0,
         max_bytes: 0,
         max_original_bytes: MAIL_ORIGINAL_LIMIT,
+        max_large_original_bytes: 0,
         max_open_uploads: 80,
         max_staged_bytes: STAGED_DEFAULT,
         max_no_date: 100,
@@ -1119,6 +1133,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
             "max_mails",
             "max_bytes",
             "max_original_bytes",
+            "max_large_original_bytes",
             "max_open_uploads",
             "max_staged_bytes",
             "max_no_date",
@@ -1140,6 +1155,12 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
                 return Err(invalid("limits.max_original_bytes"));
             }
             limits.max_original_bytes = x;
+        }
+        if let Some(x) = l.u64_opt("max_large_original_bytes")? {
+            if x != 0 && (x <= limits.max_original_bytes || x > LARGE_ORIGINAL_LIMIT) {
+                return Err(invalid("limits.max_large_original_bytes"));
+            }
+            limits.max_large_original_bytes = x;
         }
         if let Some(x) = l.u64_opt("max_open_uploads")? {
             if x == 0 || x > 95 {
@@ -1252,6 +1273,9 @@ impl MailConfig {
             },
         });
         // only when set, so that configurations without it keep their `config_sha256`
+        if self.limits.max_large_original_bytes > 0 {
+            v["limits"]["max_large_original_bytes"] = json!(self.limits.max_large_original_bytes);
+        }
         if self.source.archive_accept_other_variant {
             v["source"]["archive_accept_other_variant"] = json!(true);
         }

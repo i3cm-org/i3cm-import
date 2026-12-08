@@ -2,6 +2,7 @@
 //! already made for mail attachments).
 
 mod apply;
+pub mod big;
 pub mod freeze;
 mod texts;
 
@@ -967,7 +968,7 @@ pub(crate) fn classify(
             let mut received_at = None;
             let (sha, size, mut status) = if !d.has_original {
                 (None, 0, Some(Status::Skipped("no_original")))
-            } else if d.size > cfg.limits.max_original_bytes {
+            } else if d.size > cfg.limits.original_bound() {
                 (None, d.size, Some(Status::Skipped("too_large")))
             } else {
                 match read_metadata(&d.dir, &cfg.source.metadata) {
@@ -997,7 +998,7 @@ pub(crate) fn classify(
                         }
                         match hash_cached(env, state, &d.original, &mut hashing)? {
                             None => (None, d.size, Some(Status::Skipped("unreadable"))),
-                            Some((n, _)) if n > cfg.limits.max_original_bytes => (None, n, Some(Status::Skipped("too_large"))),
+                            Some((n, _)) if n > cfg.limits.original_bound() => (None, n, Some(Status::Skipped("too_large"))),
                             Some((n, h)) => (Some(h), n, None),
                         }
                     }
@@ -1353,7 +1354,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         },
         "hashing": {"read": c.hashing.read, "cached": c.hashing.cached},
         "results": null,
-        "not_imported": json!({"mails_too_large": too_large_mails(c, cfg.limits.max_original_bytes)}),
+        "not_imported": json!({"mails_too_large": too_large_mails(c, cfg.limits.original_bound())}),
         "entries": entries,
     });
     if cfg.source.archive_pdf.is_some() {

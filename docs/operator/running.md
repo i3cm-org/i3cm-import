@@ -56,6 +56,26 @@ drafts) and only for mails that are not left out themselves. A text counts only 
 attachment document is already in the target and has no text yet; texts of mails not imported yet
 show up once the mail is in the target.
 
+### Large mails
+
+The `mail` module reads at most 16 MiB of a mail. With `limits.max_large_original_bytes` set,
+a larger original goes as three kinds of uploads: the complete original (stored unchanged as the
+mail's content), a `stripped` copy in which the bodies of all leaf parts over 4 MiB are empty (the
+module parses this copy), and those parts, decoded, named by their MIME path in IMAP style (`1`,
+`1.2`, `2.1.3`) with size and SHA-256. A large part inside an attached mail cuts the whole attached
+mail. Transfer encodings other than base64 and quoted-printable are passed on as they are. The
+mail is read and cut before anything goes up: a mail that changed since the walk is booked as
+changed; one with no part to cut or whose `stripped` copy would still be over 16 MiB is rejected
+with `mail.too_large`, one with more than 100 parts to cut with `mail.too_many_parts`. These
+rejections do not count in the row of ten; they are tried again with `--retry-rejected` or
+`--pending`. After the import the tool discards the `stripped` upload, and the part uploads too when
+the import did not succeed (where the kernel allows it; tickets expire by themselves). The
+`stripped` copy and the parts count in `results.bytes_uploaded` but not in `--max-bytes` or the
+bound on open uploads. A large mail is held in memory while it is sent: plan for up to twice the
+size of the largest original. `results.large` counts the large mails imported in a run. To bring
+mails left out earlier: set the key, run `mail simulate`, then `mail apply --pending` with the new
+pending list.
+
 ### Pending lists and `--pending`
 
 Every `mail simulate` also writes `mail-pending-<time>.jsonl` to `report_dir`: one JSON object per

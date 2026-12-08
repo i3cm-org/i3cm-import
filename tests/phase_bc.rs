@@ -921,6 +921,63 @@ fn case_57_rejected_mails() {
     assert_eq!(h.imports().len(), 1, "nothing after the stop");
 }
 
+/// A mail with an attachment of `n` bytes, base64 in lines of 76.
+fn big_eml(n: usize) -> (Vec<u8>, Vec<u8>) {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let data: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+    let mut enc = Vec::new();
+    for ch in data.chunks(3) {
+        let b = [ch[0], *ch.get(1).unwrap_or(&0), *ch.get(2).unwrap_or(&0)];
+        let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            enc.push(if i <= ch.len() { A[((v >> (18 - 6 * i)) & 63) as usize] } else { b'=' });
+        }
+    }
+    let mut body = b"From: alice@mail.example\r\nTo: bob@mail.example\r\nSubject: big\r\nDate: Sat, 31 Jan 2026 10:00:00 +0000\r\nMessage-ID: <big@mail.example>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nsee attachment\r\n--b\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n".to_vec();
+    for line in enc.chunks(76) {
+        body.extend_from_slice(line);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    (body, data)
+}
+
+#[test]
+fn large_mails_go_as_original_stripped_and_parts() {
+    let h = MH::new();
+    let (raw, data) = big_eml(5 * 1024 * 1024);
+    h.mail(&h.cur, "alice/INBOX/2026-01-01_big", &raw, None);
+    h.mail(&h.cur, "alice/INBOX/2026-01-02_small", &eml("small"), None);
+    // without the switch the large mail is left out
+    h.write(&h.yaml(MAP, "  max_original_bytes: 4194304\n"));
+    h.approve();
+    assert_eq!(h.simulate(), 1);
+    assert_eq!(h.latest("mail-simulate")["not_imported"]["mails_too_large"]["count"], 1);
+    // with it the mail goes as a large mail
+    h.write(&h.yaml(MAP, "  max_original_bytes: 4194304\n  max_large_original_bytes: 104857600\n"));
+    h.approve();
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.latest("mail-simulate")["not_imported"]["mails_too_large"]["count"], 0);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let imports = h.imports();
+    assert_eq!(imports.len(), 2);
+    let big = imports.iter().find(|b| b.get("stripped").is_some()).expect("a large import");
+    let parts = big["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["part"], "2");
+    assert_eq!(parts[0]["size"], data.len() as u64);
+    assert_eq!(parts[0]["sha256"], sha(&data).as_str());
+    assert_ne!(big["stripped"], big["upload"]);
+    assert!(imports.iter().any(|b| b.get("stripped").is_none()), "the small mail goes as before");
+    let r = h.latest("mail-apply");
+    assert_eq!(r["results"]["large"], 1);
+    assert_eq!(r["results"]["created"], 2);
+    // bounds of the switch
+    h.write(&h.yaml(MAP, "  max_original_bytes: 4194304\n  max_large_original_bytes: 1000\n"));
+    assert_eq!(h.simulate(), 2);
+    assert!(h.err.text().contains("limits.max_large_original_bytes"));
+}
+
 #[test]
 fn pending_list_names_all_left_out_and_apply_pending_takes_only_them() {
     let h = MH::new();
