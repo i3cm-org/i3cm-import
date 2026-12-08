@@ -768,7 +768,7 @@ fn plan(
     // documents decided with a usable response (also when visited again)
     let mut decided: HashSet<String> = HashSet::new();
     // documents listed as left out (once each, also when visited again)
-    let mut listed: HashSet<String> = HashSet::new();
+    let mut listed_left_out: HashSet<String> = HashSet::new();
     for it in &c.items {
         if pending.is_some_and(|p| !p.contains(&it.path_hash)) {
             continue;
@@ -923,7 +923,7 @@ fn plan(
                 Err(reason) => {
                     bump(&mut t.no_text, reason);
                     // left out although the document has no text: never silent
-                    if *reason == "too_large" && listed.insert(doc.id.clone()) {
+                    if *reason == "too_large" && listed_left_out.insert(doc.id.clone()) {
                         t.too_large_list.push(json!({"mail": it.path_hash, "sha256": sha}));
                         t.pending.push(json!({"kind": "text_too_large", "mail": it.path_hash, "sha256": sha}));
                     }
