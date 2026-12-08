@@ -12,7 +12,8 @@ use crate::api::{Api, ApiError, Class, op_key};
 use crate::common::hash_cached;
 use crate::config::ARCHIVE_PDF_LIMIT;
 use crate::engine::{Core, Uploaded};
-use crate::mail::{Item, Status};
+use crate::mail::freeze::{self, Sums};
+use crate::mail::{Classified, Item, Status};
 use crate::state::Entry;
 
 /// Mails read ahead in one batch read.
@@ -552,5 +553,141 @@ impl Run<'_> {
             self.stop_step("archive.worker_race");
         }
         Ok(())
+    }
+}
+
+impl Run<'_> {
+    /// The archive step for known mails: read ahead in groups of 200 just before their turn (under
+    /// the contract of kernel 0.12), then each mail.
+    pub(super) fn process_items(&mut self, c: &Classified, idxs: &[usize], begin: bool) -> Result<(), Stop> {
+        let group = if self.contract012 { PREFETCH } else { idxs.len().max(1) };
+        for chunk in idxs.chunks(group) {
+            if self.contract012 {
+                let mut ids = Vec::new();
+                for &i in chunk {
+                    if let Some(id) = self.needs_read(&c.items[i], begin)? {
+                        ids.push(id);
+                    }
+                }
+                self.prefetch(&ids)?;
+            }
+            for &i in chunk {
+                self.archive(&c.items[i], begin)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `--freeze-stock`: pages of `freezeStock` within the budget `max_freeze`, the cursor kept in
+    /// `meta` after every page; after each page whose `next` is a UUID the mails of the work list up
+    /// to it are carried over; the rest of the work list follows in any case (mails not frozen yet
+    /// are passed over and come in a later run).
+    pub(super) fn freeze_stock(&mut self, c: &Classified, known: &[usize], max_freeze: u64) -> Result<(), Stop> {
+        // the work list in the order of the object id (lower case, byte order)
+        let mut by_id: Vec<(String, usize)> = Vec::new();
+        let mut without: Vec<usize> = Vec::new();
+        for &i in known {
+            let id = match c.items[i].state_key() {
+                Some(k) => self.core.state.get(&k)?.and_then(|e| e.object_id),
+                None => None,
+            };
+            match id {
+                Some(id) => by_id.push((id.to_ascii_lowercase(), i)),
+                None => without.push(i),
+            }
+        }
+        by_id.sort();
+        let start = self.core.now();
+        let mut sums = Sums::default();
+        let mut cursor = self.core.state.meta_get(freeze::META_AFTER)?;
+        let mut budget = max_freeze;
+        let mut cap = freeze::PAGE;
+        let mut done = 0usize;
+        let mut deferred = false;
+        let result = (|| -> Result<(), Stop> {
+            while budget > 0 && sums.stopped.is_none() && self.arc_stopped.is_none() {
+                let Some((page, used)) = self.freeze_page(cursor.as_deref(), cap.min(budget).max(1), &start, &mut cap, &mut sums)? else {
+                    break;
+                };
+                budget = budget.saturating_sub(used);
+                match page.next {
+                    None => {
+                        self.core.state.meta_del(freeze::META_AFTER)?;
+                        self.core.state.meta_set(freeze::META_DONE, &self.core.now())?;
+                        sums.done = true;
+                        break;
+                    }
+                    Some(n) => {
+                        self.core.state.meta_set(freeze::META_AFTER, &n)?;
+                        // interleave only while every `next` has the form of a UUID
+                        deferred |= !crate::config::is_uuid(&n);
+                        if !deferred {
+                            let upto = n.to_ascii_lowercase();
+                            let end = done + by_id[done..].iter().take_while(|(id, _)| *id <= upto).count();
+                            let idxs: Vec<usize> = by_id[done..end].iter().map(|(_, i)| *i).collect();
+                            done = end;
+                            self.process_items(c, &idxs, true)?;
+                        }
+                        cursor = Some(n);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.freeze = Some(sums);
+        result?;
+        // the rest of the work list, and the mails without an id (counted as before)
+        let mut rest: Vec<usize> = by_id[done..].iter().map(|(_, i)| *i).collect();
+        rest.extend(without);
+        self.process_items(c, &rest, true)
+    }
+
+    /// One page of `freezeStock`; after `module.timeout` once more with the same `after` and half
+    /// the limit (a new key), which stays the limit for the rest of the run. `None`: no further
+    /// page (the reason is in `sums.stopped`). Returns the page and the limit it was called with.
+    fn freeze_page(&mut self, after: Option<&str>, limit: u64, start: &str, cap: &mut u64, sums: &mut Sums) -> Result<Option<(freeze::Page, u64)>, Stop> {
+        let tenant = self.local.cfg.target.tenant.clone();
+        let call = |run: &Self, l: u64| {
+            run.api.module_op_once(
+                "mail",
+                "freezeStock",
+                &freeze::body(after, l, false),
+                &freeze::key(&tenant, after, l, start, false),
+            )
+        };
+        let mut l = limit;
+        let mut answer = call(self, l);
+        if matches!(&answer, Err(e) if e.is("module.timeout")) {
+            // the first call may have run through; the repeat freezes nothing twice
+            sums.timeouts += 1;
+            l = (l / 2).max(1);
+            *cap = l;
+            answer = call(self, l);
+        }
+        match answer {
+            Ok(reply) => match freeze::page_of(&reply.body) {
+                Ok(p) => {
+                    sums.add(&p, l);
+                    Ok(Some((p, l)))
+                }
+                Err(e) => {
+                    sums.stopped = Some(e.code());
+                    Ok(None)
+                }
+            },
+            Err(e) => {
+                if e.is("module.timeout") {
+                    sums.timeouts += 1;
+                } else if !e.is("idempotency.in_progress")
+                    && let Some(s) = Core::fatal(&e)
+                {
+                    return Err(s);
+                }
+                // rights.denied, idempotency.*, a repeated timeout, any other refusal: no further
+                // call; the cursor stays where it was
+                sums.stopped = Some(e.code());
+                Ok(None)
+            }
+        }
     }
 }

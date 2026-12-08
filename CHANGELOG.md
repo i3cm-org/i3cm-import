@@ -38,6 +38,14 @@ All notable changes to this project are documented in this file. The format foll
   variants), passed-over mails counted per reason (`results.archive.skipped`), lost races and
   unreadable tasks ending the step (`archive.worker_race`, `archive.task_unreadable`), the hint
   `many_no_task`, and a bounded first `--archive-only` run (decision 0033).
+- `mail apply --archive-only --freeze-stock --max-freeze <N>`: freezes the mails of the tenant with
+  `mail:freezeStock` within a budget per run, with its own consent (`approval.freeze_stock`), the
+  cursor in the state and the carrying over of archive PDFs interleaved; `mail check
+  --freeze-preview --max-freeze <N>`: a dry run that starts with a probe of one mail and stops
+  (`archive.dry_run_unconfirmed`) when an answer does not confirm it (decision 0034).
+- `mail texts` under `dms` 0.5: `dms.not_renderable` is `none:not_renderable` and never sent again;
+  `object.frozen` leaves the text open for the next run, three in a row stop the run
+  (`texts.frozen_not_derivable`); the snapshot reads `rooms`.
 
 ### Added
 

@@ -168,6 +168,8 @@ pub struct Fake {
     pub mail_v012: bool,
     /// Archive tasks: mail id → task id.
     pub archive_tasks: BTreeMap<String, String>,
+    /// `deposits` named by a dry run of `freezeStock` per frozen mail: (deleted, failed).
+    pub deposits_per_mail: (u64, u64),
 }
 
 /// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
@@ -287,6 +289,7 @@ impl Mock {
             extra_rooms: HashMap::new(),
             mail_v012: false,
             archive_tasks: BTreeMap::new(),
+            deposits_per_mail: (0, 0),
         };
         Mock {
             fake: RefCell::new(fake),
@@ -355,6 +358,20 @@ impl Mock {
             for m in list {
                 if m["name"] == "mail" {
                     m["version"] = json!("0.12.0");
+                }
+            }
+        }
+    }
+
+    /// `mail` offers `freezeStock` (with `dryRun`).
+    pub fn freeze_op(&self) {
+        let mut f = self.fake.borrow_mut();
+        if let Some(list) = f.modules.as_array_mut() {
+            for m in list {
+                if m["name"] == "mail"
+                    && let Some(ops) = m["operations"].as_array_mut()
+                {
+                    ops.push(json!("freezeStock"));
                 }
             }
         }
@@ -693,6 +710,15 @@ impl Fake {
             ("POST", ["v1", "modules", "mail", "ops", "import"]) => {
                 let fp = String::from_utf8_lossy(&req.body).into_owned();
                 self.idem(req, "op:mail:import", &fp, move |f| f.mail_import(&body))
+            }
+            ("POST", ["v1", "modules", "mail", "ops", "freezeStock"])
+                if self.modules.as_array().is_some_and(|l| {
+                    l.iter()
+                        .any(|m| m["name"] == "mail" && m["operations"].as_array().is_some_and(|o| o.contains(&json!("freezeStock"))))
+                }) =>
+            {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                self.idem(req, "op:mail:freezeStock", &fp, move |f| f.freeze_stock(&body))
             }
             ("POST", ["v1", "modules", "mail", "ops", "storeArchivePdf"]) => {
                 let fp = String::from_utf8_lossy(&req.body).into_owned();
@@ -1064,6 +1090,65 @@ impl Fake {
             x.state = "consumed".into();
         }
         json_response(200, json!({"mail": id, "archivePdf": pdf, "replaced": 0}))
+    }
+
+    /// `mail:freezeStock {limit?, after?, dryRun?}`: checks up to `limit` mails in the order of the
+    /// id after `after`; freezes those not frozen (not in Trash, Junk, Drafts; a waiting TNEF
+    /// attachment counts as `waiting`), opens a task for every one frozen without an archive PDF.
+    /// `next` is the id of the last mail checked, `null` at the end. A dry run changes nothing and
+    /// repeats `dryRun: true` with `deposits`.
+    fn freeze_stock(&mut self, body: &Value) -> Response {
+        if body
+            .as_object()
+            .is_some_and(|m| m.keys().any(|k| !["limit", "after", "dryRun"].contains(&k.as_str())))
+        {
+            return error_response(400, "mail.bad_params", json!({}));
+        }
+        let dry = body.get("dryRun") == Some(&json!(true));
+        let limit = body["limit"].as_u64().unwrap_or(100).min(200) as usize;
+        let after = body["after"].as_str().unwrap_or("").to_string();
+        let mut ids: Vec<String> = self
+            .objects
+            .iter()
+            .filter(|(id, o)| o["types"][0]["type"] == "mail:Mail" && id.as_str() > after.as_str())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        let more = ids.len() > limit;
+        ids.truncate(limit);
+        let (mut frozen, mut waiting, mut skipped) = (0u64, 0u64, 0u64);
+        for id in &ids {
+            let o = &self.objects[id];
+            let folder = o["parts"][0]["attributes"]["folder"].as_str().map(|f| f.trim().to_lowercase());
+            if o.get("frozen") == Some(&json!(true)) {
+                continue;
+            }
+            if matches!(folder.as_deref(), Some("trash" | "junk" | "drafts")) {
+                skipped += 1;
+            } else if o["parts"][0]["attributes"]["waitsFor"] == "tnef" {
+                waiting += 1;
+            } else {
+                frozen += 1;
+                if !dry {
+                    let has_pdf = o["parts"][0]["attributes"].get("archivePdfAt").is_some_and(|v| !v.is_null());
+                    self.objects.get_mut(id).unwrap()["frozen"] = json!(true);
+                    if !has_pdf && !self.archive_tasks.contains_key(id) {
+                        self.task(id, "open");
+                    }
+                }
+            }
+        }
+        let next = if more {
+            ids.last().map(|i| json!(i)).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let mut answer = json!({"frozen": frozen, "waiting": waiting, "skipped": skipped, "next": next});
+        if dry {
+            answer["dryRun"] = json!(true);
+            answer["deposits"] = json!({"deleted": frozen * self.deposits_per_mail.0, "failed": frozen * self.deposits_per_mail.1});
+        }
+        json_response(200, answer)
     }
 
     /// `mail:storeArchivePdf` under kernel 0.12: the mail must be frozen and have an open task (a

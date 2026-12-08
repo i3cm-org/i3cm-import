@@ -6,10 +6,11 @@
 i3cm-import scan check    --config FILE
 i3cm-import scan simulate --config FILE
 i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
-i3cm-import mail check    --config FILE
+i3cm-import mail check    --config FILE [--freeze-preview --max-freeze N]
 i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]] [--only ACCOUNT]
 i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
-                          [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
+                          [--max-mails N] [--max-bytes N] [--only ACCOUNT]
+                          [--archive-only [--freeze-stock --max-freeze N]]
 i3cm-import mail texts simulate --config FILE [--keys FILE] [--only ACCOUNT]
 i3cm-import mail texts apply    --config FILE [--keys FILE] [--only ACCOUNT] [--retry-rejected]
                                 [--max-docs N] [--max-bytes N]
@@ -415,6 +416,71 @@ than a tenth of the frozen mails looked at had no task, `results.archive.warning
 `many_no_task`, and the Markdown report explains it: these mails cannot be served by this tool;
 clear it up with the operator of the `mail` module.
 
+#### Freezing the holding: `--freeze-stock`
+
+Mails imported before the upgrade to kernel 0.12 are not frozen and have no archive task, so no
+archive PDF can be carried over to them. Whether the kernel upgrade, the operator of the tenant, or
+this tool freezes them is decided by the owner of the mails. The tool assumes none of it: it reads per
+mail whether it is frozen and has an open task, and calls `mail:freezeStock` only with the switch
+and the own consent ([decisions/0034](../decisions/0034-freezing-the-holding.md)).
+
+**What `freezeStock` does.** freezeStock acts on all mails of the tenant that the account can read, and cannot be undone:
+
+- it freezes received and sent mails, also those of the IMAP drone and of other imports, with their attachments, embedded mails and deposits;
+- it deletes deposits (mail:Deposit) in the state preview and confirmed and sets deposits in the state queued to failed;
+- on received mails with a TNEF attachment waiting it sets waitsFor and moves the attachments to the work room mail-work/tnef (these mails freeze only after the TNEF worker reported), and on sent mails it sets tnefStatus of waiting attachments to skipped;
+- it opens an archive task for every frozen mail without an archive PDF;
+- mails in Junk, Trash and Drafts are left out.
+
+**Own consent.** The approval of the mapping covers the import only. `--freeze-stock` needs
+`approval.freeze_stock.by` and `.date` (see [configuration.md](configuration.md)); set them only
+after the owner of the mails decided that this account freezes the holding.
+
+**Preconditions, in this order** (the first that fails ends the command with exit code 2 before
+anything is written; 1 to 3 before any request): (1) `--archive-only`, else
+`archive.freeze_unsupported`; (2) `--max-freeze <N>` greater than 0, in every run, else
+`archive.freeze_unbounded` (`--max-freeze` without `--freeze-stock` is `config.invalid`); (3)
+`approval.freeze_stock`, else `archive.freeze_not_approved`; (4) the other preconditions of
+`mail apply` (approval of the mapping, report); (5) the ticket path (contract `mail-0.12`) and
+(6) `freezeStock` in `GET /v1/modules`, else `archive.freeze_unsupported`.
+
+**Run.** Pages of `freezeStock {limit, after}` from the cursor in the state. `--max-freeze <N>` is the
+budget of mails `freezeStock` checks in this run: each page has the smaller of 100 and the rest of
+the budget as its limit, and the budget drops by it. `--max-mails` and `--max-bytes` still count the
+archive PDFs carried over; when they are reached the archive step ends and no further page is
+called. After every page its `next` is written to the state (`meta.freeze_stock_after`); a later run
+goes on there; at the end of the tenant (`next: null`) the cursor is removed
+(`meta.freeze_stock_done_at` set) and a further run starts at the beginning. When `next` has the form
+of a UUID, the mails of the work list up to it (ordered by object id) are carried over after each
+page; otherwise all pages come first. Mails of the work list behind the last page are worked on as
+well: frozen ones are carried over, the others counted as `skipped.not_frozen` for a later run.
+
+| Answer of `freezeStock` | Result |
+|---|---|
+| `rights.denied` | no further call (`freeze_stock.stopped`); the archive step goes on with the frozen mails |
+| `module.timeout` | the cursor stays; once more with the same `after` and half the limit (a new key), which stays the limit for the run; its `next` becomes the cursor. A second timeout: no further call. `timeouts` counts every timeout; then the sums are lower bounds |
+| `idempotency.in_progress` (after the repeats), `idempotency.conflict`, other refusals | no further call, the cursor stays |
+
+`results.archive.freeze_stock` holds `pages`, `frozen`, `waiting`, `skipped` (sums of the answers),
+`timeouts`, `done` and `stopped`. The account needs `mail:mailboxAdmin` for these runs only, assigned
+for a limited time and withdrawn afterwards.
+
+#### Dry run: `mail check --freeze-preview --max-freeze <N>`
+
+Counts what `freezeStock` would do, without changing anything: pages of `freezeStock` with
+`dryRun: true` from the beginning, within the budget `--max-freeze` (required). It reads no mails
+and no deposits, opens no state and writes nothing. The first call is always a probe of one mail
+(`{"dryRun": true, "limit": 1}`); every answer must repeat `dryRun: true`. An answer that does not
+is taken as a real run: no further call, `archive.dry_run_unconfirmed` (exit 3), and the message
+names how many mails it may have frozen at most (the limit of that call); report it at once. A
+module that does not know the dry run or the operation answers the probe with `mail.bad_params` or
+`mail.unknown_operation`: `archive.freeze_unsupported` (exit 2). Without the right to freeze:
+`archive.freeze_denied` (exit 2; have `mail:mailboxAdmin` assigned for a limited time). Output:
+`pages`, `checked`, `frozen`, `waiting`, `skipped`, `deposits.deleted`, `deposits.failed`, and
+`complete` (`false` while the end of the tenant was not reached; then the numbers cover the checked
+mails only). The dry run needs neither `approval.freeze_stock` nor the owner's decision; its numbers
+are the basis of it.
+
 **First run.** A stored archive PDF is frozen and never replaced: until the first one was stored under
 this contract (`meta.archive_012_first_stored_at`), `mail apply --archive-only` needs `--max-mails`
 greater than 0 (`apply.first_run_unbounded` at `archive`). Have the archive worker on the tenant
@@ -587,7 +653,7 @@ salted hash as in the mail reports):
 | `texts` | `already_text`, `no_text` (paired, but no usable response: per reason), `stage_unsupported`, `known` (stored or present in an earlier run), `rejected_before`, `would_write`, `would_write_plain` (of `would_write`: from plain Markdown files; 0 without `plain_markdown`), `bytes_md` |
 | `by_extension` | per file type: a known lower-case extension from a fixed list (office, text, image, archive and mail types), `(none)`, or `(other)` for every other ending, so no part of a file name that merely contains a dot reaches a report: `local`, `paired`, `would_write` |
 | `hashing` | `originals` and `attachments`: `read`, `cached` |
-| `results` (`apply`) | `ok`, `present`, `done`, `locked`, `conflict`, `changed`, `response_changed`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `drift` (`would_write_report`, `would_write_now`, `finished_since_report`), `stopped` |
+| `results` (`apply`) | `ok`, `present`, `done`, `not_renderable` (`dms` 0.5: no text for the media type, never sent again), `frozen` (`dms` 0.5: `object.frozen`, the text stays open for the next run), `locked`, `conflict`, `changed`, `response_changed`, `rejected` and `open` (per code), `sent`, `bytes_sent`, `drift` (`would_write_report`, `would_write_now`, `finished_since_report`), `stopped` |
 
 Response files are evaluated and attachment files hashed only for mails whose target mail was found;
 `attachments.local` and `by_extension.*.local` count the files of all walked mails.

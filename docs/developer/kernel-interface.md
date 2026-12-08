@@ -264,6 +264,17 @@ module's maintainers, not verified by this repository):
 | `mail.content_changed`, `mail.not_a_pdf`, `mail.too_large`, `mail.bad_params`, other 4xx | rejected; ten in a row end the step |
 | `mail.kernel_too_old`, `mail.not_archiver` | the archive step stops for this run |
 
+#### `mail:freezeStock`
+
+Only with `mail apply --archive-only --freeze-stock` and with `mail check --freeze-preview`, only
+when `GET /v1/modules` names `freezeStock` for `mail` (stated contract of the module, not verified by
+this repository). Body `{"limit": L, "after": "<next of the page before>"}` (no `after` at the start;
+the dry run adds `"dryRun": true` and starts with `{"dryRun": true, "limit": 1}`). Idempotency key:
+`op_key("mail", tenant, "freezeStock", "", "freeze", "", [dry|]<after>|<L>|<start of the run>)`.
+Answer: `frozen`, `waiting`, `skipped` (numbers; a list counts by its length), `next` (a string, or
+`null` at the end); the dry run also `dryRun: true` (required, else `archive.dry_run_unconfirmed`)
+and `deposits: {deleted, failed}` (required, else `response.malformed`).
+
 ### `dms:render`
 
 Sent only for a usable text, only to a document this tool created, only with `outcome: ok`. The form
@@ -359,7 +370,14 @@ the pair was made). Idempotency key: `op_key("mail-texts", tenant, document id, 
 <first 16 hex of sha256(md)>)`.
 The answers and results are listed in
 [../operator/running.md](../operator/running.md#which-mail-which-document-which-text); a success with
-`done` is booked as `done`, `dms.content_changed` as a rejected text.
+`done` is booked as `done`, `dms.content_changed` as a rejected text. Under `dms` 0.5:
+`dms.not_renderable` (409) is `none:not_renderable` (counted as `results.not_renderable`, no
+rejection, never sent again); `object.frozen` (409) leaves the text open (`skipped:object.frozen`,
+counted as `results.frozen`, sent again by the next run without a switch), and three in a row stop
+the run with `texts.frozen_not_derivable`. Under kernel 0.12 attachments are frozen with their mail:
+their `md` is a derived text, and `dms:render` needs read on the document, write on the render
+record in `dms/work` and `derive` on the document; without it the module answers `rights.denied`
+(three in a row stop the run).
 
 ## Error classes and retries
 

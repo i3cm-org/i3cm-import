@@ -437,6 +437,12 @@ impl State {
             .map_err(sql_err)
     }
 
+    /// Removes a value of `meta`.
+    pub fn meta_del(&self, key: &str) -> Result<(), Fail> {
+        self.db.execute("DELETE FROM meta WHERE key=?1", [key]).map_err(sql_err)?;
+        Ok(())
+    }
+
     /// Sets a value of `meta`.
     pub fn meta_set(&self, key: &str, value: &str) -> Result<(), Fail> {
         self.db

@@ -651,6 +651,10 @@ pub struct Approval {
     pub by: String,
     pub date: String,
     pub map_sha256: String,
+    /// `approval.freeze_stock.by`: who decided that this account freezes the holding.
+    pub freeze_by: String,
+    /// `approval.freeze_stock.date`.
+    pub freeze_date: String,
 }
 
 #[derive(Clone, Debug)]
@@ -1069,7 +1073,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
 
     let mut approval = Approval::default();
     if let Some(n) = root.node("approval")? {
-        n.allow(&["by", "date", "map_sha256"])?;
+        n.allow(&["by", "date", "map_sha256", "freeze_stock"])?;
         // empty strings are allowed here: they mean "not approved yet"
         let text = |k: &str| -> Result<String, Fail> {
             match n.get(k) {
@@ -1082,7 +1086,20 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
             by: text("by")?,
             date: text("date")?,
             map_sha256: text("map_sha256")?.to_ascii_lowercase(),
+            ..Default::default()
         };
+        // the own consent to freeze the holding (`mail apply --freeze-stock`); like `approval` not
+        // part of `config_sha256` or `map_sha256`
+        if let Some(f) = n.node("freeze_stock")? {
+            f.allow(&["by", "date"])?;
+            for (k, slot) in [("by", &mut approval.freeze_by), ("date", &mut approval.freeze_date)] {
+                *slot = match f.get(k) {
+                    None => String::new(),
+                    Some(Value::String(x)) => x.trim().to_string(),
+                    Some(_) => return Err(invalid(&f.key(k))),
+                };
+            }
+        }
     }
 
     let (state_dir, report_dir) = out_dirs(&root, home, &tenant)?;

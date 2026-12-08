@@ -7,8 +7,8 @@ Import tools for i3cm: bring existing holdings into i3cm rooms.
 **Version 0.1 covers scans:** files from directory trees are uploaded into a scan source of the
 `dms` module, files the scan source already holds are skipped, and Markdown texts that already exist
 for a file (with a sidecar JSON naming the file's SHA-256) are taken over through `dms:render`
-instead of being computed again. The text step speaks the `dms:render` contract of `dms` 0.4.x; the
-adaptation to `dms` 0.5 is planned, not built (see below).
+instead of being computed again. The text step follows the `dms:render` contract of the `dms`
+version the kernel names (0.4.x and 0.5.x; see below).
 
 **Mails:** mails from mirror trees are imported into mailboxes of the `mail` module through
 `mail:import`, after the owner of the mail approved a folder → mailbox mapping. Duplicates are
@@ -23,10 +23,11 @@ Every import runs as `check` → `simulate` (report) → `apply`.
 i3cm-import scan check    --config FILE
 i3cm-import scan simulate --config FILE
 i3cm-import scan apply    --config FILE [--accept-skips] [--retry-rejected] [--max-files N] [--max-bytes N]
-i3cm-import mail check    --config FILE
+i3cm-import mail check    --config FILE [--freeze-preview --max-freeze N]
 i3cm-import mail simulate --config FILE [--keys FILE [--keys-label TEXT]] [--only ACCOUNT]
 i3cm-import mail apply    --config FILE [--keys FILE] [--upload-all] [--accept-skips] [--retry-rejected]
-                          [--max-mails N] [--max-bytes N] [--only ACCOUNT] [--archive-only]
+                          [--max-mails N] [--max-bytes N] [--only ACCOUNT]
+                          [--archive-only [--freeze-stock --max-freeze N]]
 i3cm-import mail texts simulate --config FILE [--keys FILE] [--only ACCOUNT]
 i3cm-import mail texts apply    --config FILE [--keys FILE] [--only ACCOUNT] [--retry-rejected]
                                 [--max-docs N] [--max-bytes N]
@@ -81,15 +82,20 @@ or upload tokens with pickup tickets (`POST /v1/upload-tokens`, later kernels; t
 neither path stops the tool with `upload.unsupported_kernel` before anything is written. Both paths
 are built and tested against the fake kernel; neither has been run against a live kernel yet.
 
-Texts and the `dms` version: with `dms` 0.4.x `dms:render` requires `mdplain`, which the tool sends.
-With `dms` 0.5.0 (on kernel 0.12) the module refuses `mdplain` (`dms.bad_params`), derives it itself
-and requires a `contentHash` of the rendered content. The tool does not follow this yet, so the text
-step of the ticket path is not yet adapted to `dms` 0.5. Against such a tenant either postpone
-`apply` until the tool is adapted, or import the scans without text sources; a later run with text
-sources (after the adaptation) attaches texts to the documents this tool created, as long as they
-have no text ([docs/decisions/0027](docs/decisions/0027-late-texts-for-own-documents.md)). See
-[docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md). `mail texts`
-already chooses the request form by the `dms` version (0.4.x and 0.5.x).
+Texts and the `dms` version: with `dms` 0.4.x `dms:render` gets `mdplain`; with `dms` 0.5.x it gets
+`contentHash` instead, and the module derives the plain text itself. A `dms` version the tool knows
+no contract for (also a pre-release such as `0.5.0-alpha.1`) stops `check`, `simulate` and `apply`
+with `texts.render_contract_unknown` when text sources are configured; without text sources the
+scans are imported, and a later run with text sources attaches the texts to the documents this tool
+created ([docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md),
+[0027](docs/decisions/0027-late-texts-for-own-documents.md)).
+
+Kernel 0.12: objects name their readable `rooms`; a report made before a kernel upgrade does not
+serve an `apply` after it; mails are frozen on import, and archive PDFs are carried over only to
+frozen mails with an open archive task. Freezing the mails imported before the upgrade
+(`--freeze-stock`) is a separate step with its own consent and a dry run
+([docs/operator/running.md](docs/operator/running.md#upgrading-the-target-kernel), decisions 0030 to
+0034). Built and tested against the fake kernel only.
 
 The mail commands are described in [docs/operator/running.md](docs/operator/running.md#mail-import);
 their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026, 0028, 0029).

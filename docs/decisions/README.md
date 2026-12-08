@@ -47,3 +47,4 @@ documents rely on are marked there with a line starting "Open question:".
 | [0031](0031-own-bound-on-staged-bytes.md) | On the ticket path an own bound on the bytes of unconsumed tickets | accepted (built) |
 | [0032](0032-no-date-outside-the-row.md) | Mails without a date are rejected outside the row of rejections, with a bound of their own | accepted (built) |
 | [0033](0033-archive-step-under-frozen-mails.md) | Under kernel 0.12 archive PDFs go only to frozen mails with a task read as open | accepted (built) |
+| [0034](0034-freezing-the-holding.md) | Freezing the holding needs its own consent, a budget per run, and a confirmed dry run | accepted (built) |

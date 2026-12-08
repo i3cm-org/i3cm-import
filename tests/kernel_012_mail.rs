@@ -1140,3 +1140,459 @@ fn case_131_excluded_folder() {
     assert_eq!(arc_report(&h)["skipped"]["folder"], 1);
     assert_eq!(stores(&h).len(), 1);
 }
+
+// ================================================================ freezing the holding (A9)
+
+use i3cm_import::transport::mock::Logged;
+
+/// Mails imported before the upgrade: not frozen, no task; their archive PDFs appear afterwards.
+fn stock_unfrozen(h: &MH, n: usize) -> Vec<(Vec<u8>, PathBuf, String)> {
+    h.mock.fake.borrow_mut().mail_v012 = false;
+    let s = stock(h, n);
+    h.mock.fake.borrow_mut().mail_v012 = true;
+    for m in &s {
+        h.mock.set_frozen(&m.2, false, None);
+    }
+    s
+}
+
+/// Further mails of the tenant (not in the mirror), with ids after those of the imported ones.
+fn tenant_mails(h: &MH, n: usize) {
+    for i in 0..n {
+        let id = format!("00000000-0000-4000-a000-{i:012}");
+        h.mock.add_mail(&id, ROOM_A, Some(&format!("mailv2:{i:064}")));
+        h.mock.set_frozen(&id, false, None);
+    }
+}
+
+/// Sets `approval.freeze_stock` (after `approve`).
+fn consent(h: &MH) {
+    let t = h.text();
+    let start = t.find("approval:").unwrap();
+    let end = start + t[start..].find('\n').unwrap();
+    let line = t[start..end].trim_end().trim_end_matches('}').trim_end().to_string();
+    h.write(&format!(
+        "{}{line}, freeze_stock: {{ by: \"owner\", date: \"2026-01-30\" }} }}{}",
+        &t[..start],
+        &t[end..]
+    ));
+}
+
+fn freeze_opts(max_freeze: Option<u64>, max_mails: Option<u64>) -> ApplyOpts {
+    ApplyOpts {
+        archive_only: true,
+        freeze_stock: true,
+        max_freeze,
+        max_mails,
+        ..Default::default()
+    }
+}
+
+fn freeze_run(h: &MH, max_freeze: Option<u64>, max_mails: Option<u64>) -> i32 {
+    h.advance(60);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.clear_log();
+    h.apply(freeze_opts(max_freeze, max_mails))
+}
+
+fn freezes(h: &MH) -> Vec<Logged> {
+    h.log().into_iter().filter(|l| l.is("POST", "/v1/modules/mail/ops/freezeStock")).collect()
+}
+
+fn limits(h: &MH) -> Vec<u64> {
+    freezes(h).iter().map(|l| l.json()["limit"].as_u64().unwrap()).collect()
+}
+
+fn freeze_report(h: &MH) -> Value {
+    arc_report(h)["freeze_stock"].clone()
+}
+
+/// A harness with stock mails, freezeStock offered, the mapping and the freezing approved.
+fn freeze_scene(n: usize) -> (MH, Vec<(Vec<u8>, PathBuf, String)>) {
+    let h = k012();
+    h.mock.freeze_op();
+    let s = stock_unfrozen(&h, n);
+    consent(&h);
+    (h, s)
+}
+
+// ---------------------------------------------------------------- 119
+
+#[test]
+fn case_119_freeze_preconditions() {
+    let (h, _) = freeze_scene(1);
+    let run = |o: ApplyOpts| {
+        h.mock.clear_log();
+        let code = h.apply(o);
+        (code, h.log())
+    };
+    // (a) without --archive-only: no request to the kernel
+    let (code, log) = run(ApplyOpts {
+        freeze_stock: true,
+        max_freeze: Some(10),
+        ..Default::default()
+    });
+    assert_eq!(code, 2);
+    assert!(h.err.text().contains("archive.freeze_unsupported") && log.is_empty());
+    // (b) without --max-freeze, or 0, also with --max-mails and an earlier stored PDF
+    h.state().meta_set("archive_012_first_stored_at", "2026-01-30T00:00:00Z").unwrap();
+    for mf in [None, Some(0)] {
+        let (code, log) = run(freeze_opts(mf, Some(5)));
+        assert_eq!(code, 2);
+        assert!(h.err.text().contains("archive.freeze_unbounded") && log.is_empty());
+    }
+    // --max-freeze without --freeze-stock
+    let (code, _) = run(ApplyOpts {
+        archive_only: true,
+        max_freeze: Some(100),
+        max_mails: Some(5),
+        ..Default::default()
+    });
+    assert_eq!(code, 2);
+    assert!(h.err.text().contains("config.invalid") && h.err.text().contains("--max-freeze"));
+
+    // (c) consent missing: by empty, date empty, no block; the approval of the mapping is set
+    let good = h.text();
+    for bad in [
+        good.replace("freeze_stock: { by: \"owner\"", "freeze_stock: { by: \"\""),
+        good.replace("date: \"2026-01-30\" } }", "date: \"\" } }"),
+        good.replace(", freeze_stock: { by: \"owner\", date: \"2026-01-30\" }", ""),
+    ] {
+        assert_ne!(bad, good);
+        h.write(&bad);
+        let (code, log) = run(freeze_opts(Some(10), Some(5)));
+        assert_eq!(code, 2);
+        assert!(h.err.text().contains("archive.freeze_not_approved") && log.is_empty());
+        // (b) and (c) at once: unbounded comes first
+        let (code, _) = run(freeze_opts(None, Some(5)));
+        assert_eq!(code, 2);
+        assert!(h.err.text().trim_end().lines().last().unwrap().contains("archive.freeze_unbounded"));
+    }
+    assert!(h.err.text().contains("IMAP drone"), "the message names the effects");
+    h.write(&good);
+
+    // (e) freezeStock not offered (and (c) at once: not_approved comes first)
+    let h2 = k012();
+    stock_unfrozen(&h2, 1);
+    consent(&h2);
+    assert_eq!(freeze_run(&h2, Some(10), Some(5)), 2);
+    assert!(h2.err.text().contains("archive.freeze_unsupported"));
+    assert!(freezes(&h2).is_empty() && h2.no_writes());
+    let t = h2.text().replace(", freeze_stock: { by: \"owner\", date: \"2026-01-30\" }", "");
+    h2.write(&t);
+    h2.mock.clear_log();
+    assert_eq!(h2.apply(freeze_opts(Some(10), Some(5))), 2);
+    assert!(h2.err.text().trim_end().lines().last().unwrap().contains("archive.freeze_not_approved"));
+
+    // (d) the upload path of kernel 0.11
+    let h3 = MH::new();
+    h3.mock.freeze_op();
+    arc_config(&h3, &line("INBOX", ""), "");
+    let y = h3.text().replace("  ticket_param: upload\n", "");
+    h3.write(&y);
+    h3.mail(&h3.cur, "alice/INBOX/1", &eml("o1"), None);
+    approved(&h3);
+    consent(&h3);
+    assert_eq!(freeze_run(&h3, Some(10), Some(5)), 2);
+    assert!(h3.err.text().contains("archive.freeze_unsupported"));
+    assert!(freezes(&h3).is_empty() && h3.no_writes());
+
+    // without the switch no freezeStock in the whole log
+    assert_eq!(arc_run(&h, Some(5)), 0, "{}", h.err.text());
+    assert!(freezes(&h).is_empty());
+}
+
+// ---------------------------------------------------------------- 120
+
+#[test]
+fn case_120_freeze_pages_and_budget() {
+    // --max-freeze 250: limits 100, 100, 50, no fourth page although next is not null
+    let (h, _) = freeze_scene(3);
+    tenant_mails(&h, 400);
+    assert_eq!(freeze_run(&h, Some(250), Some(1000)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [100, 100, 50]);
+    let f = freezes(&h);
+    assert!(f[0].json().get("after").is_none());
+    let after = |k: usize| f[k].json()["after"].as_str().unwrap().to_string();
+    assert!(after(1) < after(2), "each page goes on after the next of the one before");
+    let r = freeze_report(&h);
+    assert_eq!((r["pages"].clone(), r["done"].clone()), (json!(3), json!(false)));
+    // the next run goes on at the cursor
+    let cursor = h.state().meta_get("freeze_stock_after").unwrap().unwrap();
+    assert_eq!(freeze_run(&h, Some(20), Some(1000)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [20]);
+    assert_eq!(freezes(&h)[0].json()["after"], cursor.as_str());
+    // until next is null; then the cursor is gone and a further run starts at the beginning
+    assert_eq!(freeze_run(&h, Some(1000), Some(1000)), 0, "{}", h.err.text());
+    assert_eq!(freeze_report(&h)["done"], true);
+    assert!(h.state().meta_get("freeze_stock_after").unwrap().is_none());
+    assert!(h.state().meta_get("freeze_stock_done_at").unwrap().is_some());
+    assert_eq!(freeze_run(&h, Some(10), Some(1000)), 0, "{}", h.err.text());
+    assert!(freezes(&h)[0].json().get("after").is_none());
+
+    // next in another form: all pages first (same budget), then the work list
+    let (h, _) = freeze_scene(3);
+    let page = |n: Value| Action::Respond(json_response(200, json!({"frozen": 0, "waiting": 0, "skipped": 0, "next": n})));
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![page(json!("p1")), page(json!("p2")), page(json!("p3"))],
+    ));
+    assert_eq!(freeze_run(&h, Some(250), Some(1000)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [100, 100, 50]);
+    let log = h.log();
+    let last_freeze = log.iter().rposition(|l| l.is("POST", "/v1/modules/mail/ops/freezeStock")).unwrap();
+    let first_batch = log.iter().position(|l| l.is("POST", "/v1/objects/batch")).unwrap();
+    assert!(last_freeze < first_batch, "pages first, then the work list");
+    // nothing frozen by these pages: the mails are passed over and come in a later run
+    assert_eq!(arc_report(&h)["skipped"]["not_frozen"], 3);
+    assert_eq!(h.state().meta_get("freeze_stock_after").unwrap().as_deref(), Some("p3"));
+
+    // UUID: after each page exactly the mails up to next; --max-freeze 20: one page of 20
+    let (h, s) = freeze_scene(3);
+    tenant_mails(&h, 50);
+    assert_eq!(freeze_run(&h, Some(20), Some(1000)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [20]);
+    assert_eq!(arc_report(&h)["stored"], 3, "the three mails lie before next and are frozen now");
+    let _ = s;
+
+    // budget used up before next: null: the rest of the work list is still worked on
+    let (h, s) = freeze_scene(4);
+    // two of them are frozen with an open task already; the page of 1 checks only the first mail
+    for m in &s[2..] {
+        h.mock.set_frozen(&m.2, true, None);
+        h.mock.add_task(&m.2, "open");
+    }
+    assert_eq!(freeze_run(&h, Some(1), Some(1000)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [1]);
+    let r = arc_report(&h);
+    assert_eq!((r["stored"].clone(), r["skipped"]["not_frozen"].clone()), (json!(3), json!(1)));
+    assert_eq!(h.state().meta_get("freeze_stock_after").unwrap().as_deref(), Some(s[0].2.as_str()));
+}
+
+#[test]
+fn case_120_budget_and_max_mails_are_independent() {
+    // --max-freeze 1000 --max-mails 5: the step ends after the fifth PDF, no further page
+    let (h, _) = freeze_scene(8);
+    tenant_mails(&h, 150);
+    assert_eq!(freeze_run(&h, Some(1000), Some(5)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [100]);
+    assert_eq!(arc_report(&h)["stored"], 5);
+    assert_eq!(h.latest("mail-apply")["results"]["stopped"], "limits.max_mails");
+    // --max-freeze 100 without --max-mails (after the first stored one): one page, then everything
+    let (h, _) = freeze_scene(8);
+    tenant_mails(&h, 150);
+    h.state().meta_set("archive_012_first_stored_at", "2026-01-30T00:00:00Z").unwrap();
+    assert_eq!(freeze_run(&h, Some(100), None), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [100]);
+    assert_eq!(arc_report(&h)["stored"], 8);
+}
+
+// ---------------------------------------------------------------- 121
+
+#[test]
+fn case_121_freeze_errors() {
+    // rights.denied: no further call; the frozen mails are still worked on
+    let (h, s) = freeze_scene(2);
+    h.mock.set_frozen(&s[1].2, true, None);
+    h.mock.add_task(&s[1].2, "open");
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(err(403, "rights.denied"))],
+    ));
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 0, "{}", h.err.text());
+    assert_eq!(freezes(&h).len(), 1);
+    assert_eq!(freeze_report(&h)["stopped"], "rights.denied");
+    assert_eq!(arc_report(&h)["stored"], 1);
+
+    // module.timeout at limit 100: one repeat with the same after, limit 50, another key
+    let (h, _) = freeze_scene(1);
+    tenant_mails(&h, 300);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(err(504, "module.timeout"))],
+    ));
+    assert_eq!(freeze_run(&h, Some(150), Some(10)), 0, "{}", h.err.text());
+    let f = freezes(&h);
+    assert_eq!(limits(&h), [100, 50, 50, 50]);
+    assert_eq!(f[0].json().get("after"), f[1].json().get("after"));
+    assert_ne!(f[0].header("idempotency-key"), f[1].header("idempotency-key"));
+    let r = freeze_report(&h);
+    assert_eq!((r["timeouts"].clone(), r["pages"].clone()), (json!(1), json!(3)), "budget 150 - 50 - 50 - 50");
+
+    // a second timeout: stopped, the cursor is the one from before the first try
+    let (h, _) = freeze_scene(1);
+    tenant_mails(&h, 300);
+    h.state().meta_set("freeze_stock_after", "00000000-0000-4000-a000-000000000010").unwrap();
+    let t = || Action::Respond(err(504, "module.timeout"));
+    h.mock.rule(Rule::new("POST", "/v1/modules/mail/ops/freezeStock", vec![t(), t()]));
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [100, 50]);
+    let r = freeze_report(&h);
+    assert_eq!((r["timeouts"].clone(), r["stopped"].clone()), (json!(2), json!("module.timeout")));
+    assert_eq!(
+        h.state().meta_get("freeze_stock_after").unwrap().as_deref(),
+        Some("00000000-0000-4000-a000-000000000010")
+    );
+
+    // idempotency.conflict: stopped, cursor unchanged, no further call
+    let (h, _) = freeze_scene(1);
+    tenant_mails(&h, 300);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(err(409, "idempotency.conflict"))],
+    ));
+    assert_eq!(freeze_run(&h, Some(500), Some(10)), 0, "{}", h.err.text());
+    assert_eq!(freezes(&h).len(), 1);
+    assert_eq!(freeze_report(&h)["stopped"], "idempotency.conflict");
+    assert!(h.state().meta_get("freeze_stock_after").unwrap().is_none());
+}
+
+// ---------------------------------------------------------------- 134
+
+fn preview_scene(n: usize) -> MH {
+    let h = k012();
+    h.mock.freeze_op();
+    config(&h, &line("INBOX", ""), "");
+    h.mail(&h.cur, "alice/INBOX/1", &eml("v1"), None);
+    tenant_mails(&h, n);
+    h.mock.fake.borrow_mut().deposits_per_mail = (2, 1);
+    h
+}
+
+fn preview(h: &MH, max_freeze: Option<u64>) -> i32 {
+    h.mock.clear_log();
+    h.run(i3cm_import::mail::Command::CheckWith(i3cm_import::mail::CheckOpts {
+        freeze_preview: true,
+        max_freeze,
+    }))
+}
+
+fn dry_answer(dry: Value, next: Value) -> Action {
+    let mut v = json!({"frozen": 1, "waiting": 0, "skipped": 0, "next": next, "deposits": {"deleted": 0, "failed": 0}});
+    if !dry.is_null() {
+        v["dryRun"] = dry;
+    }
+    Action::Respond(json_response(200, v))
+}
+
+#[test]
+fn case_134_freeze_preview() {
+    // (a), (b), (c): the probe, then pages within the budget; numbers only
+    let h = preview_scene(400);
+    assert_eq!(preview(&h, Some(250)), 0, "{}", h.err.text());
+    let f = freezes(&h);
+    assert_eq!(f[0].json(), json!({"dryRun": true, "limit": 1}));
+    assert!(f.iter().all(|l| l.json()["dryRun"] == true));
+    assert_eq!(limits(&h), [1, 100, 100, 49]);
+    assert_eq!(f[1].json()["after"], "00000000-0000-4000-a000-000000000000", "after the probe's next");
+    let out = h.out.text();
+    for line in [
+        "pages: 4",
+        "checked: 250",
+        "frozen: 250",
+        "waiting: 0",
+        "skipped: 0",
+        "deposits.deleted: 500",
+        "deposits.failed: 250",
+        "complete: false",
+    ] {
+        assert!(out.contains(line), "{line} in {out}");
+    }
+    // (h) nothing is created or changed; no list of mails, no batch read; nothing frozen
+    assert!(!h.state_dir.exists() && !h.report_dir.exists());
+    assert!(h.log().iter().all(|l| !l.path.starts_with("/v1/types/") && l.path != "/v1/objects/batch"));
+    assert!(h.mock.fake.borrow().objects.values().filter(|o| o.get("frozen") == Some(&json!(true))).count() == 0);
+    // the key of a dry run differs from that of a real call with the same after and limit
+    assert_ne!(i3cm_import::mail::freeze::EFFECTS.len(), 0);
+    let (h2, _) = freeze_scene(1);
+    tenant_mails(&h2, 5);
+    assert_eq!(freeze_run(&h2, Some(1), Some(5)), 0, "{}", h2.err.text());
+    let real = freezes(&h2)[0].header("idempotency-key").unwrap().to_string();
+    let h3 = preview_scene(5);
+    h3.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![dry_answer(json!(true), Value::Null)],
+    ));
+    assert_eq!(preview(&h3, Some(1)), 0);
+    assert_ne!(freezes(&h3)[0].header("idempotency-key").unwrap(), real);
+
+    // next: null on the probe: no further call, complete
+    let h = preview_scene(0);
+    assert_eq!(preview(&h, Some(250)), 0, "{}", h.err.text());
+    assert_eq!(limits(&h), [1]);
+    assert!(h.out.text().contains("complete: true"));
+
+    // (d) the probe without confirmation: exactly one call, at most 1
+    for dry in [Value::Null, json!(false), json!("true")] {
+        let h = preview_scene(10);
+        h.mock
+            .rule(Rule::new("POST", "/v1/modules/mail/ops/freezeStock", vec![dry_answer(dry.clone(), json!("x"))]));
+        assert_eq!(preview(&h, Some(250)), 3, "{dry}");
+        assert_eq!(freezes(&h).len(), 1);
+        let e = h.err.text();
+        assert!(e.contains("archive.dry_run_unconfirmed") && e.contains("at most 1 mails"), "{e}");
+    }
+    // (e) the third page without confirmation: no fourth call, its limit is named
+    let h = preview_scene(400);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Forward, Action::Forward, dry_answer(Value::Null, json!("y"))],
+    ));
+    assert_eq!(preview(&h, Some(250)), 3);
+    assert_eq!(freezes(&h).len(), 3);
+    assert!(h.err.text().contains("at most 100 mails"));
+
+    // (f) the module does not know the dry run or the operation
+    for code in ["mail.bad_params", "mail.unknown_operation"] {
+        let h = preview_scene(10);
+        h.mock
+            .rule(Rule::new("POST", "/v1/modules/mail/ops/freezeStock", vec![Action::Respond(err(400, code))]));
+        assert_eq!(preview(&h, Some(250)), 2);
+        assert!(h.err.text().contains("archive.freeze_unsupported"));
+        assert_eq!(freezes(&h).len(), 1);
+    }
+    let h = k012();
+    config(&h, &line("INBOX", ""), "");
+    h.mail(&h.cur, "alice/INBOX/1", &eml("v1"), None);
+    assert_eq!(preview(&h, Some(250)), 2);
+    assert!(h.err.text().contains("archive.freeze_unsupported"));
+    assert!(freezes(&h).is_empty());
+
+    // (g) without --max-freeze; rights.denied; a confirmed answer without deposits
+    let h = preview_scene(10);
+    assert_eq!(preview(&h, None), 2);
+    assert!(h.err.text().contains("archive.freeze_unbounded") && h.log().is_empty());
+    let h = preview_scene(10);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(err(403, "rights.denied"))],
+    ));
+    assert_eq!(preview(&h, Some(250)), 2);
+    assert!(h.err.text().contains("archive.freeze_denied") && h.err.text().contains("mail:mailboxAdmin"));
+    let h = preview_scene(10);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/freezeStock",
+        vec![Action::Respond(json_response(200, json!({"dryRun": true, "frozen": 1, "next": "z"})))],
+    ));
+    assert_eq!(preview(&h, Some(250)), 3);
+    assert!(h.err.text().contains("response.malformed"));
+    assert_eq!(freezes(&h).len(), 1);
+    // --max-freeze without --freeze-preview
+    let h = preview_scene(1);
+    assert_eq!(
+        h.run(i3cm_import::mail::Command::CheckWith(i3cm_import::mail::CheckOpts {
+            freeze_preview: false,
+            max_freeze: Some(10),
+        })),
+        2
+    );
+    assert!(h.err.text().contains("config.invalid"));
+}

@@ -72,7 +72,17 @@ enum ScanCmd {
 #[derive(Subcommand)]
 enum MailCmd {
     /// Check configuration, paths, mapping, kernel, upload path, module and mailboxes; writes nothing.
-    Check(ConfigArg),
+    Check {
+        #[command(flatten)]
+        config: ConfigArg,
+        /// Dry run of freezing the mails of the tenant (mail:freezeStock with dryRun): prints numbers
+        /// only, changes nothing; needs --max-freeze and, in the tenant, the right to freeze.
+        #[arg(long)]
+        freeze_preview: bool,
+        /// With --freeze-preview: at most N mails of the tenant are checked in this run.
+        #[arg(long, value_name = "N")]
+        max_freeze: Option<u64>,
+    },
     /// Walk the mirrors, compare with the target, write the count report and the mapping table.
     Simulate {
         #[command(flatten)]
@@ -120,11 +130,28 @@ enum MailCmd {
         /// Import no mail; only carry archive PDFs over to mails imported earlier.
         #[arg(long, conflicts_with = "upload_all")]
         archive_only: bool,
+        /// With --archive-only: freeze the mails of the tenant with mail:freezeStock (kernel 0.12),
+        /// so that archive PDFs can be carried over to them. Needs --max-freeze and
+        /// approval.freeze_stock in the configuration.
+        #[arg(long, long_help = FREEZE_STOCK_HELP)]
+        freeze_stock: bool,
+        /// With --freeze-stock (required there): at most N mails of the tenant are checked by
+        /// freezeStock in this run; --max-mails still counts the archive PDFs carried over.
+        #[arg(long, value_name = "N")]
+        max_freeze: Option<u64>,
     },
     /// Texts already made for mail attachments, attached to the attachment documents.
     #[command(subcommand)]
     Texts(TextsCmd),
 }
+
+/// The long help of `--freeze-stock`: what the operation does, in the words of the documentation.
+const FREEZE_STOCK_HELP: &str = concat!(
+    "With --archive-only: freeze the mails of the tenant with mail:freezeStock (kernel 0.12), so that archive PDFs can be ",
+    "carried over to them. Needs --max-freeze <N> greater than 0 in every run and approval.freeze_stock.by and .date in ",
+    "the configuration (the approval of the mapping does not cover it). ",
+    i3cm_import::freeze_effects!()
+);
 
 #[derive(Args)]
 struct TextsCommon {
@@ -196,7 +223,11 @@ fn main() -> ExitCode {
         }
         What::Mail(cmd) => {
             let (cmd, config) = match cmd {
-                MailCmd::Check(c) => (mail::Command::Check, c.config),
+                MailCmd::Check {
+                    config,
+                    freeze_preview,
+                    max_freeze,
+                } => (mail::Command::CheckWith(mail::CheckOpts { freeze_preview, max_freeze }), config.config),
                 MailCmd::Texts(TextsCmd::Simulate(c)) => {
                     env.rehash = c.rehash.rehash;
                     (
@@ -247,6 +278,8 @@ fn main() -> ExitCode {
                     max_bytes,
                     only,
                     archive_only,
+                    freeze_stock,
+                    max_freeze,
                 } => {
                     env.rehash = rehash.rehash;
                     (
@@ -259,6 +292,8 @@ fn main() -> ExitCode {
                             max_bytes,
                             archive_only,
                             only,
+                            freeze_stock,
+                            max_freeze,
                         }),
                         config.config,
                     )
@@ -268,4 +303,37 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(code as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The help of `--freeze-stock` names every effect of the operation.
+    #[test]
+    fn freeze_stock_help_names_the_effects() {
+        let mut cmd = Cli::command();
+        let apply = cmd.find_subcommand_mut("mail").unwrap().find_subcommand_mut("apply").unwrap();
+        let help = apply.render_long_help().to_string();
+        let flat: String = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for effect in [
+            "all mails of the tenant",
+            "cannot be undone",
+            "received and sent mails",
+            "IMAP drone",
+            "deletes deposits (mail:Deposit) in the state preview and confirmed",
+            "sets deposits in the state queued to failed",
+            "sets waitsFor",
+            "mail-work/tnef",
+            "tnefStatus of waiting attachments to skipped",
+            "opens an archive task for every frozen mail without an archive PDF",
+            "Junk, Trash and Drafts are left out",
+            "--max-freeze",
+            "approval.freeze_stock",
+        ] {
+            assert!(flat.contains(effect), "help lacks: {effect}");
+        }
+        assert!(flat.contains(&i3cm_import::mail::freeze::EFFECTS.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
 }

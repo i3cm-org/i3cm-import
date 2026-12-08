@@ -2,6 +2,7 @@
 //! already made for mail attachments).
 
 mod apply;
+pub mod freeze;
 mod texts;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -61,6 +62,20 @@ pub struct ApplyOpts {
     pub archive_only: bool,
     /// Only the mails of this account (the first level below a mirror root).
     pub only: Option<String>,
+    /// With `archive_only`: freeze the mails of the tenant with `mail:freezeStock` while carrying
+    /// archive PDFs over (see [`freeze::EFFECTS`]).
+    pub freeze_stock: bool,
+    /// The budget of mails `freezeStock` checks in this run (required with `freeze_stock`).
+    pub max_freeze: Option<u64>,
+}
+
+/// Options of `mail check`.
+#[derive(Clone, Debug, Default)]
+pub struct CheckOpts {
+    /// The dry run of `freezeStock`: numbers only, nothing written.
+    pub freeze_preview: bool,
+    /// The budget of mails the dry run checks (required with `freeze_preview`).
+    pub max_freeze: Option<u64>,
 }
 
 /// Options of `mail texts simulate` and `mail texts apply` (the run options apply only to `apply`).
@@ -79,6 +94,8 @@ pub struct TextsOpts {
 #[derive(Clone, Debug)]
 pub enum Command {
     Check,
+    /// `mail check` with options (`--freeze-preview`).
+    CheckWith(CheckOpts),
     Simulate(SimulateOpts),
     Apply(ApplyOpts),
     /// `mail texts simulate`.
@@ -305,14 +322,38 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<
 
 fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
     let (keys, only) = match cmd {
-        Command::Check => (None, None),
+        Command::Check | Command::CheckWith(_) => (None, None),
         Command::Simulate(o) => (o.keys.as_deref(), o.only.as_deref()),
         Command::Apply(o) => (o.keys.as_deref(), o.only.as_deref()),
         Command::TextsSimulate(o) | Command::TextsApply(o) => (o.keys.as_deref(), o.only.as_deref()),
     };
     let local = local_checks(env, config, keys, only)?;
     match cmd {
+        Command::CheckWith(o) => {
+            if o.max_freeze.is_some() && !o.freeze_preview {
+                return Err(Fail::new("config.invalid").at("--max-freeze"));
+            }
+            if o.freeze_preview && o.max_freeze.unwrap_or(0) == 0 {
+                return Err(Fail::new("archive.freeze_unbounded"));
+            }
+        }
         Command::Apply(o) => {
+            if o.max_freeze.is_some() && !o.freeze_stock {
+                return Err(Fail::new("config.invalid").at("--max-freeze"));
+            }
+            // the consent to freeze the holding, in a fixed order, before any request
+            if o.freeze_stock {
+                if !o.archive_only {
+                    return Err(Fail::new("archive.freeze_unsupported").at("--archive-only"));
+                }
+                if o.max_freeze.unwrap_or(0) == 0 {
+                    return Err(Fail::new("archive.freeze_unbounded"));
+                }
+                let a = &local.cfg.approval;
+                if a.freeze_by.is_empty() || a.freeze_date.is_empty() {
+                    return Err(Fail::new("archive.freeze_not_approved"));
+                }
+            }
             if o.archive_only && local.cfg.source.archive_pdf.is_none() {
                 return Err(Fail::new("config.invalid").at("source.archive_pdf"));
             }
@@ -329,9 +370,10 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
         _ => {}
     }
     let texts = matches!(cmd, Command::TextsSimulate(_) | Command::TextsApply(_));
+    let preview = matches!(cmd, Command::CheckWith(o) if o.freeze_preview);
     let transport = (env.connect)(&local.cfg.target.server);
     let client = Client::new(&*transport, local.token.clone(), &*env.clock, &env.log);
-    let remote = remote_checks(&client, &local.cfg, !texts)?;
+    let remote = remote_checks(&client, &local.cfg, !texts && !preview)?;
     if !texts {
         check_kinds(env, &local, matches!(cmd, Command::Apply(_)) && remote.found.tickets)?;
     }
@@ -339,6 +381,13 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
         Command::Check => {
             print_check(&env.log, &local, &remote);
             Ok(0)
+        }
+        Command::CheckWith(o) => {
+            print_check(&env.log, &local, &remote);
+            match o.max_freeze {
+                Some(n) if o.freeze_preview => freeze::preview(env, &client, &local, &remote, n),
+                _ => Ok(0),
+            }
         }
         Command::Simulate(o) => simulate(env, &client, &local, &remote, o),
         Command::Apply(o) => apply::apply(env, &client, &local, &remote, o),

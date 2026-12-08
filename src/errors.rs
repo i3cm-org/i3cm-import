@@ -4,6 +4,21 @@
 
 use std::fmt;
 
+/// What `mail:freezeStock` does beyond freezing the tool's own mails: the text of the help of
+/// `--freeze-stock`, of the operator documentation and of `archive.freeze_not_approved`.
+#[macro_export]
+macro_rules! freeze_effects {
+    () => {
+        "freezeStock acts on all mails of the tenant that the account can read, and cannot be undone: \
+         it freezes received and sent mails, also those of the IMAP drone and of other imports, with their attachments, embedded mails and deposits; \
+         it deletes deposits (mail:Deposit) in the state preview and confirmed and sets deposits in the state queued to failed; \
+         on received mails with a TNEF attachment waiting it sets waitsFor and moves the attachments to the work room mail-work/tnef \
+         (these mails freeze only after the TNEF worker reported), and on sent mails it sets tnefStatus of waiting attachments to skipped; \
+         it opens an archive task for every frozen mail without an archive PDF; \
+         mails in Junk, Trash and Drafts are left out."
+    };
+}
+
 /// How a code ends a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -313,6 +328,39 @@ pub const CODES: &[Code] = &[
         severity: Warning,
         explanation: "Five times in a row an archive PDF was already stored when this tool sent its own: an archive worker runs on the tenant. The archive step ends for this run (the run goes on and ends with exit code 1).",
         remedy: "Have the archive worker on the tenant stopped, then run --archive-only again.",
+    },
+    Code {
+        id: "archive.freeze_unsupported",
+        severity: Exit2,
+        explanation: "--freeze-stock needs --archive-only, the ticket path (kernel 0.12) and a mail module with the operation freezeStock; the preview needs freezeStock with dryRun.",
+        remedy: "Use --freeze-stock only with --archive-only against a mail module that offers freezeStock.",
+    },
+    Code {
+        id: "archive.freeze_unbounded",
+        severity: Exit2,
+        explanation: "--freeze-stock and --freeze-preview need --max-freeze greater than 0 in every run.",
+        remedy: "Give --max-freeze greater than 0.",
+    },
+    Code {
+        id: "archive.freeze_not_approved",
+        severity: Exit2,
+        explanation: concat!(
+            "approval.freeze_stock.by or .date is empty: the approval of the mapping does not cover freezing the holding. ",
+            crate::freeze_effects!()
+        ),
+        remedy: "After the owner of the mails decided that this account freezes the holding, set approval.freeze_stock.by and .date.",
+    },
+    Code {
+        id: "archive.freeze_denied",
+        severity: Exit2,
+        explanation: "freezeStock answered rights.denied to the preview: the account lacks the right to freeze the mails of the tenant.",
+        remedy: "Have mail:mailboxAdmin assigned to the account for a limited time, run the preview, then have it withdrawn.",
+    },
+    Code {
+        id: "archive.dry_run_unconfirmed",
+        severity: Exit3,
+        explanation: "An answer of the freezeStock preview did not confirm dryRun: true; it counts as a real run. The context names how many mails may have been frozen at most.",
+        remedy: "Repeat nothing; clear up the version of the mail module with its operator and report it.",
     },
     Code {
         id: "texts.frozen_not_derivable",

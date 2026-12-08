@@ -132,10 +132,11 @@ behaviour as its maintainers state it, not verified by this repository.
 |---|---|---|---|
 | scan import | `dms:importer` | room `dms` | `dms:import` |
 | | `dms:renderer` | room `root` | `dms:render` (deriving texts, writing the render record in `dms/work`), the snapshot |
-| | entry in `readers` of the scan source | — | reading the scan source and its room |
+| | `dms:sourceReader`, assigned per scan source at the source's room (`POST /v1/assignments` with `room`) | room of the scan source | reading the scan source and its room. From `dms` 0.5 on, an entry in `readers` gives no right by itself, and `sourceReader` assigned without a room reads nothing |
 | mail import | `mail:importer` | room `mail` | `mail:import` |
 | | entry in `readers` of every target mailbox | — | mailbox, snapshot, attachments |
 | | `mail:archiverRead` and `mail:archiverWrite` | room `mail` and work room `mail-work/archive` | the archive step (not `mail:archiver` any more) |
+| | `mail:mailboxAdmin` | room `mail` | only for `mail check --freeze-preview` and `mail apply --freeze-stock`, assigned for the duration of these runs and withdrawn afterwards; in normal operation the import account has no right to write mailboxes |
 | | `dms:renderer` or `mail:textWorker` | room `mail` | `mail texts apply`: attachments are frozen with their mail; their text is a derived text and needs `derive` |
 
 Which profiles the import account gets for the archive step is decided by the operator of the

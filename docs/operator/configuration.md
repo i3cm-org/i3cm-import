@@ -133,6 +133,7 @@ The general rules above apply. `config_sha256` is computed the same way, **witho
 | `map[].folder` | string | no | the source folder's name | folder in the target, for example `Sent` for an `OUTBOX` |
 | `map[].kind` | string | no | `normal` | `normal`, `trash`, `junk` or `drafts`; must fit the target folder, see [Target folder and kind](#target-folder-and-kind) |
 | `map[].skip` | string | no | — | a reason; the folder is deliberately not imported. A skip line names nothing but `source` and `skip` |
+| `approval.freeze_stock.by`, `approval.freeze_stock.date` | strings | for `mail apply --freeze-stock` | empty | the own consent to freeze the mails of the tenant ([running.md](running.md#freezing-the-holding---freeze-stock)); set only after the owner of the mails decided that this account freezes them. Not part of `config_sha256` or `map_sha256` |
 | `approval.by`, `approval.date`, `approval.map_sha256` | strings | for `apply` | empty | set after the owner of the mail approved the mapping table; empty means "not approved" (`mail.mapping_not_approved`); `map_sha256` must equal the value of the mapping as it is now (`mail.mapping_changed`) |
 | `state_dir`, `report_dir` | path | no | as for `scan` | as for `scan`; may not overlap a mirror or the key table |
 | `limits.max_mails` | integer | no | `0` (none) | upper bound of mails uploaded by one `apply` run; `--max-mails` takes the smaller non-zero value. The first run into a mailbox needs a bound (`apply.first_run_unbounded`) |

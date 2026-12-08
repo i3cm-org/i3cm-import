@@ -130,6 +130,11 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `apply.no_date_limit` | 3 | More mails than limits.max_no_date were rejected with mail.no_date in this run. | Clear up why the mails have no date lines (for example drafts, or a module version that drops every date); adjust limits.max_no_date. |
 | `archive.task_unreadable` | 1 (ends the archive step) | Three times in a row the archive task of a frozen mail could not be read: the archive step ends for this run (the run goes on and ends with exit code 1). | Have mail:archiverRead assigned to the account on the room mail, then run --archive-only again. |
 | `archive.worker_race` | 1 (ends the archive step) | Five times in a row an archive PDF was already stored when this tool sent its own: an archive worker runs on the tenant. The archive step ends for this run (the run goes on and ends with exit code 1). | Have the archive worker on the tenant stopped, then run --archive-only again. |
+| `archive.freeze_unsupported` | 2 | --freeze-stock needs --archive-only, the ticket path (kernel 0.12) and a mail module with the operation freezeStock; the preview needs freezeStock with dryRun. | Use --freeze-stock only with --archive-only against a mail module that offers freezeStock. |
+| `archive.freeze_unbounded` | 2 | --freeze-stock and --freeze-preview need --max-freeze greater than 0 in every run. | Give --max-freeze greater than 0. |
+| `archive.freeze_not_approved` | 2 | approval.freeze_stock.by or .date is empty: the approval of the mapping does not cover freezing the holding. freezeStock acts on all mails of the tenant that the account can read, and cannot be undone: it freezes received and sent mails, also those of the IMAP drone and of other imports, with their attachments, embedded mails and deposits; it deletes deposits (mail:Deposit) in the state preview and confirmed and sets deposits in the state queued to failed; on received mails with a TNEF attachment waiting it sets waitsFor and moves the attachments to the work room mail-work/tnef (these mails freeze only after the TNEF worker reported), and on sent mails it sets tnefStatus of waiting attachments to skipped; it opens an archive task for every frozen mail without an archive PDF; mails in Junk, Trash and Drafts are left out. | After the owner of the mails decided that this account freezes the holding, set approval.freeze_stock.by and .date. |
+| `archive.freeze_denied` | 2 | freezeStock answered rights.denied to the preview: the account lacks the right to freeze the mails of the tenant. | Have mail:mailboxAdmin assigned to the account for a limited time, run the preview, then have it withdrawn. |
+| `archive.dry_run_unconfirmed` | 3 | An answer of the freezeStock preview did not confirm dryRun: true; it counts as a real run. The context names how many mails may have been frozen at most. | Repeat nothing; clear up the version of the mail module with its operator and report it. |
 | `texts.render_contract_unknown` | 2 | Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: 0.4.x, 0.5.x). | Check the dms version with check; use a tool version that knows the contract, or run without text sources. |
 | `texts.frozen_not_derivable` | 3 | dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive). | Have a profile with derive on the room of the documents assigned to the account, and check the dms version; the texts stay open and the next run sends them again. |
 
@@ -186,6 +191,14 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 - A successful answer of an unexpected form (not JSON, a missing field, cut off) stops the run
   (`response.malformed`, exit 3); in the target snapshot it is a report error instead, which blocks
   `apply`.
+
+## Freezing the holding
+
+Never pass `--freeze-stock` on your own: it freezes the mails of the whole tenant for good (see
+[operator/running.md](operator/running.md#freezing-the-holding---freeze-stock)). It runs only with
+`approval.freeze_stock` set by the operator after the owner's decision. `mail check
+--freeze-preview --max-freeze <N>` changes nothing and gives the numbers for that decision; if it
+ends with `archive.dry_run_unconfirmed`, stop and report at once.
 
 ## What the tool never does
 

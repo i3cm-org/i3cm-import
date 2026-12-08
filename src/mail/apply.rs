@@ -46,6 +46,8 @@ struct Run<'a> {
     /// The archive step follows the contract of `mail` under kernel 0.12 (the ticket path).
     contract012: bool,
     a12: archive012::Arc012,
+    /// The sums of `freezeStock` in this run (with `--freeze-stock`).
+    freeze: Option<crate::mail::freeze::Sums>,
     /// The archive step: its own core (own run limits and stop rules), `None` when it is off.
     arc: Option<Core<'a>>,
     /// Why the archive step stopped in this run (the rest of the run goes on).
@@ -114,6 +116,15 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     // a report made against another kernel, upload path or module version does not serve
     if !same_kernel(&rep, &kernel_json(&remote.found, &remote.upload, None), &remote.modules) {
         return Err(Fail::new("apply.no_report").at("kernel"));
+    }
+    // freezing the holding: only under the contract of kernel 0.12, only with freezeStock
+    if opts.freeze_stock {
+        if !remote.found.tickets {
+            return Err(Fail::new("archive.freeze_unsupported").at("mail-0.11"));
+        }
+        if !remote.found.has("mail", &["freezeStock"]) {
+            return Err(Fail::new("archive.freeze_unsupported").at("freezeStock"));
+        }
     }
     let skipped: u64 = rep
         .pointer("/counts/skipped")
@@ -224,6 +235,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         r: Results::default(),
         contract012,
         a12: archive012::Arc012::default(),
+        freeze: None,
     };
     let mut stopped: Option<Stop> = run.core.check_uploaded().err();
     if stopped.is_none() {
@@ -244,32 +256,12 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             let (x, y) = (&c.items[a], &c.items[b]);
             (&x.mailbox, x.mirror, &x.dir.rel).cmp(&(&y.mailbox, y.mirror, &y.dir.rel))
         });
-        // under the contract of 0.12 the mails are read ahead in groups of 200, just before their turn
-        let group = if run.contract012 { archive012::PREFETCH } else { known.len().max(1) };
-        'groups: for chunk in known.chunks(group) {
-            if run.contract012 {
-                let mut ids = Vec::new();
-                for &i in chunk {
-                    match run.needs_read(&c.items[i], opts.archive_only) {
-                        Ok(Some(id)) => ids.push(id),
-                        Ok(None) => {}
-                        Err(st) => {
-                            stopped = Some(st);
-                            break 'groups;
-                        }
-                    }
-                }
-                if let Err(st) = run.prefetch(&ids) {
-                    stopped = Some(st);
-                    break;
-                }
-            }
-            for &i in chunk {
-                if let Err(st) = run.archive(&c.items[i], opts.archive_only) {
-                    stopped = Some(st);
-                    break 'groups;
-                }
-            }
+        let res = match opts.max_freeze {
+            Some(n) if opts.freeze_stock => run.freeze_stock(&c, &known, n),
+            _ => run.process_items(&c, &known, opts.archive_only),
+        };
+        if let Err(st) = res {
+            stopped = Some(st);
         }
     }
     let r = std::mem::take(&mut run.r);
@@ -277,6 +269,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     let at = run.arc.as_mut().map(|a| std::mem::take(&mut a.t));
     let ar = std::mem::take(&mut run.ar);
     let a12 = std::mem::take(&mut run.a12);
+    let freeze_sums = run.freeze.take();
     let arc_stopped = run.arc_stopped.take();
     let arc_stopped_code = arc_stopped.clone();
     drop(run);
@@ -328,6 +321,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             x["sha_omitted"] = json!(a12.sha_omitted);
             x["lost_race"] = json!(a12.lost_race);
             x["warnings"] = json!(a12.warnings());
+            if let Some(f) = &freeze_sums {
+                x["freeze_stock"] = f.json();
+            }
         }
     }
     if let Some(entries) = report["entries"].as_array_mut() {
