@@ -56,6 +56,18 @@ drafts) and only for mails that are not left out themselves. A text counts only 
 attachment document is already in the target and has no text yet; texts of mails not imported yet
 show up once the mail is in the target.
 
+### Large mails
+
+The `mail` module reads at most 16 MiB of a mail. With `limits.max_large_original_bytes` set,
+a larger original goes as three kinds of uploads: the complete original (stored unchanged as the
+mail's content), a `stripped` copy in which the bodies of all leaf parts over 4 MiB are empty (the
+module parses this copy), and those parts, decoded, named by their MIME path in IMAP style (`1`,
+`1.2`, `2.1.3`) with size and SHA-256. A large part inside an attached mail cuts the whole attached
+mail. The tool deletes the `stripped` upload after the import where the kernel allows it. A mail
+whose `stripped` copy would still be over 16 MiB, or that has no part to cut, is rejected with
+`mail.too_large`. `results.large` counts the large mails of a run. To bring mails left out
+earlier: set the key, run `mail simulate`, then `mail apply --pending` with the new pending list.
+
 ### Pending lists and `--pending`
 
 Every `mail simulate` also writes `mail-pending-<time>.jsonl` to `report_dir`: one JSON object per

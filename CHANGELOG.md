@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Large mails
+
+- `limits.max_large_original_bytes` (off by default): originals above `limits.max_original_bytes`
+  up to this size go as large mails, as the complete original, a `stripped` copy without the bodies
+  of the parts over 4 MiB, and those parts decoded by their MIME path (`results.large`).
+
 ### Content left out is never silent
 
 - Mail originals over `limits.max_original_bytes`, archive PDFs over 16 MiB and text responses over

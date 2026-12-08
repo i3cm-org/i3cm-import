@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::{ApplyOpts, Classified, Item, Local, MailSnap, RFC822, Remote, Status, classify, load_keys, only_key, open_state, pull_mails, report_base};
 use crate::api::version_triple;
-use crate::api::{Api, Class, Client, KernelApi, op_key};
+use crate::api::{Api, ApiError, Class, Client, KernelApi, op_key};
 use crate::common::hash_cached;
 use crate::common::{Env, kernel_json, min_limit, same_kernel, uploader};
 use crate::config::{ARCHIVE_PDF_LIMIT, NoDate};
@@ -16,6 +16,8 @@ use crate::engine::{Core, Limits, Stop, Uploaded};
 use crate::errors::Fail;
 use crate::log::rfc3339;
 use crate::state::Entry;
+use crate::upload::PutError;
+use sha2::{Digest, Sha256};
 
 /// The counters of the import step (the upload counters are in [`crate::engine::Tally`]).
 #[derive(Default)]
@@ -29,6 +31,8 @@ struct Results {
     /// Answers of `mail:import` that named `frozen` (kernel 0.12): frozen, and not frozen per reason.
     frozen: Option<u64>,
     not_frozen: BTreeMap<String, u64>,
+    /// Large mails sent as original, stripped copy and large parts.
+    large: u64,
 }
 
 /// The counters of the archive step (its upload counters are in the archive core's tally).
@@ -327,7 +331,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     report["results"] = json!({
         "uploaded": t.uploaded, "created": r.created, "existing": r.existing, "duplicate_elsewhere": r.duplicate_elsewhere,
         "rejected": t.rejected, "open": t.open, "skipped_changed": t.skipped_changed,
-        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "warnings": r.warnings,
+        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "warnings": r.warnings, "large": r.large,
         "uploads_deleted": t.uploads_deleted, "orphan_uploads": t.orphan_uploads, "bytes_uploaded": t.bytes_uploaded,
         "deviation": {"new_predicted": new_report, "new_actual": new_now},
         "only": opts.only.is_some(),
@@ -445,7 +449,21 @@ impl Run<'_> {
                     // the file name of the first request, so repeats send the same body
                     let filename = e.filename.get_or_insert_with(|| self.local.cfg.source.original.clone()).clone();
                     self.core.save(&mut e)?;
-                    match self.import(it, &mut e, &sha, &filename)? {
+                    // a large mail: the stripped copy and the large parts go up beside the original
+                    let large = if it.size > self.local.cfg.limits.max_original_bytes {
+                        match self.cut_large(it, &mut e)? {
+                            Some(l) => Some(l),
+                            None => return Ok(()),
+                        }
+                    } else {
+                        None
+                    };
+                    let next = self.import(it, &mut e, &sha, &filename, large.as_ref());
+                    // the stripped copy is only read: away with it (tickets expire by themselves)
+                    if let Some(l) = &large {
+                        let _ = self.core.up.discard(&l.stripped);
+                    }
+                    match next? {
                         Next::Done => return Ok(()),
                         Next::Gone => {
                             if let Some(id) = self.repull(it)? {
@@ -468,7 +486,60 @@ impl Run<'_> {
 
     /// `mail:import` with the handle of the entry; with `no_date: mtime` once more with the
     /// modification time of the original after `mail.no_date`.
-    fn import(&mut self, it: &Item, e: &mut Entry, sha: &str, filename: &str) -> Result<Next, Stop> {
+    /// Cuts a large mail and uploads its `stripped` copy and its large parts; `None` when the entry
+    /// was booked instead (not cuttable below the bound, unreadable, upload refused).
+    fn cut_large(&mut self, it: &Item, e: &mut Entry) -> Result<Option<Large>, Stop> {
+        let Ok(raw) = std::fs::read(&it.dir.original) else {
+            self.core.open(e, &ApiError::local("source.unreadable"))?;
+            return Ok(None);
+        };
+        let c = super::big::cut(&raw, super::big::PART_LIMIT);
+        if c.parts.is_empty() || c.stripped.len() as u64 > crate::config::MAIL_ORIGINAL_LIMIT {
+            self.core.reject(e, &ApiError::local("mail.too_large"))?;
+            return Ok(None);
+        }
+        let Some(stripped) = self.put_bytes(e, &c.stripped, RFC822)? else {
+            return Ok(None);
+        };
+        let mut parts = Vec::new();
+        for p in &c.parts {
+            let sha = crate::config::hex(&Sha256::digest(&p.decoded));
+            let Some(h) = self.put_bytes(e, &p.decoded, "application/octet-stream")? else {
+                let _ = self.core.up.discard(&stripped);
+                return Ok(None);
+            };
+            parts.push(json!({"part": p.path, "upload": h, "size": p.decoded.len(), "sha256": sha}));
+        }
+        self.r.large += 1;
+        Ok(Some(Large { stripped, parts }))
+    }
+
+    /// Uploads bytes held in memory; `None` when the entry was booked (left open or rejected).
+    fn put_bytes(&mut self, e: &mut Entry, data: &[u8], media_type: &str) -> Result<Option<String>, Stop> {
+        let sha = crate::config::hex(&Sha256::digest(data));
+        let key = crate::api::upload_key(&sha);
+        let mut cur = std::io::Cursor::new(data);
+        match self.core.up.put(&mut cur, data.len() as u64, &sha, media_type, &key, None, &mut |_| Ok(())) {
+            Ok(h) => {
+                self.core.t.bytes_uploaded += data.len() as u64;
+                Ok(Some(h))
+            }
+            Err(PutError::Record(f)) => Err(Stop::Fail(f)),
+            Err(PutError::Api(err)) => {
+                if let Some(s) = Core::fatal(&err) {
+                    return Err(s);
+                }
+                self.core.open(e, &err)?;
+                Ok(None)
+            }
+            Err(_) => {
+                self.core.open(e, &ApiError::local("upload.incomplete"))?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn import(&mut self, it: &Item, e: &mut Entry, sha: &str, filename: &str, large: Option<&Large>) -> Result<Next, Stop> {
         let cfg = &self.local.cfg;
         let handle = e.upload_id.clone().unwrap_or_default();
         let mut variant = "";
@@ -476,6 +547,10 @@ impl Run<'_> {
             let mut body = Map::new();
             body.insert("mailbox".into(), json!(it.mailbox));
             body.insert(self.core.up.param().to_string(), json!(handle));
+            if let Some(l) = large {
+                body.insert("stripped".into(), json!(l.stripped));
+                body.insert("parts".into(), json!(l.parts));
+            }
             body.insert("filename".into(), json!(filename));
             body.insert("folder".into(), json!(it.target_folder));
             if !it.flags.is_empty() {
@@ -490,7 +565,9 @@ impl Run<'_> {
                 body.insert("receivedAt".into(), json!(t));
             }
             let body = Value::Object(body);
-            let key = op_key("mail", &cfg.target.tenant, &it.mailbox, sha, "import", &handle, variant);
+            // a large mail carries new handles in every attempt: they are part of the key
+            let cut = large.map(|l| format!("|cut:{}", l.stripped)).unwrap_or_default();
+            let key = op_key("mail", &cfg.target.tenant, &it.mailbox, sha, "import", &handle, &format!("{variant}{cut}"));
             match self.api.module_op("mail", "import", &body, &key) {
                 Ok(reply) => {
                     if variant == "mtime" {
@@ -855,6 +932,12 @@ impl Run<'_> {
 }
 
 /// What follows an import request.
+/// The uploads of a large mail beside its original.
+struct Large {
+    stripped: String,
+    parts: Vec<Value>,
+}
+
 enum Next {
     /// The entry is booked.
     Done,
