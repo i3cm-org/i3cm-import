@@ -73,8 +73,10 @@ the import did not succeed (where the kernel allows it; tickets expire by themse
 `stripped` copy and the parts count in `results.bytes_uploaded` but not in `--max-bytes` or the
 bound on open uploads. A large mail is held in memory while it is sent: plan for up to twice the
 size of the largest original. `results.large` counts the large mails imported in a run. To bring
-mails left out earlier: set the key, run `mail simulate`, then `mail apply --pending` with the new
-pending list.
+mails left out earlier: set the key and run `mail simulate`; the mails it now takes count as `new`
+(no longer as pending), and a plain `mail apply` imports them. To work on them alone, pass the
+pending list written *before* the key was set: `mail apply --pending <that list>`; the list written
+with the key no longer names them.
 
 ### Pending lists and `--pending`
 
