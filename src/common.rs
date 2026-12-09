@@ -137,7 +137,8 @@ fn probe(c: &Client<'_>, method: &'static str, path: &str, success_present: bool
             // an `upload.*` error shows the path of 0.11; for the token probe only success counts
             if !success_present && e.error_id.as_deref().is_some_and(|id| id.starts_with("upload.")) {
                 Ok(Probe::Present(None))
-            } else if (e.status == Some(404) && e.is("request.unknown_path")) || e.status == Some(405) {
+            } else if (e.status == Some(404) && (e.is("request.unknown_path") || e.error_id.is_none())) || e.status == Some(405) {
+                // kernel 0.12 answers a path it does not route with a bare 404 (no error body)
                 Ok(Probe::Absent)
             } else if matches!(e.status, Some(401 | 403)) || e.class() == Class::Transient {
                 Err(stop(&e))

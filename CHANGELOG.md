@@ -37,7 +37,9 @@ All notable changes to this project are documented in this file. The format foll
 - The scan text step follows the `dms` version like `mail texts`: `dms` 0.5.x gets `contentHash`
   instead of `mdplain`; with text sources and an unknown form `scan check`, `simulate` and `apply`
   stop with `texts.render_contract_unknown`. A release candidate `x.y.z-rc.N` of a known `dms`
-  line takes the form of its release; other pre-releases stay unknown. New answers: `done` marks (`present` for
+  line takes the form of its release; other pre-releases stay unknown.
+- The upload path probe takes a bare 404 without an error body (as kernel 0.12 answers a path it
+  does not route) as an absent path, like `request.unknown_path`. New answers: `done` marks (`present` for
   `md_present`, else `done:<mark>`, `results.text.done`), `dms.not_renderable`
   (`none:not_renderable`), `object.frozen` (open, sent again by the next run; three in a row:
   `texts.frozen_not_derivable`). Decision 0024 is accepted (built).

@@ -1323,7 +1323,20 @@ fn case_35_probes() {
     ));
     assert_eq!(h.check(), 0);
     assert_eq!(h.mock.count("GET", "/v1/uploads/upl_probe"), 2);
-    // only 404 request.unknown_path and 405 mean "absent"
+    // only 404 request.unknown_path, a bare 404 without an error body (kernel 0.12) and 405 mean
+    // "absent"
+    let h = H::new();
+    h.mock.rule(Rule::new(
+        "GET",
+        "/v1/uploads/upl_probe",
+        vec![Action::Respond(Response {
+            status: 404,
+            headers: vec![],
+            body: vec![],
+        })],
+    ));
+    assert_eq!(h.check(), 3);
+    assert!(h.err.text().contains("upload.unsupported_kernel"));
     let h = H::new();
     h.mock
         .rule(Rule::new("GET", "/v1/uploads/upl_probe", vec![Action::Respond(err(404, "object.not_found"))]));
