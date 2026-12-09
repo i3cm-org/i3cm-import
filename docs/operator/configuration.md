@@ -221,9 +221,10 @@ texts:
     ignore_suffixes: ["-import.md", ".error.md"]
 ```
 
-Texts a document converter made for images are sent only with an explicit `stages` entry, for
-example `stages: { image/jpeg: ocr }`; the `dms` module takes images only in the OCR family, so such
-an entry records the text under that family.
+Texts a document converter made for images are sent only with an explicit `stages` entry. Which
+family takes images depends on the `dms` version: `dms` 0.4.x takes them only in the OCR family
+(`stages: { image/jpeg: ocr }`); `dms` 0.5.0 uses docling for every media type and refuses the stage
+`ocr` (`dms.bad_stage`), so there the entry is `stages: { image/jpeg: docling }`.
 
 ### Map lines
 
