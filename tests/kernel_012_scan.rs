@@ -568,3 +568,21 @@ fn rooms_null_is_malformed() {
         "{errs}"
     );
 }
+
+#[test]
+fn case_120_bare_404_on_the_old_upload_path_means_tickets() {
+    // kernel 0.12 answers the removed /v1/uploads paths with a bare 404 (no error body)
+    let h = k012(Some("0.5.0-rc.1"));
+    h.mock.rule(Rule::new(
+        "GET",
+        "/v1/uploads/upl_probe",
+        vec![Action::Respond(i3cm_import::transport::Response {
+            status: 404,
+            headers: vec![],
+            body: vec![],
+        })],
+    ));
+    h.file("a.pdf", &pdf("bare-404"));
+    assert_eq!(h.check(), 0);
+    assert!(!h.err.text().contains("upload.unsupported_kernel"));
+}
