@@ -185,7 +185,7 @@ limits:
         Env {
             clock: self.clock.clone(),
             log: Log::new(Box::new(self.out.clone()), Box::new(self.err.clone())),
-            connect: Box::new(move |_| m.clone() as Rc<dyn Transport>),
+            connect: Box::new(move |_, _| Ok(m.clone() as Rc<dyn Transport>)),
             home: self.root.clone(),
             salt: Some(SALT.to_vec()),
             single_limit: 64 * 1024 * 1024,

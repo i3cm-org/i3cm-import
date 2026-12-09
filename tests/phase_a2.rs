@@ -622,3 +622,19 @@ fn case_87_wrong_token() {
         assert!(h.imports().is_empty());
     }
 }
+
+#[test]
+fn case_a2_ca_file_is_read_with_the_tilde_expanded_and_checked_for_form() {
+    let h = H::new();
+    let home = std::path::Path::new("/h");
+    let with = |v: &str| {
+        h.config("")
+            .replace(&format!("  source: {SOURCE}\n"), &format!("  source: {SOURCE}\n  ca_file: {v}\n"))
+    };
+    let cfg = i3cm_import::config::parse_scan(&with("~/ca/root.pem"), home).unwrap();
+    assert_eq!(cfg.target.ca_file.as_deref(), Some(std::path::Path::new("/h/ca/root.pem")));
+    let cfg = i3cm_import::config::parse_scan(&h.config(""), home).unwrap();
+    assert_eq!(cfg.target.ca_file, None);
+    let e = i3cm_import::config::parse_scan(&with("[a, b]"), home).err().unwrap();
+    assert_eq!((e.code.as_str(), e.context.as_deref()), ("config.invalid", Some("target.ca_file")));
+}

@@ -1865,7 +1865,7 @@ fn case_75_http_does_not_follow_redirects() {
         b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec(),
     ]);
-    let http = Http::new(&base);
+    let http = Http::new(&base, None).unwrap();
     let req = Request {
         method: "GET",
         path: "/v1/me".into(),
@@ -1890,7 +1890,7 @@ fn case_75_http_cut_off_answer_is_no_answer() {
         headers: vec![],
         body: vec![],
     };
-    assert!(Http::new(&base).send(&req).is_err());
+    assert!(Http::new(&base, None).unwrap().send(&req).is_err());
 }
 
 #[test]
@@ -2011,7 +2011,7 @@ fn malformed_answers_are_errors() {
     assert_eq!(h.simulate(), 1);
     assert_eq!(h.latest("scan-simulate")["errors"][0]["code"], "snapshot.malformed");
 
-    // a version answer that is not JSON; a module listing without operations
+    // a version answer that is not JSON; a module listing with operations of another form
     let h = H::new();
     h.mock.rule(Rule::new(
         "GET",
@@ -2025,9 +2025,14 @@ fn malformed_answers_are_errors() {
     assert_eq!(h.check(), 3);
     assert!(h.err.text().contains("response.malformed"));
     let h = H::new();
-    h.mock.fake.borrow_mut().modules = json!([{"name": "dms", "active": true}]);
+    h.mock.fake.borrow_mut().modules = json!([{"name": "dms", "active": true, "operations": "import"}]);
     assert_eq!(h.check(), 3);
     assert!(h.err.text().contains("response.malformed"));
+    // without operations (a module that failed to load) it offers none
+    let h = H::new();
+    h.mock.fake.borrow_mut().modules = json!([{"name": "dms", "active": true}]);
+    assert_eq!(h.check(), 2);
+    assert!(h.err.text().contains("target.module_missing"));
 
     // an upload answer without id: the run stops, nothing is imported
     let h = H::new();

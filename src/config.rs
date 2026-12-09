@@ -25,6 +25,8 @@ pub struct Target {
     pub source: String,
     pub source_room: Option<String>,
     pub ticket_param: Option<String>,
+    /// Extra trusted root certificates (PEM) besides the built-in web roots.
+    pub ca_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -223,8 +225,8 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
     }
 
     let t = root.node("target")?.ok_or_else(|| invalid("target"))?;
-    t.allow(&["server", "tenant", "token_file", "source", "source_room", "ticket_param"])?;
-    let (server, tenant, token_file, ticket_param) = target_common(&t, home, &["mediaType", "filename", "source"])?;
+    t.allow(&["server", "tenant", "token_file", "source", "source_room", "ticket_param", "ca_file"])?;
+    let (server, tenant, token_file, ticket_param, ca_file) = target_common(&t, home, &["mediaType", "filename", "source"])?;
     let source = t.str_req("source")?;
     if !is_uuid(&source) {
         return Err(invalid("target.source"));
@@ -361,6 +363,7 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
             source,
             source_room,
             ticket_param,
+            ca_file,
         },
         source: SourceCfg {
             dirs,
@@ -376,7 +379,8 @@ pub fn parse_scan(text: &str, home: &Path) -> Result<ScanConfig, Fail> {
 
 /// `target.server`, `target.tenant`, `target.token_file` and `target.ticket_param`; `taken` are the
 /// fields the import request already uses (not allowed as the ticket parameter).
-fn target_common(t: &Node<'_>, home: &Path, taken: &[&str]) -> Result<(String, String, PathBuf, Option<String>), Fail> {
+#[allow(clippy::type_complexity)]
+fn target_common(t: &Node<'_>, home: &Path, taken: &[&str]) -> Result<(String, String, PathBuf, Option<String>, Option<PathBuf>), Fail> {
     let server = t.str_req("server")?;
     if !check_server(&server) {
         return Err(invalid("target.server"));
@@ -394,7 +398,8 @@ fn target_common(t: &Node<'_>, home: &Path, taken: &[&str]) -> Result<(String, S
     }) {
         return Err(invalid("target.ticket_param"));
     }
-    Ok((server, tenant, token_file, ticket_param))
+    let ca_file = t.str_opt("ca_file")?.map(|f| expand(&f, home));
+    Ok((server, tenant, token_file, ticket_param, ca_file))
 }
 
 /// `state_dir` and `report_dir` with their defaults below `~/.local/share/i3cm-import/<tenant>`.
@@ -690,6 +695,8 @@ pub struct MailTarget {
     pub tenant: String,
     pub token_file: PathBuf,
     pub ticket_param: Option<String>,
+    /// Extra trusted root certificates (PEM) besides the built-in web roots.
+    pub ca_file: Option<PathBuf>,
 }
 
 /// Default for `texts.attachments.max_response_bytes`.
@@ -917,8 +924,8 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
     }
 
     let t = root.node("target")?.ok_or_else(|| invalid("target"))?;
-    t.allow(&["server", "tenant", "token_file", "ticket_param"])?;
-    let (server, tenant, token_file, ticket_param) = target_common(
+    t.allow(&["server", "tenant", "token_file", "ticket_param", "ca_file"])?;
+    let (server, tenant, token_file, ticket_param, ca_file) = target_common(
         &t,
         home,
         &["mailbox", "room", "filename", "folder", "flags", "receivedAt", "base64", "stripped", "parts"],
@@ -1199,6 +1206,7 @@ pub fn parse_mail(text: &str, home: &Path) -> Result<MailConfig, Fail> {
             tenant,
             token_file,
             ticket_param,
+            ca_file,
         },
         source: MailSource {
             mirrors,

@@ -29,7 +29,7 @@ Severity in `src/errors.rs`: `Exit2`, `Exit3`, `Warning` (logged, the run goes o
 
 | Occasion | Codes | Exit |
 |---|---|---|
-| Configuration and local checks (every command) | `config.invalid`, `config.overlap`, `config.token_mode`, `config.token_missing`, `source.unreadable` | 2 |
+| Configuration and local checks (every command) | `config.invalid`, `config.overlap`, `config.token_mode`, `config.token_missing`, `config.ca_unusable`, `source.unreadable` | 2 |
 | Kernel checks (every command) | `target.unreachable`, `target.kernel_too_old`, `target.wrong_tenant`, `target.module_missing`, `target.source_not_readable`, `target.source_room_unknown` | 2 |
 | Upload path (every command) | `upload.unsupported_kernel`, `upload.param_unknown`, `upload.bad_address` | 3 |
 | Upload path, warning | `config.ticket_param_old_module` | — |

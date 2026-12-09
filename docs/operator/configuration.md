@@ -33,6 +33,7 @@ value: changing any other key (also a default that now differs, a path, a text s
 | `target.server` | string | yes | — | `http://` or `https://` with a host (and port), no path, query, fragment, user info or space; a trailing `/` is removed |
 | `target.tenant` | string | yes | — | not empty, no `/`, not starting with `.`; must equal the tenant of the token (`target.wrong_tenant`) |
 | `target.token_file` | path | yes | — | the file must exist, hold the token on its first line and have no group or other permission bits (`config.token_mode`, `config.token_missing`) |
+| `target.ca_file` | path | no | none | PEM file with one or more root certificates trusted for `https://` besides the built-in web roots, e.g. the root of a local certificate authority. The file must be readable and hold at least one certificate and every certificate in it must be valid (`config.ca_unusable`). `~` is expanded; a relative path is taken from the working directory. For a `target.server` given as an IP address the server certificate must carry that address as a subject alternative name. The key is not part of `config_sha256` |
 | `target.source` | string | yes | — | UUID (8-4-4-4-12 hexadecimal digits): the object id of the scan source |
 | `target.source_room` | string | no | the room found by `check` | UUID: the room of the scan source. Set it for continuous use (copy the value `check` prints) |
 | `target.ticket_param` | string | no | `ticket` when the kernel names `dms` 0.5.0 or later; otherwise none | kernels with upload tickets only: name under which `dms:import` takes the ticket. Starts with an ASCII letter, then letters, digits or `_`, at most 64 characters, not `mediaType`, `filename` or `source`. Without it and without a `dms` version from 0.5.0 on the tool stops with `upload.param_unknown` |
@@ -113,6 +114,7 @@ The general rules above apply. `config_sha256` is computed the same way, **witho
 | `version` | integer | yes | — | `1` |
 | `kind` | string | yes | — | `mail` |
 | `target.server`, `target.tenant`, `target.token_file` | | yes | — | as for `scan` |
+| `target.ca_file` | path | no | none | as for `scan` |
 | `target.ticket_param` | string | no | none | kernels with upload tickets only: name under which `mail:import` takes the ticket. Same form as for `scan`, not `mailbox`, `room`, `filename`, `folder`, `flags`, `receivedAt`, `base64`, `stripped` or `parts`. There is no default derived from the module version: on the ticket path without it the tool stops with `upload.param_unknown` |
 | `source.form` | string | yes | — | `mirror` |
 | `source.mirrors` | list | yes | — | at least one `{name, dir}`, **in order of rank**: for the same message in several mirrors the first mirror wins |

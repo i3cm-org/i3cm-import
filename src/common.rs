@@ -21,8 +21,9 @@ use crate::upload::{PART_SIZE, SINGLE_LIMIT, Uploader, UploaderV011, UploaderV01
 pub const TOOL_NAME: &str = "i3cm-import";
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Opens a transport to `target.server`.
-pub type Connect = Box<dyn Fn(&str) -> Rc<dyn Transport>>;
+/// Opens a transport to `target.server`, trusting the roots of `target.ca_file` besides the
+/// built-in ones.
+pub type Connect = Box<dyn Fn(&str, Option<&Path>) -> Result<Rc<dyn Transport>, Fail>>;
 
 /// Everything a command needs from outside: clock, output, network, home directory.
 pub struct Env {
@@ -45,7 +46,7 @@ impl Env {
         Env {
             clock: Rc::new(crate::log::SystemClock),
             log: Log::stdio(),
-            connect: Box::new(|server| Rc::new(crate::transport::http::Http::new(server))),
+            connect: Box::new(|server, ca| Ok(Rc::new(crate::transport::http::Http::new(server, ca)?))),
             home,
             salt: None,
             single_limit: SINGLE_LIMIT,

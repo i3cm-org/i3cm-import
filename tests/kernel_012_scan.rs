@@ -586,3 +586,22 @@ fn case_120_bare_404_on_the_old_upload_path_means_tickets() {
     assert_eq!(h.check(), 0);
     assert!(!h.err.text().contains("upload.unsupported_kernel"));
 }
+
+#[test]
+fn case_121_modules_that_failed_to_load_name_no_operations() {
+    // kernel 0.12 lists a module that failed to load with name, active and loadError only
+    let h = k012(Some("0.5.2"));
+    if let Some(list) = h.mock.fake.borrow_mut().modules.as_array_mut() {
+        list.push(json!({"name": "accounting", "active": false, "loaded": false, "loadError": {"error_id": "module.conditions_unsupported"}}));
+        list.push(json!({"name": "members", "active": false, "operations": null}));
+    }
+    h.file("a.pdf", &pdf("failed-module"));
+    assert_eq!(h.check(), 0);
+    assert!(!h.err.text().contains("response.malformed"));
+    // any other form of operations is still malformed
+    if let Some(list) = h.mock.fake.borrow_mut().modules.as_array_mut() {
+        list.push(json!({"name": "tasks", "active": false, "operations": "none"}));
+    }
+    assert_ne!(h.check(), 0);
+    assert!(h.err.text().contains("response.malformed"));
+}

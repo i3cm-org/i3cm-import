@@ -84,6 +84,12 @@ pub const CODES: &[Code] = &[
         remedy: "Create the token file (one line) or correct target.token_file.",
     },
     Code {
+        id: "config.ca_unusable",
+        severity: Exit2,
+        explanation: "The file named by target.ca_file cannot be read or holds no usable PEM certificate.",
+        remedy: "Point target.ca_file to the PEM file of the root certificate that signed the server's certificate.",
+    },
+    Code {
         id: "config.map_ambiguous",
         severity: Exit2,
         explanation: "Two equally specific map lines match the same folder.",

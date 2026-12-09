@@ -391,7 +391,7 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
     }
     let texts = matches!(cmd, Command::TextsSimulate(_) | Command::TextsApply(_));
     let preview = matches!(cmd, Command::CheckWith(o) if o.freeze_preview);
-    let transport = (env.connect)(&local.cfg.target.server);
+    let transport = (env.connect)(&local.cfg.target.server, local.cfg.target.ca_file.as_deref())?;
     let client = Client::new(&*transport, local.token.clone(), &*env.clock, &env.log);
     let remote = remote_checks(&client, &local.cfg, !texts && !preview)?;
     if !texts {

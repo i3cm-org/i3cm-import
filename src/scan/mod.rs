@@ -191,7 +191,7 @@ fn print_check(log: &crate::log::Log, r: &Remote) {
 
 fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
     let local = local_checks(env, config)?;
-    let transport = (env.connect)(&local.cfg.target.server);
+    let transport = (env.connect)(&local.cfg.target.server, local.cfg.target.ca_file.as_deref())?;
     let client = Client::new(&*transport, local.token.clone(), &*env.clock, &env.log);
     let remote = remote_checks(&client, &local.cfg)?;
     match cmd {

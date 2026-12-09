@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Modules that failed to load
+
+- A module the kernel lists without `operations` (it failed to load) counts as offering none,
+  instead of stopping with `response.malformed`.
+
+### Own certificate authorities
+
+- `target.ca_file` (scan and mail): root certificates in a PEM file are trusted besides the
+  built-in web roots, for kernels behind a local certificate authority (`config.ca_unusable`).
+
 ### Large mails
 
 - `limits.max_large_original_bytes` (off by default): originals above `limits.max_original_bytes`

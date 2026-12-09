@@ -443,13 +443,18 @@ impl Api for KernelApi<'_> {
     }
 
     /// `GET /v1/modules` answers an array of `{name, active, operations: [name, …], …}`
-    /// (kernel 0.11.0; later kernels add `version`).
+    /// (kernel 0.11.0; later kernels add `version`). A module that failed to load comes without
+    /// `operations` (or with `null`): it offers none.
     fn modules(&self) -> Result<Vec<ModuleInfo>, ApiError> {
         let v = self.c.get_json("/v1/modules", true)?;
         let list = v.as_array().ok_or_else(ApiError::malformed)?;
         list.iter()
             .map(|m| {
-                let ops = m.get("operations").and_then(Value::as_array).ok_or_else(ApiError::malformed)?;
+                let none = Vec::new();
+                let ops = match m.get("operations") {
+                    None | Some(Value::Null) => &none,
+                    Some(v) => v.as_array().ok_or_else(ApiError::malformed)?,
+                };
                 Ok(ModuleInfo {
                     name: str_field(m, "/name")?,
                     active: m.get("active").and_then(Value::as_bool).ok_or_else(ApiError::malformed)?,

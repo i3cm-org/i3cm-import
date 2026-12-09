@@ -92,6 +92,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `config.overlap` | 2 | An output path (state_dir, report_dir) and a source path overlap. | Choose state_dir and report_dir outside every source and text directory. |
 | `config.token_mode` | 2 | The token file is readable or writable by group or others. | Set the mode of the token file to 600. |
 | `config.token_missing` | 2 | The token file does not exist, cannot be read or is empty. | Create the token file (one line) or correct target.token_file. |
+| `config.ca_unusable` | 2 | The file named by target.ca_file cannot be read or holds no usable PEM certificate. | Point target.ca_file to the PEM file of the root certificate that signed the server's certificate. |
 | `config.map_ambiguous` | 2 | Two equally specific map lines match the same folder. | Make one of the lines more specific. |
 | `config.map_unused` | warning | A map line matches no folder. | Check the line. |
 | `source.unreadable` | 2 | A source or text directory cannot be read. | Check the path and the permissions of the account running the tool. |
