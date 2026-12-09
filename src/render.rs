@@ -30,16 +30,28 @@ impl Form {
 /// carries `dms` 0.4.x; otherwise only 0.4.x and 0.5.x are known.
 pub(crate) fn form_of(found: &KernelFound) -> Option<Form> {
     let named = found.modules.iter().find(|m| m.name == "dms" && m.active).and_then(|m| m.version.clone());
-    // only a plain release `x.y.z` (optionally with a leading `v`): pre-releases and builds with a
-    // suffix are not guessed to follow the contract of their release
-    let plain = |v: &str| {
+    // a plain release `x.y.z` (optionally with a leading `v`) or a release candidate `x.y.z-rc.N` of
+    // it, which carries the contract of its release; other pre-releases and builds with a suffix are
+    // not guessed
+    let digits = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    let release = |v: &str| -> Option<String> {
         let core = v.strip_prefix('v').unwrap_or(v);
+        let (core, pre) = match core.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (core, None),
+        };
+        if let Some(p) = pre
+            && !p.strip_prefix("rc.").is_some_and(digits)
+        {
+            return None;
+        }
         let parts: Vec<&str> = core.split('.').collect();
-        parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        (parts.len() == 3 && parts.iter().all(|p| digits(p))).then(|| core.to_string())
     };
-    if named.as_deref().is_some_and(|v| !plain(v)) {
-        return None;
-    }
+    let named = match named {
+        Some(v) => Some(release(&v)?),
+        None => None,
+    };
     match named.as_deref().and_then(version_triple) {
         Some((0, 4, _)) => Some(Form::V04),
         Some((0, 5, _)) => Some(Form::V05),
@@ -116,6 +128,12 @@ mod tests {
         assert_eq!(form_of(&found("0.12.0", Some("0.6.0"))), None);
         assert_eq!(form_of(&found("0.12.0", Some("x"))), None);
         assert_eq!(form_of(&found("0.12.0", Some("0.5.0-rc1"))), None);
+        assert_eq!(form_of(&found("0.12.0", Some("0.5.0-rc.1"))), Some(Form::V05));
+        assert_eq!(form_of(&found("0.12.0", Some("v0.5.0-rc.12"))), Some(Form::V05));
+        assert_eq!(form_of(&found("0.12.0", Some("0.5.0-alpha.1"))), None);
+        assert_eq!(form_of(&found("0.12.0", Some("0.5.0-rc."))), None);
+        assert_eq!(form_of(&found("0.12.0", Some("0.5.0-rc.1-dirty"))), None);
+        assert_eq!(form_of(&found("0.12.0", Some("0.6.0-rc.1"))), None);
         assert_eq!(form_of(&found("0.12.0", Some("0.5.1-dirty"))), None);
         assert_eq!(form_of(&found("0.12.0", Some("v0.5.2"))), Some(Form::V05));
     }
