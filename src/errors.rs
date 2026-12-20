@@ -332,8 +332,8 @@ pub const CODES: &[Code] = &[
     Code {
         id: "skipped.archive_pdf_too_large",
         severity: Warning,
-        explanation: "An archive PDF is larger than 16 MiB: it is not carried over. It is listed under not_imported.archive_pdfs_too_large and the run ends with exit code 1.",
-        remedy: "Keep the file; have the archive PDF made by the target's archive worker, or carry it over once the target takes files of this size.",
+        explanation: "An archive PDF is larger than 16 MiB: it is not carried over. It is listed under not_imported.archive_pdfs_too_large and the run ends with exit code 1. Only below mail module 0.15: from 0.15 on, on the ticket path, archive PDFs of any size are carried over.",
+        remedy: "Keep the file; have the archive PDF made by the target's archive worker, or carry it over once the target takes files of this size (mail module 0.15).",
     },
     Code {
         id: "skipped.text_too_large",

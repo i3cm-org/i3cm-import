@@ -11,7 +11,7 @@ use crate::api::version_triple;
 use crate::api::{Api, ApiError, Class, Client, KernelApi, op_key};
 use crate::common::hash_cached;
 use crate::common::{Env, kernel_json, min_limit, same_kernel, uploader};
-use crate::config::{ARCHIVE_PDF_LIMIT, NoDate};
+use crate::config::NoDate;
 use crate::engine::{Core, Limits, Stop, Uploaded};
 use crate::errors::Fail;
 use crate::log::rfc3339;
@@ -779,7 +779,7 @@ impl Run<'_> {
             self.ar.missing += 1;
             return Ok(());
         };
-        if size > ARCHIVE_PDF_LIMIT {
+        if self.remote.archive_pdf_too_large(size) {
             self.ar.too_large += 1;
             return Ok(());
         }
@@ -788,7 +788,7 @@ impl Run<'_> {
             self.ar.missing += 1;
             return Ok(());
         };
-        if size > ARCHIVE_PDF_LIMIT {
+        if self.remote.archive_pdf_too_large(size) {
             self.ar.too_large += 1;
             return Ok(());
         }

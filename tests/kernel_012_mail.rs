@@ -2116,6 +2116,63 @@ fn mail_014_keeps_the_archive_pdf_bound() {
     assert_eq!(h.latest("mail-simulate")["not_imported"]["archive_pdfs_too_large"]["count"], 1);
 }
 
+/// Writes an archive PDF of `len` bytes beside an original: `%PDF-` and a sparse rest.
+fn put_large_pdf(original: &Path, len: u64) {
+    let p = original.parent().unwrap().join("archive.pdf");
+    std::fs::write(&p, b"%PDF-1.7 large\n").unwrap();
+    std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(len).unwrap();
+}
+
+#[test]
+fn mail_015_carries_archive_pdfs_of_any_size() {
+    let h = k012();
+    h.mock.mail_015(1 << 20);
+    let len = i3cm_import::config::ARCHIVE_PDF_LIMIT + 1;
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("a"), None);
+    put_large_pdf(&p, len);
+    arc_config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    let s = h.latest("mail-simulate");
+    let n = &s["not_imported"]["archive_pdfs_too_large"];
+    assert_eq!((n["count"].clone(), n["limit"].clone()), (json!(0), Value::Null), "{n}");
+    assert_eq!(s["archive_pdf"]["too_large"], 0);
+    assert!(s["pending"].get("archive_pdf_too_large").is_none(), "{}", s["pending"]);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    assert_eq!(pdf_uploads(&h), 1);
+    assert_eq!(stores(&h).len(), 1);
+    let r = arc_report(&h);
+    assert_eq!((r["stored"].clone(), r["too_large"].clone()), (json!(1), json!(0)), "{r}");
+    let id = h.mock.created_mails()[0].clone();
+    assert!(h.mock.fake.borrow().archive_pdfs.contains_key(&id));
+
+    // the kernel's maxSize still applies: rejected, listed, exit 1
+    let h = k012();
+    h.mock.mail_015(1 << 20);
+    h.mock.fake.borrow_mut().max_size = len - 1;
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("a"), None);
+    put_large_pdf(&p, len);
+    arc_config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    assert_eq!(h.apply_n(10), 1, "{}", h.err.text());
+    assert!(stores(&h).is_empty());
+    assert_eq!(arc_report(&h)["rejected"]["upload.too_large"], 1, "{}", arc_report(&h));
+
+    // a pre-release of 0.15.0 counts as below: left out as before
+    let h = k012();
+    h.mock.mail_015(1 << 20);
+    for m in h.mock.fake.borrow_mut().modules.as_array_mut().unwrap() {
+        if m["name"] == "mail" {
+            m["version"] = json!("0.15.0-rc1");
+        }
+    }
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("a"), None);
+    put_large_pdf(&p, len);
+    arc_config(&h, &line("INBOX", ""), "");
+    h.approve();
+    assert_eq!(h.simulate(), 1, "{}", h.err.text());
+    assert_eq!(h.latest("mail-simulate")["not_imported"]["archive_pdfs_too_large"]["count"], 1);
+}
+
 /// The module stores the mail, then the kernel forgets the key and the answer is lost (503).
 fn store_then_forget(f: &mut Fake, req: &Request) -> Option<i3cm_import::transport::Response> {
     let _ = f.handle(req);

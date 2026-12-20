@@ -288,6 +288,9 @@ pub(crate) struct Remote {
     /// itself later (module 0.14 and later, on the ticket path): the tool never cuts a mail and
     /// leaves no original out for its size.
     pub uncut: bool,
+    /// `mail:storeArchivePdf` takes an archive PDF of any size the kernel takes (module 0.15 and
+    /// later, on the ticket path): no archive PDF is left out for its size.
+    pub archive_any_size: bool,
 }
 
 impl Remote {
@@ -295,18 +298,38 @@ impl Remote {
     pub(crate) fn original_bound(&self, cfg: &MailConfig) -> Option<u64> {
         (!self.uncut).then(|| cfg.limits.original_bound())
     }
+
+    /// The largest archive PDF carried over; `None` when the module takes any size.
+    pub(crate) fn archive_pdf_bound(&self) -> Option<u64> {
+        (!self.archive_any_size).then_some(crate::config::ARCHIVE_PDF_LIMIT)
+    }
+
+    /// Whether an archive PDF of this size is left out.
+    pub(crate) fn archive_pdf_too_large(&self, size: u64) -> bool {
+        self.archive_pdf_bound().is_some_and(|b| size > b)
+    }
+}
+
+/// Whether the `mail` module is at least `first` on the ticket path. A pre-release of `first`
+/// (`0.14.0-rc1`) is below it; one of a later version (`0.14.1-rc.1`) is above it.
+fn mail_at_least(upload: &UploadPath, modules: &BTreeMap<String, String>, first: (u64, u64, u64)) -> bool {
+    let Some(v) = modules.get("mail") else { return false };
+    let Some(t) = crate::api::version_triple(v) else { return false };
+    let v = v.trim_start_matches('v');
+    let core_len = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').count();
+    let pre_release = v[core_len..].starts_with('-');
+    matches!(upload, UploadPath::V012 { .. }) && (t > first || (t == first && !pre_release))
 }
 
 /// Whether the `mail` module of this version takes originals of any size uncut (0.14 and later),
 /// which it does only through an upload on the ticket path.
-/// A pre-release of 0.14.0 (`0.14.0-rc1`) is below 0.14.0; one of a later version is above it.
 pub(crate) fn takes_uncut(upload: &UploadPath, modules: &BTreeMap<String, String>) -> bool {
-    const FIRST: (u64, u64, u64) = (0, 14, 0);
-    let Some(v) = modules.get("mail") else { return false };
-    let Some(t) = crate::api::version_triple(v) else { return false };
-    let core_len = v.trim_start_matches('v').chars().take_while(|c| c.is_ascii_digit() || *c == '.').count();
-    let pre_release = v.trim_start_matches('v')[core_len..].starts_with('-');
-    matches!(upload, UploadPath::V012 { .. }) && (t > FIRST || (t == FIRST && !pre_release))
+    mail_at_least(upload, modules, (0, 14, 0))
+}
+
+/// Whether `mail:storeArchivePdf` takes archive PDFs of any size (0.15 and later, ticket path).
+pub(crate) fn takes_large_archive_pdfs(upload: &UploadPath, modules: &BTreeMap<String, String>) -> bool {
+    mail_at_least(upload, modules, (0, 15, 0))
 }
 
 /// `need_upload`: the command uploads (`mail:import`); on the ticket path its parameter name must be
@@ -348,12 +371,14 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<
         rooms.insert(mb.clone(), room);
     }
     let uncut = takes_uncut(&upload, &modules);
+    let archive_any_size = takes_large_archive_pdfs(&upload, &modules);
     Ok(Remote {
         found,
         upload,
         modules,
         rooms,
         uncut,
+        archive_any_size,
     })
 }
 
@@ -1116,7 +1141,7 @@ pub(crate) fn classify(
                         if line.kind != "normal" {
                             archive.excluded_folder += 1;
                         }
-                        if m.len() > crate::config::ARCHIVE_PDF_LIMIT {
+                        if remote.archive_pdf_too_large(m.len()) {
                             archive.too_large += 1;
                         }
                         archive_pdf = Some((p, m.len()));
@@ -1161,19 +1186,19 @@ pub(crate) fn classify(
 /// The count report of `simulate` and `apply`.
 /// The mails left out because their original is larger than `limits.max_original_bytes`: never
 /// silent, listed by path hash and size.
-/// The archive PDFs left out because they are larger than 16 MiB: in folders that get archive PDFs
+/// The archive PDFs left out because they are larger than 16 MiB (only below mail 0.15 on the ticket path): in folders that get archive PDFs
 /// (not trash, junk, drafts), for mails not left out themselves; listed by path hash and size.
-pub(crate) fn too_large_archive_pdfs(c: &Classified, cfg: &MailConfig) -> Value {
+pub(crate) fn too_large_archive_pdfs(c: &Classified, cfg: &MailConfig, remote: &Remote) -> Value {
     let list: Vec<Value> = c
         .items
         .iter()
         .filter(|it| cfg.map[it.line].kind == "normal" && !matches!(it.status, Status::Skipped(_)))
         .filter_map(|it| it.archive.as_ref().map(|(_, size)| (it, *size)))
-        .filter(|(_, size)| *size > crate::config::ARCHIVE_PDF_LIMIT)
+        .filter(|(_, size)| remote.archive_pdf_too_large(*size))
         .map(|(it, size)| json!({"path_hash": it.path_hash, "size": size}))
         .collect();
     let bytes: u64 = list.iter().filter_map(|x| x["size"].as_u64()).sum();
-    json!({"count": list.len(), "bytes": bytes, "limit": crate::config::ARCHIVE_PDF_LIMIT, "entries": list})
+    json!({"count": list.len(), "bytes": bytes, "limit": remote.archive_pdf_bound(), "entries": list})
 }
 
 pub(crate) fn too_large_mails(c: &Classified, limit: Option<u64>) -> Value {
@@ -1223,7 +1248,7 @@ pub(crate) fn load_pending(path: &Path, kinds: &str) -> Result<HashSet<String>, 
 
 /// The pending list of a mail walk: every mail and archive PDF still left out or rejected, one
 /// JSON object per line (hashes, sizes and error codes only).
-fn pending_lines(c: &Classified, state: &State, cfg: &MailConfig) -> Result<Vec<Value>, Fail> {
+fn pending_lines(c: &Classified, state: &State, cfg: &MailConfig, remote: &Remote) -> Result<Vec<Value>, Fail> {
     let mut out = Vec::new();
     for it in &c.items {
         match &it.status {
@@ -1249,7 +1274,7 @@ fn pending_lines(c: &Classified, state: &State, cfg: &MailConfig) -> Result<Vec<
             continue;
         }
         if let Some((_, size)) = &it.archive
-            && *size > crate::config::ARCHIVE_PDF_LIMIT
+            && remote.archive_pdf_too_large(*size)
         {
             out.push(json!({"kind": "archive_pdf_too_large", "path_hash": it.path_hash, "size": size, "line": it.line + 1}));
         } else if it.archive.is_some()
@@ -1390,7 +1415,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         "entries": entries,
     });
     if cfg.source.archive_pdf.is_some() {
-        r["not_imported"]["archive_pdfs_too_large"] = too_large_archive_pdfs(c, cfg);
+        r["not_imported"]["archive_pdfs_too_large"] = too_large_archive_pdfs(c, cfg, remote);
         let a = &c.archive;
         r["archive_pdf"] =
             json!({"present": a.present, "bytes": a.bytes, "missing": a.missing, "too_large": a.too_large, "excluded_folder": a.excluded_folder});
@@ -1559,7 +1584,7 @@ fn simulate(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, opts
     let left_out = warn_not_imported(env, "skipped.original_too_large", &report["not_imported"]["mails_too_large"])
         + warn_not_imported(env, "skipped.archive_pdf_too_large", &report["not_imported"]["archive_pdfs_too_large"]);
     // everything still pending, over all runs, for a later `apply --pending`
-    let pending = pending_lines(&c, &state, &local.cfg)?;
+    let pending = pending_lines(&c, &state, &local.cfg, remote)?;
     let mut report = report;
     report["pending"] = pending_counts(&pending);
     crate::report::write_lines(&local.report_dir, "mail-pending", env.clock.now(), &pending)?;
@@ -1609,6 +1634,21 @@ mod tests {
         assert!(!takes_uncut(&v012, &m("unknown")));
         assert!(!takes_uncut(&v012, &BTreeMap::new()), "no mail module");
         assert!(!takes_uncut(&UploadPath::V011, &m("0.14.0")), "kernel 0.11 path");
+    }
+
+    #[test]
+    fn archive_pdfs_of_any_size_from_mail_0_15_on_the_ticket_path() {
+        let v012 = UploadPath::V012 { param: "upload".into() };
+        let m = |v: &str| BTreeMap::from([("mail".to_string(), v.to_string())]);
+        assert!(!takes_large_archive_pdfs(&v012, &m("0.15.0-rc1")));
+        assert!(!takes_large_archive_pdfs(&v012, &m("0.15.0-dev")));
+        assert!(takes_large_archive_pdfs(&v012, &m("0.15.0")));
+        assert!(takes_large_archive_pdfs(&v012, &m("0.15.1-rc.1")));
+        assert!(takes_large_archive_pdfs(&v012, &m("0.16.0")));
+        assert!(!takes_large_archive_pdfs(&v012, &m("0.14.9")));
+        assert!(!takes_large_archive_pdfs(&v012, &m("unknown")));
+        assert!(!takes_large_archive_pdfs(&v012, &BTreeMap::new()), "no mail module");
+        assert!(!takes_large_archive_pdfs(&UploadPath::V011, &m("0.15.0")), "kernel 0.11 path");
     }
 
     #[test]

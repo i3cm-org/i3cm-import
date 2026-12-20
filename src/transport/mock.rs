@@ -174,6 +174,10 @@ pub struct Fake {
     /// "cut"`, not frozen, no task, the part `mail:CutRecord`, no key; a second one with the same
     /// original in the same room is `mail.duplicate`).
     pub uncut_above: Option<usize>,
+    /// `mail` 0.15: `storeArchivePdf` takes a PDF of any size (else at most 16 MiB).
+    pub archive_any_size: bool,
+    /// `maxSize` of new upload tokens.
+    pub max_size: u64,
 }
 
 /// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
@@ -295,6 +299,8 @@ impl Mock {
             archive_tasks: BTreeMap::new(),
             deposits_per_mail: (0, 0),
             uncut_above: None,
+            archive_any_size: false,
+            max_size: 16u64 << 30,
         };
         Mock {
             fake: RefCell::new(fake),
@@ -378,6 +384,21 @@ impl Mock {
             for m in list {
                 if m["name"] == "mail" {
                     m["version"] = json!("0.14.1");
+                }
+            }
+        }
+    }
+
+    /// The `mail` module in version 0.15: as [`Mock::mail_014`], and `storeArchivePdf` takes a PDF
+    /// of any size.
+    pub fn mail_015(&self, above: usize) {
+        self.mail_014(above);
+        let mut f = self.fake.borrow_mut();
+        f.archive_any_size = true;
+        if let Some(list) = f.modules.as_array_mut() {
+            for m in list {
+                if m["name"] == "mail" {
+                    m["version"] = json!("0.15.0");
                 }
             }
         }
@@ -586,7 +607,7 @@ impl Fake {
                     json_response(
                         200,
                         json!({"url": self.upload_url, "token": token, "expires": self.token_expires,
-                               "maxPartSize": 64u64 << 20, "maxSize": 16u64 << 30}),
+                               "maxPartSize": 64u64 << 20, "maxSize": self.max_size}),
                     )
                 } else {
                     error_response(404, "request.unknown_path", json!({}))
@@ -1249,7 +1270,7 @@ impl Fake {
             (Some((_, _, false)), Some(d)) => d.clone(),
             _ => return error_response(409, "ticket.invalid", json!({})),
         };
-        if data.len() > 16 * 1024 * 1024 {
+        if !self.archive_any_size && data.len() > 16 * 1024 * 1024 {
             return error_response(413, "mail.too_large", json!({}));
         }
         if !data.starts_with(b"%PDF-") {

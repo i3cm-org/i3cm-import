@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Large archive PDFs with mail 0.15
+
+- From `mail` module 0.15 on (a pre-release of 0.15.0 counts as below), on the ticket path,
+  `mail:storeArchivePdf` takes archive PDFs of any size: they go as uploads like any other, and
+  none is left out for its size (`not_imported.archive_pdfs_too_large` stays empty, its `limit` is
+  `null`). The kernel's `maxSize` still rejects larger files (`upload.too_large`). Below 0.15 an
+  archive PDF over 16 MiB is left out as before.
+
 ### Large mails with mail 0.14
 
 - From `mail` module 0.14 on (a pre-release of 0.14.0 counts as below), on the ticket path, every original goes as one upload with the
@@ -17,7 +25,8 @@ All notable changes to this project are documented in this file. The format foll
 - `integrity.not_unique` books an uncut mail as existing (it has no key to look it up by): with the
   id from `params.existing`, or without an id when the kernel names none, counted in
   `results.existing_unnamed`. `not_imported.mails_too_large.limit` is `null` then.
-- Archive PDFs stay bound to 16 MiB, as `mail:storeArchivePdf` takes no larger PDF.
+- Archive PDFs stay bound to 16 MiB with `mail` 0.14, as its `mail:storeArchivePdf` takes no
+  larger PDF.
 
 ### Modules that failed to load
 

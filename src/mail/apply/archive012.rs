@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 use super::{Run, Stop};
 use crate::api::{Api, ApiError, Class, op_key};
 use crate::common::hash_cached;
-use crate::config::ARCHIVE_PDF_LIMIT;
 use crate::engine::{Core, Uploaded};
 use crate::mail::freeze::{self, Sums};
 use crate::mail::{Classified, Item, Status};
@@ -150,7 +149,7 @@ impl Run<'_> {
         let (Some(mail_key), Some((_, size))) = (it.state_key(), it.archive.as_ref()) else {
             return Ok(None);
         };
-        if *size > ARCHIVE_PDF_LIMIT {
+        if self.remote.archive_pdf_too_large(*size) {
             return Ok(None);
         }
         let Some(mail) = self.core.state.get(&mail_key)? else { return Ok(None) };
@@ -317,7 +316,7 @@ impl Run<'_> {
         if self.local.cfg.map[it.line].kind != "normal" {
             return self.pass_over(None, "folder");
         }
-        if size > ARCHIVE_PDF_LIMIT {
+        if self.remote.archive_pdf_too_large(size) {
             self.ar.too_large += 1;
             return Ok(());
         }
@@ -326,7 +325,7 @@ impl Run<'_> {
             self.ar.missing += 1;
             return Ok(());
         };
-        if size > ARCHIVE_PDF_LIMIT {
+        if self.remote.archive_pdf_too_large(size) {
             self.ar.too_large += 1;
             return Ok(());
         }

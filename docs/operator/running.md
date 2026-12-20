@@ -44,12 +44,13 @@ exit code; every stop during the run does.
 
 ### Content left out is never silent
 
-A mail original over `limits.max_original_bytes`, an archive PDF over 16 MiB and a text response
+A mail original over `limits.max_original_bytes`, an archive PDF over 16 MiB (below `mail` 0.15) and a text response
 over `texts.attachments.max_response_bytes` are not imported. Each one gets a warning line
 `WARN not_imported path=<path hash> code=<code>` (`skipped.original_too_large`,
 `skipped.archive_pdf_too_large`, `skipped.text_too_large`), the report lists each one under
 `not_imported` (path hash, size, bound; for texts the attachment's SHA-256; the bound `limit` of
-`mails_too_large` is `null` when the `mail` module takes originals of any size), the Markdown report
+`mails_too_large` is `null` when the `mail` module takes originals of any size, that of
+`archive_pdfs_too_large` when it takes archive PDFs of any size), the Markdown report
 shows that section first, and the command ends with exit code 1. This holds for every run in which
 such content is still left out, until the target takes it. The lists cover the whole walk, also
 with `--only` or `--pending`. Archive PDFs count only in folders that get them (not trash, junk,
@@ -68,7 +69,10 @@ cutting drone: its answer says `cut: "pending"`, `waiting: "cut"`, `frozen: fals
 counts as created and in `results.uncut` (and in `results.not_frozen.cut`); it has no archive task
 until it is cut, so the archive step passes it over (`results.archive.skipped.waiting_cut`) and a
 later run carries its archive PDF over once it is cut and frozen. `simulate` counts these mails as
-`new`. Archive PDFs stay bound to 16 MiB: `mail:storeArchivePdf` takes no larger PDF.
+`new`. With `mail` 0.14 archive PDFs stay bound to 16 MiB, as its `mail:storeArchivePdf` takes no
+larger PDF. From `mail` 0.15 on (a pre-release of 0.15.0 counts as below), on the ticket path,
+`storeArchivePdf` takes archive PDFs of any size: they go as uploads, none is left out for its size,
+and only the kernel's `maxSize` applies (`upload.too_large`, a rejection with exit code 1).
 
 Below `mail` 0.14 the following holds. The `mail` module reads at most 16 MiB of a mail. With `limits.max_large_original_bytes` set,
 a larger original goes as three kinds of uploads: the complete original (stored unchanged as the
