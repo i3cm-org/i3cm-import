@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Large mails with mail 0.14
+
+- From `mail` module 0.14 on (a pre-release of 0.14.0 counts as below), on the ticket path, every original goes as one upload with the
+  mailbox, whatever its size: the tool no longer cuts mails (no `stripped`, no `parts`) and leaves
+  none out for its size; `limits.max_original_bytes` and `limits.max_large_original_bytes` apply
+  only below 0.14. The kernel's `maxSize` still rejects larger files (`upload.too_large`).
+- A mail stored uncut (`cut: "pending"`, `waiting: "cut"`, not frozen) counts as created and in
+  `results.uncut` and `results.not_frozen.cut`; the archive step passes it over as
+  `waiting_cut` until the module has cut it.
+- `integrity.not_unique` books an uncut mail as existing (it has no key to look it up by): with the
+  id from `params.existing`, or without an id when the kernel names none, counted in
+  `results.existing_unnamed`. `not_imported.mails_too_large.limit` is `null` then.
+- Archive PDFs stay bound to 16 MiB, as `mail:storeArchivePdf` takes no larger PDF.
+
 ### Modules that failed to load
 
 - A module the kernel lists without `operations` (it failed to load) counts as offering none,

@@ -284,6 +284,29 @@ pub(crate) struct Remote {
     pub modules: BTreeMap<String, String>,
     /// Mailbox id → its room.
     pub rooms: BTreeMap<String, String>,
+    /// The `mail` module takes an original of any size as one upload and cuts what it cannot read
+    /// itself later (module 0.14 and later, on the ticket path): the tool never cuts a mail and
+    /// leaves no original out for its size.
+    pub uncut: bool,
+}
+
+impl Remote {
+    /// The largest original imported; `None` when the module takes any size.
+    pub(crate) fn original_bound(&self, cfg: &MailConfig) -> Option<u64> {
+        (!self.uncut).then(|| cfg.limits.original_bound())
+    }
+}
+
+/// Whether the `mail` module of this version takes originals of any size uncut (0.14 and later),
+/// which it does only through an upload on the ticket path.
+/// A pre-release of 0.14.0 (`0.14.0-rc1`) is below 0.14.0; one of a later version is above it.
+pub(crate) fn takes_uncut(upload: &UploadPath, modules: &BTreeMap<String, String>) -> bool {
+    const FIRST: (u64, u64, u64) = (0, 14, 0);
+    let Some(v) = modules.get("mail") else { return false };
+    let Some(t) = crate::api::version_triple(v) else { return false };
+    let core_len = v.trim_start_matches('v').chars().take_while(|c| c.is_ascii_digit() || *c == '.').count();
+    let pre_release = v.trim_start_matches('v')[core_len..].starts_with('-');
+    matches!(upload, UploadPath::V012 { .. }) && (t > FIRST || (t == FIRST && !pre_release))
 }
 
 /// `need_upload`: the command uploads (`mail:import`); on the ticket path its parameter name must be
@@ -324,7 +347,14 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<
         })?;
         rooms.insert(mb.clone(), room);
     }
-    Ok(Remote { found, upload, modules, rooms })
+    let uncut = takes_uncut(&upload, &modules);
+    Ok(Remote {
+        found,
+        upload,
+        modules,
+        rooms,
+        uncut,
+    })
 }
 
 fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
@@ -914,6 +944,8 @@ pub(crate) fn classify(
     record: bool,
 ) -> Result<Classified, Fail> {
     let cfg = &local.cfg;
+    // the largest original taken; none when the module takes any size
+    let bound = remote.original_bound(cfg).unwrap_or(u64::MAX);
     let guard = local.guard();
     let progress = Progress::new();
     let mut walked = 0u64;
@@ -968,7 +1000,7 @@ pub(crate) fn classify(
             let mut received_at = None;
             let (sha, size, mut status) = if !d.has_original {
                 (None, 0, Some(Status::Skipped("no_original")))
-            } else if d.size > cfg.limits.original_bound() {
+            } else if d.size > bound {
                 (None, d.size, Some(Status::Skipped("too_large")))
             } else {
                 match read_metadata(&d.dir, &cfg.source.metadata) {
@@ -998,7 +1030,7 @@ pub(crate) fn classify(
                         }
                         match hash_cached(env, state, &d.original, &mut hashing)? {
                             None => (None, d.size, Some(Status::Skipped("unreadable"))),
-                            Some((n, _)) if n > cfg.limits.original_bound() => (None, n, Some(Status::Skipped("too_large"))),
+                            Some((n, _)) if n > bound => (None, n, Some(Status::Skipped("too_large"))),
                             Some((n, h)) => (Some(h), n, None),
                         }
                     }
@@ -1144,7 +1176,7 @@ pub(crate) fn too_large_archive_pdfs(c: &Classified, cfg: &MailConfig) -> Value 
     json!({"count": list.len(), "bytes": bytes, "limit": crate::config::ARCHIVE_PDF_LIMIT, "entries": list})
 }
 
-pub(crate) fn too_large_mails(c: &Classified, limit: u64) -> Value {
+pub(crate) fn too_large_mails(c: &Classified, limit: Option<u64>) -> Value {
     let list: Vec<Value> = c
         .items
         .iter()
@@ -1354,7 +1386,7 @@ pub(crate) fn report_base(env: &Env, command: &str, local: &Local, remote: &Remo
         },
         "hashing": {"read": c.hashing.read, "cached": c.hashing.cached},
         "results": null,
-        "not_imported": json!({"mails_too_large": too_large_mails(c, cfg.limits.original_bound())}),
+        "not_imported": json!({"mails_too_large": too_large_mails(c, remote.original_bound(cfg))}),
         "entries": entries,
     });
     if cfg.source.archive_pdf.is_some() {
@@ -1562,6 +1594,22 @@ pub(crate) fn open_state(env: &Env, local: &Local) -> Result<State, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncut_from_mail_0_14_on_the_ticket_path() {
+        let v012 = UploadPath::V012 { param: "upload".into() };
+        let m = |v: &str| BTreeMap::from([("mail".to_string(), v.to_string())]);
+        assert!(!takes_uncut(&v012, &m("0.14.0-rc1")));
+        assert!(!takes_uncut(&v012, &m("0.14.0-dev")));
+        assert!(takes_uncut(&v012, &m("0.14.0")));
+        assert!(takes_uncut(&v012, &m("0.14.0+build.7")));
+        assert!(takes_uncut(&v012, &m("0.14.1-rc.1")));
+        assert!(takes_uncut(&v012, &m("v0.15.0")));
+        assert!(!takes_uncut(&v012, &m("0.13.9")));
+        assert!(!takes_uncut(&v012, &m("unknown")));
+        assert!(!takes_uncut(&v012, &BTreeMap::new()), "no mail module");
+        assert!(!takes_uncut(&UploadPath::V011, &m("0.14.0")), "kernel 0.11 path");
+    }
 
     #[test]
     fn flags_only_from_true() {

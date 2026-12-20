@@ -170,6 +170,10 @@ pub struct Fake {
     pub archive_tasks: BTreeMap<String, String>,
     /// `deposits` named by a dry run of `freezeStock` per frozen mail: (deleted, failed).
     pub deposits_per_mail: (u64, u64),
+    /// `mail` 0.14: an original larger than this is stored uncut (`cut: "pending"`, `waiting:
+    /// "cut"`, not frozen, no task, the part `mail:CutRecord`, no key; a second one with the same
+    /// original in the same room is `mail.duplicate`).
+    pub uncut_above: Option<usize>,
 }
 
 /// The duplicate key of the fake `mail` module: `mailv2:` and the SHA-256 of the message without
@@ -290,6 +294,7 @@ impl Mock {
             mail_v012: false,
             archive_tasks: BTreeMap::new(),
             deposits_per_mail: (0, 0),
+            uncut_above: None,
         };
         Mock {
             fake: RefCell::new(fake),
@@ -358,6 +363,21 @@ impl Mock {
             for m in list {
                 if m["name"] == "mail" {
                     m["version"] = json!("0.12.0");
+                }
+            }
+        }
+    }
+
+    /// The `mail` module in version 0.14 under kernel 0.12: as [`Mock::mail_012`], and originals
+    /// larger than `above` bytes are stored uncut (see [`Fake::uncut_above`]).
+    pub fn mail_014(&self, above: usize) {
+        self.mail_012();
+        let mut f = self.fake.borrow_mut();
+        f.uncut_above = Some(above);
+        if let Some(list) = f.modules.as_array_mut() {
+            for m in list {
+                if m["name"] == "mail" {
+                    m["version"] = json!("0.14.1");
                 }
             }
         }
@@ -956,6 +976,9 @@ impl Fake {
             }
             (upl.to_string(), u.data.clone().unwrap_or_default(), false)
         };
+        if self.uncut_above.is_some_and(|n| data.len() > n) {
+            return self.mail_import_uncut(&room, &handle, &data, body);
+        }
         let text = String::from_utf8_lossy(&data).into_owned();
         let has_date = text.lines().any(|l| l.starts_with("Date:") || l.starts_with("Received:"));
         if !has_date && body.get("receivedAt").is_none() {
@@ -1015,6 +1038,38 @@ impl Fake {
             answer["waiting"] = if fz { Value::Null } else { json!("folder") };
         }
         json_response(200, answer)
+    }
+
+    /// `mail:import` of `mail` 0.14 for an original it does not read: stored as it is, without key,
+    /// waiting for the cut; the same original in the same room is `mail.duplicate`.
+    fn mail_import_uncut(&mut self, room: &str, ticket: &str, data: &[u8], body: &Value) -> Response {
+        let h = sha(data);
+        if let Some(existing) = self
+            .mail_sha
+            .iter()
+            .find(|(id, s)| **s == h && self.objects.get(*id).is_some_and(|o| o["room"] == room))
+            .map(|(id, _)| id.clone())
+        {
+            return error_response(409, "mail.duplicate", json!({"existing": existing}));
+        }
+        let id = self.id("doc");
+        let attrs = json!({"title": "mail", "folder": body["folder"], "flags": body["flags"], "receivedAt": body["receivedAt"]});
+        let mut view = object_view(&id, room, "mail:Mail", "mail", attrs, json!({"sha256": h, "size": data.len()}), json!([]));
+        view["frozen"] = json!(false);
+        if let Some(ps) = view["parts"].as_array_mut() {
+            ps.push(json!({"type": "mail:CutRecord", "attributes": {"cutStatus": "pending", "cutRound": 1}}));
+        }
+        self.objects.insert(id.clone(), view);
+        self.mail_order.push(id.clone());
+        self.mail_sha.insert(id.clone(), h);
+        if let Some(x) = self.tickets.get_mut(ticket) {
+            x.2 = true;
+        }
+        json_response(
+            200,
+            json!({"mail": id, "attachments": [], "embedded": [], "duplicateOf": null, "frozen": false, "waiting": "cut",
+                   "cut": "pending", "warnings": []}),
+        )
     }
 
     /// `mail:storeArchivePdf`: the PDF from an upload handle (or ticket) for a mail without an
@@ -1125,7 +1180,10 @@ impl Fake {
             }
             if matches!(folder.as_deref(), Some("trash" | "junk" | "drafts")) {
                 skipped += 1;
-            } else if o["parts"][0]["attributes"]["waitsFor"] == "tnef" {
+            } else if o["parts"][0]["attributes"]["waitsFor"] == "tnef"
+                || o["parts"].as_array().is_some_and(|ps| ps.iter().any(|p| p["type"] == "mail:CutRecord"))
+            {
+                // waiting for TNEF parts, or stored uncut and waiting for its cut
                 waiting += 1;
             } else {
                 frozen += 1;

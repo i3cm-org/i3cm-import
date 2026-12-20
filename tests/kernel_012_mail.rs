@@ -1995,3 +1995,235 @@ fn a_preview_answer_that_is_no_json_object_names_the_at_most_count() {
         assert_eq!(freezes(&h).len(), 1);
     }
 }
+
+// ---------------------------------------------------------------- large mails with mail 0.14
+
+/// A harness as [`k012`] with `mail` 0.14: originals over 1 MiB are stored uncut.
+fn k014() -> MH {
+    let h = k012();
+    h.mock.mail_014(1 << 20);
+    h
+}
+
+/// A mail with an attachment of `n` bytes, base64 in lines of 76.
+fn big_eml(n: usize) -> Vec<u8> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let data: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+    let mut enc = Vec::new();
+    for ch in data.chunks(3) {
+        let b = [ch[0], *ch.get(1).unwrap_or(&0), *ch.get(2).unwrap_or(&0)];
+        let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            enc.push(if i <= ch.len() { A[((v >> (18 - 6 * i)) & 63) as usize] } else { b'=' });
+        }
+    }
+    let mut body = b"From: alice@mail.example\r\nTo: bob@mail.example\r\nSubject: big\r\nDate: Sat, 31 Jan 2026 10:00:00 +0000\r\nMessage-ID: <big@mail.example>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nsee attachment\r\n--b\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n".to_vec();
+    for line in enc.chunks(76) {
+        body.extend_from_slice(line);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    body
+}
+
+#[test]
+fn mail_014_takes_a_large_mail_as_one_upload() {
+    let h = k014();
+    let big = big_eml(5 << 20);
+    let small = eml("small");
+    let pb = h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    h.mail(&h.cur, "alice/INBOX/2", &small, None);
+    put_pdf(&pb, "big");
+    // a bound below the mail, no switch for large mails: below mail 0.14 it would be left out
+    arc_config(&h, &line("INBOX", ""), "  max_original_bytes: 4194304\n");
+    approved(&h);
+    let s = h.latest("mail-simulate");
+    assert_eq!(s["counts"]["new"], 2, "{}", s["counts"]);
+    assert_eq!(s["not_imported"]["mails_too_large"]["count"], 0);
+    assert_eq!(s["not_imported"]["archive_pdfs_too_large"]["count"], 0);
+    assert!(s["pending"].get("mail_too_large").is_none(), "{}", s["pending"]);
+
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let imports = h.imports();
+    assert_eq!(imports.len(), 2);
+    for b in &imports {
+        assert!(b.get("stripped").is_none() && b.get("parts").is_none(), "{b}");
+    }
+    let mut keys: Vec<&str> = imports[0].as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["filename", "folder", "mailbox", "upload"]);
+    assert_eq!(h.mock.fake.borrow().tickets.len(), 2, "one upload per mail");
+    let e = h.entry(&big, MB_A);
+    assert_eq!((e.frozen, e.waiting.as_deref()), (Some(false), Some("cut")));
+    assert_eq!(e.import_result.as_deref(), Some("created"));
+    let r = h.latest("mail-apply");
+    let res = &r["results"];
+    assert_eq!(
+        (res["created"].clone(), res["uncut"].clone(), res["large"].clone()),
+        (json!(2), json!(1), json!(0)),
+        "{res}"
+    );
+    assert_eq!(res["not_frozen"], json!({"folder": 0, "tnef": 0, "cut": 1, "other": 0}));
+    // no archive task until it is cut: passed over as waiting, no upload, no error
+    assert_eq!(res["archive"]["skipped"]["waiting_cut"], 1, "{}", res["archive"]);
+    assert_eq!(pdf_uploads(&h), 0);
+    assert!(stores(&h).is_empty());
+
+    // a later run of the archive step reads the mail: still waiting for its cut
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    assert_eq!(arc_report(&h)["skipped"]["waiting_cut"], 1);
+    assert_eq!(pdf_uploads(&h), 0);
+}
+
+#[test]
+fn mail_013_still_cuts_a_large_mail() {
+    let h = k012();
+    {
+        let mut f = h.mock.fake.borrow_mut();
+        for m in f.modules.as_array_mut().unwrap() {
+            if m["name"] == "mail" {
+                m["version"] = json!("0.13.2");
+            }
+        }
+    }
+    let big = big_eml(5 << 20);
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "  max_original_bytes: 4194304\n");
+    h.approve();
+    assert_eq!(h.simulate(), 1, "left out without the switch");
+    assert_eq!(h.latest("mail-simulate")["not_imported"]["mails_too_large"]["count"], 1);
+    config(&h, &line("INBOX", ""), "  max_original_bytes: 4194304\n  max_large_original_bytes: 104857600\n");
+    approved(&h);
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let imports = h.imports();
+    assert_eq!(imports.len(), 1);
+    assert!(imports[0].get("stripped").is_some() && imports[0]["parts"].as_array().is_some_and(|p| p.len() == 1));
+    let r = h.latest("mail-apply");
+    assert_eq!((r["results"]["large"].clone(), r["results"]["uncut"].clone()), (json!(1), json!(0)));
+    assert!(r["results"]["not_frozen"].get("cut").is_none());
+}
+
+#[test]
+fn mail_014_keeps_the_archive_pdf_bound() {
+    // `storeArchivePdf` takes at most 16 MiB also from mail 0.14 on: the PDF is still left out
+    let h = k014();
+    let p = h.mail(&h.cur, "alice/INBOX/1", &eml("a"), None);
+    let f = std::fs::File::create(p.parent().unwrap().join("archive.pdf")).unwrap();
+    f.set_len(i3cm_import::config::ARCHIVE_PDF_LIMIT + 1).unwrap();
+    arc_config(&h, &line("INBOX", ""), "");
+    h.approve();
+    assert_eq!(h.simulate(), 1, "{}", h.err.text());
+    assert_eq!(h.latest("mail-simulate")["not_imported"]["archive_pdfs_too_large"]["count"], 1);
+}
+
+/// The module stores the mail, then the kernel forgets the key and the answer is lost (503).
+fn store_then_forget(f: &mut Fake, req: &Request) -> Option<i3cm_import::transport::Response> {
+    let _ = f.handle(req);
+    f.idem.clear();
+    Some(error_response(503, "server.unavailable", json!({})))
+}
+
+#[test]
+fn mail_014_repeat_of_an_uncut_import_finds_the_same_mail() {
+    // the kernel holds the answer for the key: the repeat gets `cut: "pending"` again, counted once
+    let h = k014();
+    let big = big_eml(2 << 20);
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    h.mock.rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::ForwardThenNetwork]));
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    assert_eq!(h.mock.created_mails().len(), 1);
+    let r = h.latest("mail-apply");
+    assert_eq!((r["results"]["created"].clone(), r["results"]["uncut"].clone()), (json!(1), json!(1)));
+
+    // the kernel forgot the key: the module finds the same original (`mail.duplicate`)
+    let h = k014();
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::Hook(store_then_forget)]));
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let created = h.mock.created_mails();
+    assert_eq!(created.len(), 1, "no second mail");
+    let e = h.entry(&big, MB_A);
+    assert_eq!(
+        (e.stage.as_str(), e.import_result.as_deref(), e.object_id.as_deref()),
+        ("imported", Some("existing"), Some(created[0].as_str()))
+    );
+    let r = h.latest("mail-apply");
+    assert_eq!(
+        (r["results"]["created"].clone(), r["results"]["existing"].clone(), r["results"]["uncut"].clone()),
+        (json!(0), json!(1), json!(0))
+    );
+
+    // `integrity.not_unique` that names the mail counts as existing too
+    let h = k014();
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(i3cm_import::transport::mock::error_response(
+            409,
+            "integrity.not_unique",
+            json!({"existing": "doc-other"}),
+        ))],
+    ));
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let e = h.entry(&big, MB_A);
+    assert_eq!((e.import_result.as_deref(), e.object_id.as_deref()), (Some("existing"), Some("doc-other")));
+    assert_eq!(h.latest("mail-apply")["results"]["existing_unnamed"], 0);
+
+    // without `params.existing` (the caller may not read that mail): existing without an id, counted
+    let h = k014();
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(i3cm_import::transport::mock::error_response(
+            409,
+            "integrity.not_unique",
+            json!({"type": "mail:Mail", "attribute": "contentHash", "id": "doc-rejected"}),
+        ))],
+    ));
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let e = h.entry(&big, MB_A);
+    assert_eq!(
+        (e.stage.as_str(), e.import_result.as_deref(), e.object_id.as_deref()),
+        ("imported", Some("existing"), None)
+    );
+    let r = h.latest("mail-apply");
+    let res = &r["results"];
+    assert_eq!(
+        (
+            res["existing"].clone(),
+            res["existing_unnamed"].clone(),
+            res["created"].clone(),
+            res["uncut"].clone()
+        ),
+        (json!(1), json!(1), json!(0), json!(0))
+    );
+    assert_eq!(h.imports().len(), 1, "not sent again");
+
+    // below mail 0.14 the same answer leaves the mail open, as before
+    let h = k012();
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "");
+    approved(&h);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(i3cm_import::transport::mock::error_response(
+            409,
+            "integrity.not_unique",
+            json!({}),
+        ))],
+    ));
+    assert_eq!(h.apply_n(10), 1, "{}", h.err.text());
+    assert_ne!(h.entry(&big, MB_A).stage, "imported");
+}

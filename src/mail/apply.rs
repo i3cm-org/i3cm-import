@@ -33,6 +33,10 @@ struct Results {
     not_frozen: BTreeMap<String, u64>,
     /// Large mails sent as original, stripped copy and large parts.
     large: u64,
+    /// Mails the module stored uncut (`cut: "pending"`): created, cut later by the module's drone.
+    uncut: u64,
+    /// Of `existing`: mails the kernel reported as there (`integrity.not_unique`) without naming them.
+    existing_unnamed: u64,
 }
 
 /// The counters of the archive step (its upload counters are in the archive core's tally).
@@ -331,7 +335,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     report["results"] = json!({
         "uploaded": t.uploaded, "created": r.created, "existing": r.existing, "duplicate_elsewhere": r.duplicate_elsewhere,
         "rejected": t.rejected, "open": t.open, "skipped_changed": t.skipped_changed,
-        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "warnings": r.warnings, "large": r.large,
+        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "warnings": r.warnings, "large": r.large, "uncut": r.uncut, "existing_unnamed": r.existing_unnamed,
         "uploads_deleted": t.uploads_deleted, "orphan_uploads": t.orphan_uploads, "bytes_uploaded": t.bytes_uploaded,
         "deviation": {"new_predicted": new_report, "new_actual": new_now},
         "only": opts.only.is_some(),
@@ -342,7 +346,11 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     });
     // only when the kernel named `frozen` (kernel 0.12)
     if let Some(n) = r.frozen {
-        let mut m: BTreeMap<String, u64> = ["folder", "tnef", "other"].iter().map(|k| (k.to_string(), 0)).collect();
+        let mut reasons = vec!["folder", "tnef", "other"];
+        if remote.uncut {
+            reasons.push("cut");
+        }
+        let mut m: BTreeMap<String, u64> = reasons.iter().map(|k| (k.to_string(), 0)).collect();
         m.extend(r.not_frozen.clone());
         report["results"]["frozen"] = json!(n);
         report["results"]["not_frozen"] = json!(m);
@@ -429,8 +437,9 @@ impl Run<'_> {
         } else if e.import_result.as_deref() == Some("rejected") && !self.opts.retry_rejected {
             return Ok(());
         }
-        // a large mail is cut before anything goes up: one that cannot be sent is booked at once
-        let cut = if it.size > self.local.cfg.limits.max_original_bytes {
+        // a large mail is cut before anything goes up: one that cannot be sent is booked at once;
+        // a module that takes originals of any size cuts them itself, the tool never does
+        let cut = if !self.remote.uncut && it.size > self.local.cfg.limits.max_original_bytes {
             match self.cut_check(it, &mut e)? {
                 Some(c) => Some(c),
                 None => return Ok(()),
@@ -619,7 +628,7 @@ impl Run<'_> {
                         if f {
                             *n += 1;
                         } else {
-                            let why = e.waiting.as_deref().filter(|w| matches!(*w, "folder" | "tnef")).unwrap_or("other");
+                            let why = e.waiting.as_deref().filter(|w| matches!(*w, "folder" | "tnef" | "cut")).unwrap_or("other");
                             *self.r.not_frozen.entry(why.to_string()).or_insert(0) += 1;
                         }
                     }
@@ -643,6 +652,11 @@ impl Run<'_> {
                     } else {
                         self.r.created += 1;
                     }
+                    // stored uncut: the module's drone cuts it later; it waits (`waiting: "cut"`,
+                    // not frozen) and has no archive task until then
+                    if reply.body.get("cut").and_then(Value::as_str) == Some("pending") {
+                        self.r.uncut += 1;
+                    }
                     self.r.warnings += warnings.len() as u64;
                     self.core.rejected_row = 0;
                     self.core.denied_row = 0;
@@ -656,9 +670,17 @@ impl Run<'_> {
                 // two imports of the same mail at once: the other one won. Booked as existing only
                 // when the mail is found in the mailbox's room by its key; else the entry stays open
                 // and the next run uploads and imports it again (then `mail.duplicate` names it)
+                // an uncut mail has no key until it is cut: an `existing` the answer names counts
                 Err(err) if err.is("integrity.not_unique") => {
-                    if let Some(id) = self.repull(it)? {
+                    if let Some(id) = err.param("existing").filter(|_| self.remote.uncut) {
                         self.existing(e, Some(id))?;
+                    } else if let Some(id) = self.repull(it)? {
+                        self.existing(e, Some(id))?;
+                    } else if self.remote.uncut {
+                        // the kernel names the mail only to a caller who may read it: the same
+                        // original is there, booked as existing without its id, and counted
+                        self.r.existing_unnamed += 1;
+                        self.existing(e, None)?;
                     } else {
                         self.core.discard(e, "not_unique")?;
                         self.core.open(e, &err)?;

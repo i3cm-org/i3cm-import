@@ -326,8 +326,8 @@ pub const CODES: &[Code] = &[
     Code {
         id: "skipped.original_too_large",
         severity: Warning,
-        explanation: "The original of a mail is larger than limits.max_original_bytes and limits.max_large_original_bytes: the mail is not imported. It is listed under not_imported.mails_too_large and the run ends with exit code 1.",
-        remedy: "Set limits.max_large_original_bytes so that the mail goes as a large mail (original, stripped copy and large parts), run simulate again, then apply with --pending.",
+        explanation: "The original of a mail is larger than limits.max_original_bytes and limits.max_large_original_bytes: the mail is not imported. It is listed under not_imported.mails_too_large and the run ends with exit code 1. Only below mail module 0.14: from 0.14 on, on the ticket path, the module takes originals of any size and no mail is left out for its size.",
+        remedy: "Set limits.max_large_original_bytes so that the mail goes as a large mail (original, stripped copy and large parts), or upgrade the mail module to 0.14; run simulate again, then apply with --pending.",
     },
     Code {
         id: "skipped.archive_pdf_too_large",

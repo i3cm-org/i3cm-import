@@ -48,7 +48,8 @@ A mail original over `limits.max_original_bytes`, an archive PDF over 16 MiB and
 over `texts.attachments.max_response_bytes` are not imported. Each one gets a warning line
 `WARN not_imported path=<path hash> code=<code>` (`skipped.original_too_large`,
 `skipped.archive_pdf_too_large`, `skipped.text_too_large`), the report lists each one under
-`not_imported` (path hash, size, bound; for texts the attachment's SHA-256), the Markdown report
+`not_imported` (path hash, size, bound; for texts the attachment's SHA-256; the bound `limit` of
+`mails_too_large` is `null` when the `mail` module takes originals of any size), the Markdown report
 shows that section first, and the command ends with exit code 1. This holds for every run in which
 such content is still left out, until the target takes it. The lists cover the whole walk, also
 with `--only` or `--pending`. Archive PDFs count only in folders that get them (not trash, junk,
@@ -58,7 +59,18 @@ show up once the mail is in the target.
 
 ### Large mails
 
-The `mail` module reads at most 16 MiB of a mail. With `limits.max_large_original_bytes` set,
+From `mail` module 0.14 on, on the ticket path (kernel 0.12), the tool hands in every original as
+one upload with the mailbox and nothing else, whatever its size: no mail is cut by the tool and none
+is left out for its size (`limits.max_original_bytes` and `limits.max_large_original_bytes` do not
+apply; the kernel's `maxSize` still does, as `upload.too_large`). A mail the module cannot read
+itself (over 16 MiB, too many parts, nested too deep) is stored uncut and cut later by the module's
+cutting drone: its answer says `cut: "pending"`, `waiting: "cut"`, `frozen: false`. Such a mail
+counts as created and in `results.uncut` (and in `results.not_frozen.cut`); it has no archive task
+until it is cut, so the archive step passes it over (`results.archive.skipped.waiting_cut`) and a
+later run carries its archive PDF over once it is cut and frozen. `simulate` counts these mails as
+`new`. Archive PDFs stay bound to 16 MiB: `mail:storeArchivePdf` takes no larger PDF.
+
+Below `mail` 0.14 the following holds. The `mail` module reads at most 16 MiB of a mail. With `limits.max_large_original_bytes` set,
 a larger original goes as three kinds of uploads: the complete original (stored unchanged as the
 mail's content), a `stripped` copy in which the bodies of all leaf parts over 4 MiB are empty (the
 module parses this copy), and those parts, decoded, named by their MIME path in IMAP style (`1`,
@@ -369,7 +381,7 @@ module takes it from the headers.
 |---|---|
 | success | `created`, or `duplicate_elsewhere` when the module names `duplicateOf`; warnings are counted, their texts stay in the state |
 | `mail.duplicate` | `existing` with the id of the mail; the upload is discarded |
-| `integrity.not_unique` | another import of the same mail won at the same time: with a key the mail is looked up in the mailbox's room and booked `existing` with its id; otherwise (or not found) the upload is discarded and the mail stays open for the next run, which then gets `mail.duplicate` |
+| `integrity.not_unique` | another import of the same mail won at the same time: with a key the mail is looked up in the mailbox's room and booked `existing` with its id; otherwise (or not found) the upload is discarded and the mail stays open for the next run, which then gets `mail.duplicate`. From `mail` 0.14 (an uncut mail has no key yet): an answer naming `params.existing` is booked `existing` with that id; one without it (the caller may not read that mail) is booked `existing` without an id and counted in `results.existing_unnamed` as well |
 | `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`, **outside the row of ten rejections** (neither counted nor resetting it); `limits.max_no_date` (default 100, `0` none) of them end the run with `apply.no_date_limit` (exit 3). `mtime`: sent once more with the file time of the original as `receivedAt`; when that succeeds only `no_date_mtime` counts; when it fails with another error it is an ordinary rejection, with `mail.no_date` again it counts as under `skip` ([decisions/0032](../decisions/0032-no-date-outside-the-row.md)) |
 | `mail.cannot_freeze` (kernel 0.12) | the account may not freeze in the room of the mailbox; nothing was created: the ticket is counted as an orphan with its size and the run stops (exit 3) |
 | `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.bad_params` | rejected |
@@ -379,13 +391,13 @@ Under kernel 0.12 `mail:import` freezes the mail with its attachments and embedd
 archive task, except in folders named `Trash`, `Junk`, `Drafts` and while an attachment waits for
 TNEF. Its answer names `frozen` and `waiting` (`tnef`, `folder` or null); both are kept in the state
 (`entry.frozen`, `entry.waiting`) and counted as `results.frozen` and
-`results.not_frozen.{folder,tnef,other}`. Without these fields (kernel 0.11) the counters are absent.
+`results.not_frozen.{folder,tnef,other}` (from `mail` 0.14 also `cut`). Without these fields (kernel 0.11) the counters are absent.
 Before `apply` on the ticket path the target folders must fit the kinds of their lines
 ([configuration.md](configuration.md#target-folder-and-kind)).
 
 `results` of `mail apply` hold `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected`
 and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `warnings`, `frozen` and
-`not_frozen` (kernel 0.12), `uploads_deleted`,
+`not_frozen` (kernel 0.12), `large`, `uncut` and `existing_unnamed` (from `mail` 0.14), `uploads_deleted`,
 `orphan_uploads`, `bytes_uploaded`, `deviation`, `only`, `upload_all`, `archive_only`, `stopped`, and
 with the archive step `archive` (below).
 
@@ -444,10 +456,11 @@ the import:
    readable → `skipped.unreadable`; an archive PDF that is part of the mail (`archivePdfAt`, mails
    imported before the upgrade) → `existing`, also when the mail has an open task (the tool never
    adds to an archive PDF); `frozen` missing → the archive step ends with `response.malformed` (the
-   mails go on); not frozen and waiting for TNEF → `skipped.waiting_tnef`; not frozen →
+   mails go on); not frozen and waiting for TNEF → `skipped.waiting_tnef`; not frozen and stored
+   uncut (part `mail:CutRecord`, `mail` 0.14) → `skipped.waiting_cut`; not frozen →
    `skipped.not_frozen`. A mail this run imported is not read: `frozen: true` of the import answer
-   leads straight to the upload; `frozen: false` to `skipped.folder`, `skipped.waiting_tnef` or
-   `skipped.not_frozen`.
+   leads straight to the upload; `frozen: false` to `skipped.folder`, `skipped.waiting_tnef`,
+   `skipped.waiting_cut` or `skipped.not_frozen`.
 3. **Variant:** `sha256` of the original is sent when the original in the mirror is byte for byte the
    mail in the target: the mail was imported by this tool, or the mail's `content.sha256` equals the
    original's hash. Otherwise `skipped.other_variant` (other bytes) or `skipped.variant_unknown` (no

@@ -27,10 +27,11 @@ const RACES_IN_A_ROW: u32 = 5;
 pub(super) const FIRST_STORED: &str = "archive_012_first_stored_at";
 
 /// The reasons a mail is passed over; none is an end state: the next run looks at the mail again.
-pub(super) const SKIPS: [&str; 9] = [
+pub(super) const SKIPS: [&str; 10] = [
     "folder",
     "not_frozen",
     "waiting_tnef",
+    "waiting_cut",
     "no_task",
     "task_failed",
     "task_unreadable",
@@ -48,6 +49,8 @@ pub(super) enum Seen {
     /// `frozen` missing or not a boolean.
     Malformed,
     WaitingTnef,
+    /// Stored uncut (it carries the part `mail:CutRecord`): no task until the module's drone cut it.
+    WaitingCut,
     NotFrozen,
     /// Frozen; `content.sha256` of the mail, when named.
     Frozen(Option<String>),
@@ -131,6 +134,7 @@ pub(super) fn classify(o: &Value) -> Seen {
     match o.get("frozen") {
         Some(Value::Bool(true)) => Seen::Frozen(o.pointer("/content/sha256").and_then(Value::as_str).map(norm_sha)),
         Some(Value::Bool(false)) if attr("waitsFor").as_ref().and_then(Value::as_str) == Some("tnef") => Seen::WaitingTnef,
+        Some(Value::Bool(false)) if parts.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("mail:CutRecord")) => Seen::WaitingCut,
         Some(Value::Bool(false)) => Seen::NotFrozen,
         _ => Seen::Malformed,
     }
@@ -337,6 +341,7 @@ impl Run<'_> {
                 let why = match mail.waiting.as_deref() {
                     Some("folder") => "folder",
                     Some("tnef") => "waiting_tnef",
+                    Some("cut") => "waiting_cut",
                     _ => "not_frozen",
                 };
                 return self.pass_over(Some(&mut e), why);
@@ -360,6 +365,7 @@ impl Run<'_> {
                     return Ok(());
                 }
                 Seen::WaitingTnef => return self.pass_over(Some(&mut e), "waiting_tnef"),
+                Seen::WaitingCut => return self.pass_over(Some(&mut e), "waiting_cut"),
                 Seen::NotFrozen => return self.pass_over(Some(&mut e), "not_frozen"),
                 Seen::Frozen(c) => {
                     self.a12.examined_frozen += 1;
