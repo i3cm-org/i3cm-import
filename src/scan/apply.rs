@@ -214,11 +214,14 @@ impl Run<'_> {
             Some(e) => e,
             None => return Ok(()),
         };
+        // the operator decided to send it although it may be stored: from here on it is a new file, also
+        // for the next run should this one stop before the import
+        if self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED) {
+            e.first_sent_at = None;
+        }
         // whether a request of an earlier run may have made a document found in the target (states
         // from before `first_sent_at` show it by the error only)
         let sent_before = e.first_sent_at.is_some() || e.error_id.as_deref() == Some("module.timeout");
-        // the operator decided to send it again although it may be stored
-        let send_anyway = self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED);
         match &it.status {
             Status::New { .. } => {}
             Status::Rejected if self.opts.retry_rejected => {
@@ -260,7 +263,7 @@ impl Run<'_> {
                 }
                 // sent before, and a document with this content lies in another room: ours, moved
                 // since, or another one. It cannot be told apart, so the operator decides.
-                "seen" if sent_before && !send_anyway && self.remote.stores_again && self.scan.snapshot.elsewhere.contains(&sha) => {
+                "seen" if sent_before && self.remote.stores_again && self.scan.snapshot.elsewhere.contains(&sha) => {
                     return self.core.book_rejected(&mut e, &ApiError::local(MAYBE_STORED));
                 }
                 "seen" => match self.core.upload(&mut e, &found.abs, size, &found.media_type, &mut reuploads)? {
@@ -345,6 +348,9 @@ impl Run<'_> {
                                 self.core.discard(&mut e, "gone")?;
                                 continue;
                             }
+                            if !sent_before {
+                                e.first_sent_at = None;
+                            }
                             return self.core.reject(&mut e, &err);
                         }
                         // the module may still carry it out: the entry keeps ticket and key, and the next
@@ -400,6 +406,7 @@ impl Run<'_> {
     fn existing(&mut self, e: &mut Entry, id: Option<String>, sent_before: bool) -> Result<(), Stop> {
         self.core.discard(e, "duplicate")?;
         e.import_result = Some("existing".into());
+        e.error_id = None;
         e.object_id = id;
         e.stage = "imported".into();
         e.done_at = Some(self.now());

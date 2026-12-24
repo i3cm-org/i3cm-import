@@ -25,7 +25,7 @@ was uploaded again when the state did not know it.
    expires. The text step runs for a document found this way only when it is set; otherwise the text
    result is `skipped:not_ours`, as before.
 3. When it is set and the content lies in another room only, the document may be ours, moved since, or
-   another one. From `dms` 0.7 on the entry is then rejected with `import.maybe_stored` instead of being
+   another one. From `dms` 0.7 on (and when the module names no version) the entry is then rejected with `import.maybe_stored` instead of being
    sent; `--retry-rejected` sends it.
 4. `module.timeout` on `dms:import` leaves the entry open with its ticket and key instead of rejecting it.
    The next run asks under the same key. Ten in a row end the run like ten rejections.
@@ -47,4 +47,5 @@ was uploaded again when the state did not know it.
   documents were moved out of the source room: keep the state, and read that count before `apply`.
 - A file that another client files during a run is stored a second time, with `duplicateOf`.
 - With older versions an upload that would only have been refused is saved.
-- Mails are not covered: `mail:import` has its own rule (`mail.duplicate`).
+- Mails are not concerned: `mail:import` goes on refusing the same mail in the same mailbox
+  (`mail.duplicate`), as stated by the maintainers of `mail`.

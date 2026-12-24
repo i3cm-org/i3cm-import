@@ -194,10 +194,13 @@ impl State {
                 .query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=?1"), [col], |r| r.get(0))
                 .map_err(sql_err)?;
             if present == 0 {
-                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}")).map_err(sql_err)?;
-                if col == "first_sent_at" {
-                    db.execute_batch("UPDATE entry SET first_sent_at = import_sent_at").map_err(sql_err)?;
-                }
+                let fill = match col {
+                    "first_sent_at" => "UPDATE entry SET first_sent_at = import_sent_at;",
+                    _ => "",
+                };
+                // in one transaction: a column without its values would never be filled
+                db.execute_batch(&format!("BEGIN; ALTER TABLE {table} ADD COLUMN {col} {ty}; {fill} COMMIT;"))
+                    .map_err(sql_err)?;
             }
         }
         let get = |k: &str| -> Result<Option<String>, Fail> {

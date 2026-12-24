@@ -166,7 +166,10 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     if channel {
         channel_open(&obj)?;
     }
-    let stores_again = tickets && versions.get("dms").and_then(|v| version_triple(v)).is_none_or(|t| t >= (0, 7, 0));
+    let stores_again = match versions.get("dms").and_then(|v| version_triple(v)) {
+        Some(t) => t >= (0, 7, 0),
+        None => tickets,
+    };
     let source_room = match &cfg.target.source_room {
         Some(r) => r.clone(),
         None if channel => channel_room(&api, &cfg.target.source, "target.source_room_unknown")?,

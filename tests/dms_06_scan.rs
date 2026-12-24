@@ -248,7 +248,8 @@ fn a_timeout_of_the_import_keeps_ticket_and_key() {
         let sent = h.imports();
         assert_eq!(sent.len(), 3);
         assert_eq!(sent[2].header("idempotency-key"), sent[0].header("idempotency-key"));
-        assert_eq!(h.entry(&a).import_result.as_deref(), Some(result));
+        let e = h.entry(&a);
+        assert_eq!((e.import_result.as_deref(), e.error_id), (Some(result), None));
     }
     // ten in a row stop the run
     let h = without_texts("0.7.0");
@@ -302,7 +303,16 @@ fn a_document_moved_after_a_lost_answer_is_left_to_the_operator() {
         retry_rejected: true,
         ..Default::default()
     };
-    assert_eq!(h.apply_with(retry), 0, "{}", h.err.text());
+    // the decision holds although that run stops before the import
+    h.mock.rule(Rule::new(
+        "POST",
+        "/upload/",
+        vec![Action::Respond(error_response(401, "auth.expired", json!({})))],
+    ));
+    assert_eq!(h.apply_with(retry), 3, "{}", h.err.text());
+    h.advance(60);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
     assert_eq!(h.entry(&a).import_result.as_deref(), Some("duplicate_elsewhere"));
     assert_eq!(h.mock.created_docs().len(), 2);
 
@@ -357,6 +367,22 @@ fn the_text_goes_to_our_own_document_only() {
 fn b_filed_meanwhile(f: &mut Fake, _req: &Request) -> Option<Response> {
     file_meanwhile(f, &pdf("b"));
     Some(error_response(409, "dms.duplicate", json!({})))
+}
+
+#[test]
+fn a_refused_import_is_not_remembered_as_sent() {
+    for (status, id, n) in [(422, "dms.bad_params", 1), (409, "ticket.invalid", 2)] {
+        let h = without_texts("0.7.0");
+        let a = pdf("a");
+        h.file("a.pdf", &a);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        let no = Action::Respond(error_response(status, id, json!({})));
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![no; n]));
+        assert_eq!(h.apply(), 1, "{}", h.err.text());
+        assert_eq!(h.imports().len(), n);
+        let e = h.entry(&a);
+        assert_eq!((e.import_result.as_deref(), e.first_sent_at), (Some("rejected"), None), "{id}");
+    }
 }
 
 #[test]
