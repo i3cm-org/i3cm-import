@@ -35,9 +35,10 @@ before, its bytes counted against the account for a day.
 5. The idempotency key of an import into a channel differs from the one into a scan source, because the
    body differs. An import whose answer was lost before the upgrade is sent under a new key; its used
    ticket is refused (`ticket.invalid`) and the document is found in a fresh snapshot.
-6. An unused ticket is released (`POST /v1/tickets/release`). Without the route (asked once per run) or
-   after a refusal it is an orphan as before. Upload sessions are left to expire, and so are
-   the tickets beside a large mail when `mail:import` gave no final answer: its order may still take
+6. An unused ticket is released (`POST /v1/tickets/release`). Without the route (asked once per run),
+   after a refusal, or once a release failed through all repeats (then for the rest of the run) it is
+   an orphan as before. Upload sessions are left to expire, those of a failed part of a large mail
+   recorded as orphans; so are the tickets beside a large mail when `mail:import` gave no final answer: its order may still take
    them.
 
 ## Alternatives considered

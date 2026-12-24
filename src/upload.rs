@@ -314,7 +314,8 @@ pub struct UploaderV012<'a> {
     single_limit: u64,
     part_size: u64,
     token: RefCell<Option<UpToken>>,
-    /// The kernel has no route to release tickets (before 0.12.7): asked once per run.
+    /// No more releases in this run: the kernel has no route for them (before 0.12.7), or one failed
+    /// through all repeats.
     no_release: Cell<bool>,
 }
 

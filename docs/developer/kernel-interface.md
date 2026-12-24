@@ -174,7 +174,8 @@ key (kernel 0.12.7 and later). `released: true` counts as `uploads_deleted`; `re
 released or expired) counts nothing. 404 `request.unknown_path`, a 404 without an error id, or 405 mean the
 kernel has no such route: it is not asked again in this run; nor is it after a
 release that failed through all repeats (network, 5xx, busy). Then, and after any other refusal, the ticket is an orphan that expires
-by itself. 401 and the other codes of the class Halt stop the run. Upload sessions are not released. The `stripped` copy and the
+by itself. 401 and the other codes of the class Halt stop the run. Upload sessions are not released; one
+left behind by a failed part of a large mail is recorded as an orphan. The `stripped` copy and the
 parts of a large mail are released only after a final answer of `mail:import`; without one (a stop,
 `idempotency.in_progress`) the order may still take them, and they are orphans.
 
