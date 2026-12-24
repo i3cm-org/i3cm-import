@@ -1,6 +1,7 @@
 //! `mail apply`: preconditions, then upload and `mail:import` per mail.
 
 mod archive012;
+mod archive016;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +34,9 @@ struct Results {
     /// Answers of `mail:import` that named `frozen` (kernel 0.12): frozen, and not frozen per reason.
     frozen: Option<u64>,
     not_frozen: BTreeMap<String, u64>,
+    /// What the mails stored in this run wait for (`mail` 0.16, where a mail stays open and freezes
+    /// last): `cut`, `tnef`, `recheck`, `archive`, `none` or `other`.
+    waiting: BTreeMap<String, u64>,
     /// Large mails sent as original, stripped copy and large parts.
     large: u64,
     /// Mails the module stored uncut (`cut: "pending"`): created, cut later by the module's drone.
@@ -45,6 +49,8 @@ struct Results {
 #[derive(Default)]
 struct ArcResults {
     stored: u64,
+    /// Of `stored`: archive PDFs that went along with the import of their mail.
+    with_import: u64,
     existing: u64,
     too_large: u64,
     missing: u64,
@@ -145,6 +151,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     }
     // freezing the holding: only under the contract of kernel 0.12, only with freezeStock
     if opts.freeze_stock {
+        if remote.pdf_with_import {
+            return Err(Fail::new("archive.freeze_unsupported").at("mail-0.16"));
+        }
         if !remote.found.tickets {
             return Err(Fail::new("archive.freeze_unsupported").at("mail-0.11"));
         }
@@ -246,7 +255,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     };
     let arc_stopped = if local.cfg.source.archive_pdf.is_none() {
         None
-    } else if !remote.found.has("mail", &["storeArchivePdf"]) {
+    } else if !remote.pdf_with_import && !remote.found.has("mail", &["storeArchivePdf"]) {
         Some("module.unknown_operation".to_string())
     } else if version_triple(&remote.found.kernel.version).is_none_or(|t| t < (0, 11, 1)) {
         Some("mail.kernel_too_old".to_string())
@@ -357,6 +366,14 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
         report["results"]["frozen"] = json!(n);
         report["results"]["not_frozen"] = json!(m);
     }
+    if remote.pdf_with_import {
+        let mut m: BTreeMap<String, u64> = ["cut", "tnef", "recheck", "archive", "none", "other"]
+            .iter()
+            .map(|k| (k.to_string(), 0))
+            .collect();
+        m.extend(r.waiting.clone());
+        report["results"]["waiting"] = json!(m);
+    }
     if let Some(a) = &at {
         report["results"]["archive"] = json!({
             "stored": ar.stored, "existing": ar.existing, "rejected": a.rejected, "open": a.open,
@@ -364,8 +381,11 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
             "uploaded": a.uploaded, "bytes_uploaded": a.bytes_uploaded, "skipped_changed": a.skipped_changed,
             "uploads_deleted": a.uploads_deleted, "orphan_uploads": a.orphan_uploads,
             "stopped": arc_stopped.clone(),
-            "contract": if contract012 { "mail-0.12" } else { "mail-0.11" },
+            "contract": if remote.pdf_with_import { "mail-0.16" } else if contract012 { "mail-0.12" } else { "mail-0.11" },
         });
+        if remote.pdf_with_import {
+            report["results"]["archive"]["with_import"] = json!(ar.with_import);
+        }
         if contract012 {
             let x = &mut report["results"]["archive"];
             x["skipped"] = a12.skipped_json();
@@ -455,6 +475,8 @@ impl Run<'_> {
         let leave_out = undated && self.local.cfg.source.no_date == NoDate::Skip;
         let mut uploaded_now = false;
         let mut reuploads = 0;
+        // an archive PDF goes along in the same call (`mail` 0.16)
+        let mut with_pdf = true;
         loop {
             // also after a discarded upload; only a request an earlier run sent is repeated as it was
             if leave_out && (e.stage == "seen" || (e.stage == "uploaded" && e.import_sent_at.is_none())) {
@@ -471,6 +493,7 @@ impl Run<'_> {
                         self.core.discard(&mut e, "stale")?;
                         continue;
                     }
+                    let mut pdf = if with_pdf { self.pdf_for_import(it, &key)? } else { None };
                     if e.import_sent_at.is_none() {
                         e.import_sent_at = Some(self.core.now());
                     }
@@ -485,7 +508,22 @@ impl Run<'_> {
                         },
                         None => None,
                     };
-                    let next = self.import(it, &mut e, &sha, &filename, large.as_ref(), undated);
+                    let next = self.import(it, &mut e, &filename, large.as_ref(), pdf.as_mut(), undated);
+                    if let Some(p) = pdf.as_mut().filter(|p| p.stage == "uploaded") {
+                        // one of the two uploads is gone: both go up again, the archive PDF after
+                        // the import, so that it cannot keep the mail out
+                        let gone = matches!(next, Ok(Next::Gone));
+                        with_pdf &= !gone;
+                        // a mail refused for good leaves its archive PDF without a use; an open one
+                        // keeps it, and one stored without it gets it in the archive step
+                        if gone || (e.stage != "imported" && e.upload_id.is_none()) {
+                            let reason = if gone { "gone" } else { "mail_not_imported" };
+                            let dropped = self.arc.as_mut().expect("archive core").discard(p, reason);
+                            if next.is_ok() {
+                                dropped?;
+                            }
+                        }
+                    }
                     if let Some(l) = &large {
                         // only a mail this import created holds the parts; an existing one does not
                         let created = e.stage == "imported" && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere"));
@@ -661,8 +699,10 @@ impl Run<'_> {
 
     /// `mail:import` with the handle of the entry; with `no_date: mtime` and a mail without a date
     /// (`undated`, or the module says so) with the modification time of the original.
-    fn import(&mut self, it: &Item, e: &mut Entry, sha: &str, filename: &str, large: Option<&Large>, undated: bool) -> Result<Next, Stop> {
+    fn import(&mut self, it: &Item, e: &mut Entry, filename: &str, large: Option<&Large>, mut pdf: Option<&mut Entry>, undated: bool) -> Result<Next, Stop> {
+        let sha = it.sha.as_deref().unwrap_or_default();
         let cfg = &self.local.cfg;
+        let mut send_pdf = pdf.as_deref().and_then(|p| Some((p.upload_id.clone()?, p.sha256.clone())));
         let handle = e.upload_id.clone().unwrap_or_default();
         let mut variant = if undated && cfg.source.no_date == NoDate::Mtime { "mtime" } else { "" };
         loop {
@@ -686,10 +726,14 @@ impl Run<'_> {
             if let Some(t) = received {
                 body.insert("receivedAt".into(), json!(t));
             }
+            if let Some((ticket, sha256)) = &send_pdf {
+                body.insert("archivePdf".into(), json!({"ticket": ticket, "sha256": sha256}));
+            }
             let body = Value::Object(body);
             // a large mail carries new handles in every attempt: they are part of the key
             let cut = large.map(|l| format!("|cut:{}", l.stripped)).unwrap_or_default();
-            let key = op_key("mail", &cfg.target.tenant, &it.mailbox, sha, "import", &handle, &format!("{variant}{cut}"));
+            let arc = send_pdf.as_ref().map(|(t, _)| format!("|pdf:{t}")).unwrap_or_default();
+            let key = op_key("mail", &cfg.target.tenant, &it.mailbox, sha, "import", &handle, &format!("{variant}{cut}{arc}"));
             match self.api.module_op("mail", "import", &body, &key) {
                 Ok(reply) => {
                     if variant == "mtime" {
@@ -699,7 +743,15 @@ impl Run<'_> {
                     // folders and while an attachment waits for TNEF
                     e.frozen = reply.body.get("frozen").and_then(Value::as_bool);
                     e.waiting = reply.body.get("waiting").and_then(Value::as_str).map(str::to_string);
-                    if let Some(f) = e.frozen {
+                    if self.remote.pdf_with_import {
+                        // the mail stays open and freezes last: only what it waits for counts
+                        let why = match e.waiting.as_deref() {
+                            None => "none",
+                            Some(w @ ("cut" | "tnef" | "recheck" | "archive")) => w,
+                            Some(_) => "other",
+                        };
+                        crate::engine::bump(&mut self.r.waiting, why);
+                    } else if let Some(f) = e.frozen {
                         let n = self.r.frozen.get_or_insert(0);
                         if f {
                             *n += 1;
@@ -742,7 +794,26 @@ impl Run<'_> {
                     self.core.rejected_row = 0;
                     self.core.denied_row = 0;
                     self.core.log("INFO", "imported", e, None);
+                    // an answer that names no archive PDF leaves the ticket to the archive step
+                    if send_pdf.is_some()
+                        && let Some(p) = pdf.as_deref_mut()
+                        && let Some(id) = reply.body.get("archivePdf").and_then(Value::as_str)
+                    {
+                        self.pdf_stored(p, Some(id))?;
+                        self.ar.with_import += 1;
+                    }
                     return Ok(Next::Done);
+                }
+                // nothing was stored: the mail goes in without its archive PDF
+                Err(err) if send_pdf.is_some() && archive016::may_refuse_pdf(&err) => {
+                    send_pdf = None;
+                    // after a timeout the ticket is kept for the archive step
+                    if !err.is("module.timeout")
+                        && let Some(p) = pdf.as_deref_mut()
+                    {
+                        self.pdf_refused(p, &err)?;
+                    }
+                    continue;
                 }
                 Err(err) if err.is("mail.duplicate") => {
                     self.existing(e, err.param("existing"))?;
@@ -824,6 +895,9 @@ impl Run<'_> {
     fn archive(&mut self, it: &Item, begin: bool) -> Result<(), Stop> {
         if self.arc.is_none() || self.arc_stopped.is_some() {
             return Ok(());
+        }
+        if self.remote.pdf_with_import {
+            return self.arc_guard(|run| run.archive_016(it, begin));
         }
         if self.contract012 {
             return self.arc_guard(|run| run.archive_012(it, begin));

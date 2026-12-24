@@ -183,6 +183,9 @@ pub struct Fake {
     pub uncut_above: Option<usize>,
     /// `mail` 0.15: `storeArchivePdf` takes a PDF of any size (else at most 16 MiB).
     pub archive_any_size: bool,
+    /// `mail` 0.16: mails stay open after the import in every folder (`waiting` names their work),
+    /// `mail:import` takes `archivePdf`, and `mail:attachArchivePdf` is there.
+    pub mail_v016: bool,
     /// `maxSize` of new upload tokens.
     pub max_size: u64,
 }
@@ -306,6 +309,7 @@ impl Mock {
             rooms_v012: false,
             extra_rooms: HashMap::new(),
             mail_v012: false,
+            mail_v016: false,
             archive_tasks: BTreeMap::new(),
             deposits_per_mail: (0, 0),
             uncut_above: None,
@@ -435,6 +439,24 @@ impl Mock {
             for m in list {
                 if m["name"] == "mail" {
                     m["version"] = json!("0.15.0");
+                }
+            }
+        }
+    }
+
+    /// The `mail` module in version 0.16: as [`Mock::mail_015`], with mails that freeze last (see
+    /// [`Fake::mail_v016`]).
+    pub fn mail_016(&self, above: usize) {
+        self.mail_015(above);
+        let mut f = self.fake.borrow_mut();
+        f.mail_v016 = true;
+        if let Some(list) = f.modules.as_array_mut() {
+            for m in list {
+                if m["name"] == "mail" {
+                    m["version"] = json!("0.16.0");
+                    if let Some(ops) = m["operations"].as_array_mut() {
+                        ops.push(json!("attachArchivePdf"));
+                    }
                 }
             }
         }
@@ -812,6 +834,10 @@ impl Fake {
                 let fp = String::from_utf8_lossy(&req.body).into_owned();
                 self.idem(req, "op:mail:storeArchivePdf", &fp, move |f| f.store_archive_pdf(&body))
             }
+            ("POST", ["v1", "modules", "mail", "ops", "attachArchivePdf"]) if self.mail_v016 => {
+                let fp = String::from_utf8_lossy(&req.body).into_owned();
+                self.idem(req, "op:mail:attachArchivePdf", &fp, move |f| f.attach_archive_pdf(&body))
+            }
             ("POST", ["v1", "modules", ..]) => error_response(404, "module.unknown_operation", json!({})),
             ("GET", ["v1", "objects", id]) => {
                 if self.unreadable.contains(*id) {
@@ -1063,8 +1089,12 @@ impl Fake {
             }
             (upl.to_string(), u.data.clone().unwrap_or_default(), false)
         };
+        let brought = match self.brought_pdf(&body["archivePdf"]) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
         if self.uncut_above.is_some_and(|n| data.len() > n) {
-            return self.mail_import_uncut(&room, &handle, &data, body);
+            return self.mail_import_uncut(&room, &handle, &data, body, brought);
         }
         let text = String::from_utf8_lossy(&data).into_owned();
         let has_date = text.lines().any(|l| l.starts_with("Date:") || l.starts_with("Received:"));
@@ -1099,7 +1129,7 @@ impl Fake {
             body["folder"].as_str().map(|f| f.trim().to_lowercase()).as_deref(),
             Some("trash" | "junk" | "drafts")
         );
-        let frozen = self.mail_v012.then_some(!special);
+        let frozen = self.mail_v012.then_some(!special && !self.mail_v016);
         if let Some(fz) = frozen {
             view["frozen"] = json!(fz);
         }
@@ -1128,12 +1158,15 @@ impl Fake {
             answer["frozen"] = json!(fz);
             answer["waiting"] = if fz { Value::Null } else { json!("folder") };
         }
+        if self.mail_v016 {
+            self.settle_016(&id, brought, &mut answer);
+        }
         json_response(200, answer)
     }
 
     /// `mail:import` of `mail` 0.14 for an original it does not read: stored as it is, without key,
     /// waiting for the cut; the same original in the same room is `mail.duplicate`.
-    fn mail_import_uncut(&mut self, room: &str, ticket: &str, data: &[u8], body: &Value) -> Response {
+    fn mail_import_uncut(&mut self, room: &str, ticket: &str, data: &[u8], body: &Value, brought: Option<(String, Vec<u8>)>) -> Response {
         let h = sha(data);
         if let Some(existing) = self
             .mail_sha
@@ -1156,11 +1189,108 @@ impl Fake {
         if let Some(x) = self.tickets.get_mut(ticket) {
             x.2 = true;
         }
-        json_response(
-            200,
-            json!({"mail": id, "attachments": [], "embedded": [], "duplicateOf": null, "frozen": false, "waiting": "cut",
-                   "cut": "pending", "warnings": []}),
-        )
+        let mut answer = json!({"mail": id, "attachments": [], "embedded": [], "duplicateOf": null, "frozen": false, "waiting": "cut",
+                                "cut": "pending", "warnings": []});
+        if self.mail_v016 {
+            self.settle_016(&id, brought, &mut answer);
+        }
+        json_response(200, answer)
+    }
+
+    /// `archivePdf {ticket, sha256}` as `mail` 0.16 checks it: the ticket and its bytes (`None`
+    /// without the parameter; earlier versions do not know it).
+    fn brought_pdf(&self, p: &Value) -> Result<Option<(String, Vec<u8>)>, Response> {
+        if p.is_null() {
+            return Ok(None);
+        }
+        let bad = |param: &str| error_response(400, "mail.bad_params", json!({"param": param}));
+        if !self.mail_v016 {
+            return Err(bad("archivePdf"));
+        }
+        let Some(t) = p["ticket"].as_str() else { return Err(bad("ticket")) };
+        let Some(want) = p["sha256"].as_str().filter(|s| s.len() == 64) else {
+            return Err(bad("archivePdf.sha256"));
+        };
+        let data = match (self.tickets.get(t), self.ticket_data.get(t)) {
+            (Some((_, _, false)), Some(d)) => d.clone(),
+            _ => return Err(error_response(409, "ticket.invalid", json!({}))),
+        };
+        if !data.starts_with(b"%PDF-") {
+            return Err(error_response(422, "mail.not_a_pdf", json!({})));
+        }
+        if sha(&data) != want {
+            return Err(error_response(409, "mail.content_changed", json!({})));
+        }
+        Ok(Some((t.to_string(), data)))
+    }
+
+    /// What `mail` 0.16 does after storing a mail: its archive PDF when one came along, else the
+    /// archive order when nothing else waits.
+    fn settle_016(&mut self, id: &str, brought: Option<(String, Vec<u8>)>, answer: &mut Value) {
+        match brought {
+            Some((t, data)) => {
+                answer["archivePdf"] = json!(self.new_archive_pdf(id, &t, &data));
+                if answer["cut"].is_null() {
+                    answer["waiting"] = Value::Null;
+                }
+            }
+            None if answer["cut"].is_null() => {
+                answer["waiting"] = json!("archive");
+                if let Some(ps) = self.objects.get_mut(id).and_then(|o| o["parts"].as_array_mut()) {
+                    ps.push(json!({"type": "mail:ArchiveOrder", "attributes": {}}));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A frozen `mail:ArchivePdf` beside its mail; uses the ticket up and ends the archive order.
+    fn new_archive_pdf(&mut self, mail: &str, ticket: &str, data: &[u8]) -> String {
+        let room = self.objects[mail]["room"].as_str().unwrap_or("").to_string();
+        let pdf = self.id("doc");
+        let content = json!({"sha256": sha(data), "size": data.len()});
+        let mut view = object_view(
+            &pdf,
+            &room,
+            "mail:ArchivePdf",
+            "archive",
+            json!({"title": "archive", "source": mail}),
+            content,
+            json!([]),
+        );
+        view["frozen"] = json!(true);
+        self.objects.insert(pdf.clone(), view);
+        self.ends.entry((mail.to_string(), "archiveCopies".to_string())).or_default().push(pdf.clone());
+        self.archive_pdfs.insert(mail.to_string(), pdf.clone());
+        if let Some(ps) = self.objects.get_mut(mail).and_then(|o| o["parts"].as_array_mut()) {
+            ps.retain(|p| p["type"] != "mail:ArchiveOrder");
+        }
+        if let Some(x) = self.tickets.get_mut(ticket) {
+            x.2 = true;
+        }
+        pdf
+    }
+
+    /// `mail:attachArchivePdf {mail, ticket, sha256}` of `mail` 0.16: a mail that has its archive PDF
+    /// keeps it, and the ticket stays unused.
+    fn attach_archive_pdf(&mut self, body: &Value) -> Response {
+        let id = body["mail"].as_str().unwrap_or("").to_string();
+        match self.objects.get(&id) {
+            Some(o) if o["types"][0]["type"] == "mail:Mail" && !self.unreadable.contains(&id) => {}
+            _ => return error_response(404, "mail.not_a_mail", json!({})),
+        }
+        let brought = match self.brought_pdf(&json!({"ticket": body["ticket"], "sha256": body["sha256"]})) {
+            Ok(b) => b,
+            Err(r) => return r,
+        };
+        if let Some(old) = self.archive_pdfs.get(&id) {
+            return json_response(200, json!({"mail": id, "archivePdf": old, "existing": true}));
+        }
+        let Some((t, data)) = brought else {
+            return error_response(400, "mail.bad_params", json!({"param": "ticket"}));
+        };
+        let pdf = self.new_archive_pdf(&id, &t, &data);
+        json_response(200, json!({"mail": id, "archivePdf": pdf, "existing": false}))
     }
 
     /// `mail:storeArchivePdf`: the PDF from an upload handle (or ticket) for a mail without an

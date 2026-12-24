@@ -51,8 +51,9 @@ pub(super) enum Seen {
     /// Stored uncut (it carries the part `mail:CutRecord`): no task until the module's drone cut it.
     WaitingCut,
     NotFrozen,
-    /// Frozen; `content.sha256` of the mail, when named.
-    Frozen(Option<String>),
+    /// Ready for the step: frozen, or in any state from `mail` 0.16 on; `content.sha256` of the mail,
+    /// when named.
+    Ready(Option<String>),
 }
 
 /// The counters and rows of the archive step under this contract.
@@ -63,16 +64,19 @@ pub(super) struct Arc012 {
     pub lost_race: u64,
     /// Frozen mails the step looked at (for the hint `many_no_task`).
     pub examined_frozen: u64,
-    unreadable_row: u32,
+    pub(super) unreadable_row: u32,
     race_row: u32,
     /// The batch reads of this run: mail id → result.
-    seen: HashMap<String, Seen>,
+    pub(super) seen: HashMap<String, Seen>,
     /// Archive entries whose task this run knew as open (read by A5, or `frozen: true` from this
     /// run's import).
     task_open: HashSet<String>,
     /// Archive entries for which a `ticket.invalid` or a repeat after `module.timeout` came first in
     /// this run: an `existing` afterwards may be the tool's own first call, no lost race.
     own_call: HashSet<String>,
+    /// Archive entries booked beside the import of their mail in this run (`mail` 0.16): the archive
+    /// step after the import leaves them.
+    pub(super) handled: HashSet<String>,
 }
 
 impl Arc012 {
@@ -113,8 +117,9 @@ fn norm_sha(v: &str) -> String {
     v.to_ascii_lowercase()
 }
 
-/// Classifies one object of the batch read (A4).
-pub(super) fn classify(o: &Value) -> Seen {
+/// Classifies one object of the batch read (A4). `any_state`: an open mail is ready as well
+/// (`mail` 0.16, where mails freeze last).
+pub(super) fn classify(o: &Value, any_state: bool) -> Seen {
     let Some(parts) = o
         .get("parts")
         .and_then(Value::as_array)
@@ -130,8 +135,10 @@ pub(super) fn classify(o: &Value) -> Seen {
     if attr("archivePdfAt").is_some() {
         return Seen::HasPdf;
     }
+    let ready = || Seen::Ready(o.pointer("/content/sha256").and_then(Value::as_str).map(norm_sha));
     match o.get("frozen") {
-        Some(Value::Bool(true)) => Seen::Frozen(o.pointer("/content/sha256").and_then(Value::as_str).map(norm_sha)),
+        Some(Value::Bool(_)) if any_state => ready(),
+        Some(Value::Bool(true)) => ready(),
         Some(Value::Bool(false)) if attr("waitsFor").as_ref().and_then(Value::as_str) == Some("tnef") => Seen::WaitingTnef,
         Some(Value::Bool(false)) if parts.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("mail:CutRecord")) => Seen::WaitingCut,
         Some(Value::Bool(false)) => Seen::NotFrozen,
@@ -143,7 +150,7 @@ impl Run<'_> {
     /// Whether a known mail of the walk is a candidate of the archive step under this contract and
     /// needs the batch read: the mail id, if so.
     pub(super) fn needs_read(&self, it: &Item, begin: bool) -> Result<Option<String>, Stop> {
-        if self.arc.is_none() || self.arc_stopped.is_some() || self.local.cfg.map[it.line].kind != "normal" {
+        if self.arc.is_none() || self.arc_stopped.is_some() || !self.remote.gets_archive_pdf(&self.local.cfg.map[it.line].kind) {
             return Ok(None);
         }
         let (Some(mail_key), Some((_, size))) = (it.state_key(), it.archive.as_ref()) else {
@@ -176,7 +183,7 @@ impl Run<'_> {
                 Ok(objects) => {
                     for o in &objects {
                         if let Some(id) = o.get("id").and_then(Value::as_str) {
-                            self.a12.seen.insert(id.to_string(), classify(o));
+                            self.a12.seen.insert(id.to_string(), classify(o, self.remote.pdf_with_import));
                         }
                     }
                     for id in chunk {
@@ -209,13 +216,13 @@ impl Run<'_> {
     /// the first-run rule), else only for a mail this run created. A mail booked `existing` (after
     /// `mail.duplicate` or `integrity.not_unique`) is an earlier mail: it waits for
     /// `--archive-only`.
-    fn may_begin(&self, it: &Item, mail: &Entry, begin: bool) -> bool {
+    pub(super) fn may_begin(&self, it: &Item, mail: &Entry, begin: bool) -> bool {
         begin && (self.opts.archive_only || self.created_now(it, mail))
     }
 
     /// A mail passed over: a ticket it holds is discarded (released, else an orphan with its size), the entry goes
     /// back to `seen`; not an end state and in no stop rule except `task_unreadable`.
-    fn pass_over(&mut self, e: Option<&mut Entry>, why: &str) -> Result<(), Stop> {
+    pub(super) fn pass_over(&mut self, e: Option<&mut Entry>, why: &str) -> Result<(), Stop> {
         if let Some(e) = e
             && e.upload_id.is_some()
         {
@@ -366,7 +373,7 @@ impl Run<'_> {
                 Seen::WaitingTnef => return self.pass_over(Some(&mut e), "waiting_tnef"),
                 Seen::WaitingCut => return self.pass_over(Some(&mut e), "waiting_cut"),
                 Seen::NotFrozen => return self.pass_over(Some(&mut e), "not_frozen"),
-                Seen::Frozen(c) => {
+                Seen::Ready(c) => {
                     self.a12.examined_frozen += 1;
                     c
                 }
@@ -387,21 +394,30 @@ impl Run<'_> {
         }
 
         // A7: `sha256` only when the original in the mirror is byte for byte the mail in the target
-        let ours = matches!(mail.import_result.as_deref(), Some("created" | "duplicate_elsewhere"));
-        let send_sha = if ours || content_sha.as_deref() == Some(mail_sha.as_str()) {
-            Some(mail_sha.clone())
-        } else if self.local.cfg.source.archive_accept_other_variant {
-            None
-        } else if content_sha.is_some() {
-            return self.pass_over(Some(&mut e), "other_variant");
-        } else {
-            return self.pass_over(Some(&mut e), "variant_unknown");
+        let send_sha = match self.same_original(&mail, content_sha.as_deref(), &mail_sha) {
+            Ok(same) => same.then(|| mail_sha.clone()),
+            Err(why) => return self.pass_over(Some(&mut e), why),
         };
         self.upload_and_store(it, &mut e, &mail_id, send_sha)
     }
 
+    /// Whether the original in the mirror is byte for byte the mail in the target; another or an
+    /// unknown variant only with `source.archive_accept_other_variant`, else the reason to pass over.
+    pub(super) fn same_original(&self, mail: &Entry, content_sha: Option<&str>, mail_sha: &str) -> Result<bool, &'static str> {
+        let ours = matches!(mail.import_result.as_deref(), Some("created" | "duplicate_elsewhere"));
+        if ours || content_sha == Some(mail_sha) {
+            Ok(true)
+        } else if self.local.cfg.source.archive_accept_other_variant {
+            Ok(false)
+        } else if content_sha.is_some() {
+            Err("other_variant")
+        } else {
+            Err("variant_unknown")
+        }
+    }
+
     /// The archive entry, new or carried on (as on the contract of kernel 0.11).
-    fn arc_entry(&self, existing: Option<Entry>, key: String, path: &std::path::Path, size: u64, sha: &str) -> Entry {
+    pub(super) fn arc_entry(&self, existing: Option<Entry>, key: String, path: &std::path::Path, size: u64, sha: &str) -> Entry {
         let current = path.to_string_lossy().into_owned();
         let mut e = match existing {
             Some(mut e) => {
@@ -578,7 +594,7 @@ impl Run<'_> {
     /// The mail has an archive PDF already: the entry is closed as `existing`. `after_upload`: this
     /// run uploaded for it, and the task was known as open: a lost race, unless an own earlier call
     /// may have stored it.
-    fn arc_existing_012(&mut self, e: &mut Entry, after_upload: bool) -> Result<(), Stop> {
+    pub(super) fn arc_existing_012(&mut self, e: &mut Entry, after_upload: bool) -> Result<(), Stop> {
         self.a12.unreadable_row = 0;
         if after_upload && self.a12.task_open.contains(&e.key) && !self.a12.own_call.contains(&e.key) {
             self.a12.lost_race += 1;

@@ -113,6 +113,9 @@ impl Sums {
 /// probe of one mail; every answer must repeat `dryRun: true`, else it counts as a real run and
 /// nothing more is sent. Reads no mail and no deposit, opens no state, writes nothing.
 pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Remote, max_freeze: u64) -> Result<i32, Fail> {
+    if remote.pdf_with_import {
+        return Err(Fail::new("archive.freeze_unsupported").at("mail-0.16"));
+    }
     if !remote.found.has("mail", &["freezeStock"]) {
         return Err(Fail::new("archive.freeze_unsupported").at("freezeStock"));
     }

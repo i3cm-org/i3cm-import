@@ -291,9 +291,19 @@ pub(crate) struct Remote {
     /// `mail:storeArchivePdf` takes an archive PDF of any size the kernel takes (module 0.15 and
     /// later, on the ticket path): no archive PDF is left out for its size.
     pub archive_any_size: bool,
+    /// The `mail` module freezes its mails last and takes a ready archive PDF with `mail:import`
+    /// and `mail:attachArchivePdf` (0.16 and later, told by that operation, on the ticket path):
+    /// an open mail is the normal case, in every folder, and the tool freezes nothing.
+    pub pdf_with_import: bool,
 }
 
 impl Remote {
+    /// Whether mails of a map line of this kind get archive PDFs: before `mail` 0.16 mails in
+    /// trash, junk and drafts never freeze and get none.
+    pub(crate) fn gets_archive_pdf(&self, kind: &str) -> bool {
+        self.pdf_with_import || kind == "normal"
+    }
+
     /// The largest original imported; `None` when the module takes any size.
     pub(crate) fn original_bound(&self, cfg: &MailConfig) -> Option<u64> {
         (!self.uncut).then(|| cfg.limits.original_bound())
@@ -372,6 +382,7 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<
     }
     let uncut = takes_uncut(&upload, &modules);
     let archive_any_size = takes_large_archive_pdfs(&upload, &modules);
+    let pdf_with_import = found.tickets && found.has("mail", &["attachArchivePdf"]);
     Ok(Remote {
         found,
         upload,
@@ -379,6 +390,7 @@ fn remote_checks(c: &Client<'_>, cfg: &MailConfig, need_upload: bool) -> Result<
         rooms,
         uncut,
         archive_any_size,
+        pdf_with_import,
     })
 }
 
@@ -1163,7 +1175,7 @@ pub(crate) fn classify(
                     Ok(m) if m.file_type().is_file() => {
                         archive.present += 1;
                         archive.bytes += m.len();
-                        if line.kind != "normal" {
+                        if !remote.gets_archive_pdf(&line.kind) {
                             archive.excluded_folder += 1;
                         }
                         if remote.archive_pdf_too_large(m.len()) {
@@ -1217,7 +1229,7 @@ pub(crate) fn too_large_archive_pdfs(c: &Classified, cfg: &MailConfig, remote: &
     let list: Vec<Value> = c
         .items
         .iter()
-        .filter(|it| cfg.map[it.line].kind == "normal" && !matches!(it.status, Status::Skipped(_)))
+        .filter(|it| remote.gets_archive_pdf(&cfg.map[it.line].kind) && !matches!(it.status, Status::Skipped(_)))
         .filter_map(|it| it.archive.as_ref().map(|(_, size)| (it, *size)))
         .filter(|(_, size)| remote.archive_pdf_too_large(*size))
         .map(|(it, size)| json!({"path_hash": it.path_hash, "size": size}))
@@ -1289,9 +1301,8 @@ fn pending_lines(c: &Classified, state: &State, cfg: &MailConfig, remote: &Remot
             }
             _ => {}
         }
-        // trash, junk and drafts never get an archive PDF: nothing is pending there
-        let normal = cfg.map[it.line].kind == "normal";
-        if !normal {
+        // where no archive PDF goes (trash, junk and drafts before `mail` 0.16) nothing is pending
+        if !remote.gets_archive_pdf(&cfg.map[it.line].kind) {
             continue;
         }
         // a mail left out itself never reaches the archive step: its archive PDF waits with it
