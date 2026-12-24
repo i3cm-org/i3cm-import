@@ -191,7 +191,8 @@ then `apply.open_uploads`).
 `POST /v1/modules/{module}/ops/{op}` with a JSON body and `Idempotency-Key` (see
 [architecture.md](../architecture.md#crash-resume-and-idempotency)). An answer with
 `Idempotent-Replay: true` counts like the first answer. `module.timeout` is repeated once at once,
-then the entry is rejected.
+then the entry is rejected; on `dms:import` it stays open instead and is sent again by the next run under
+the same key.
 
 ### `dms:import`
 

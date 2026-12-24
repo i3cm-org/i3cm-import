@@ -101,6 +101,9 @@ pub(crate) struct Remote {
     pub source_room: String,
     /// The target is an inbound channel (`dms` 0.6): `dms:import` names it `channel`, else `source`.
     pub channel: bool,
+    /// `dms:import` stores a content the target holds already once more (`dms` 0.7) instead of refusing
+    /// it with `dms.duplicate`; also assumed when the module names no usable version.
+    pub stores_again: bool,
     /// The form of `dms:render` for the text step; `None` when no text source is configured.
     pub render_form: Option<Form>,
 }
@@ -163,6 +166,7 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     if channel {
         channel_open(&obj)?;
     }
+    let stores_again = tickets && versions.get("dms").and_then(|v| version_triple(v)).is_none_or(|t| t >= (0, 7, 0));
     let source_room = match &cfg.target.source_room {
         Some(r) => r.clone(),
         None if channel => channel_room(&api, &cfg.target.source, "target.source_room_unknown")?,
@@ -175,6 +179,7 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         modules: versions,
         source_room,
         channel,
+        stores_again,
         render_form,
     })
 }
@@ -472,7 +477,7 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
                             Some(e) if e.import_result.as_deref() == Some("rejected") => Status::Rejected,
                             // an import was sent by an earlier run that ended before noting the answer:
                             // the document in the target may be ours, so the entry stays in work
-                            Some(e) if e.import_sent_at.is_some() => Status::New {
+                            Some(e) if e.import_sent_at.is_some() || e.first_sent_at.is_some() => Status::New {
                                 elsewhere: snapshot.elsewhere.contains(&h),
                             },
                             _ if snapshot.in_source.contains_key(&h) => Status::DuplicateTarget,

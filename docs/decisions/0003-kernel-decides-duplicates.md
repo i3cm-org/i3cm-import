@@ -37,7 +37,8 @@ open-upload slots and time; skipping on a weak criterion loses files.
 If documents of another origin lie in the room of the scan source, a file could be skipped although
 the scan source does not hold it; the tenant administrator keeps that room for the source. A document
 of the source moved to another room is uploaded again and refused by the kernel: the tool may upload
-too much, never skip too much because of a move.
+too much, never skip too much because of a move. From `dms` 0.7 on it is not refused but stored a second
+time ([0036](0036-no-duplicate-refusal-from-dms-07.md)).
 
 Open question: room semantics under kernel 0.12. On kernel 0.12 an object may lie in several rooms.
 Whether object views (single reads and batch reads) keep a single `room` field, and therefore whether

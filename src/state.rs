@@ -76,6 +76,9 @@ pub struct Entry {
     pub frozen: Option<bool>,
     /// `waiting` of the `mail:import` answer (`tnef`, `folder`), when the mail was not frozen.
     pub waiting: Option<String>,
+    /// When a `dms:import` of this content was first sent without a refusal so far: unlike
+    /// `import_sent_at` it outlives the upload. A document in the target may then be ours.
+    pub first_sent_at: Option<String>,
 }
 
 /// What the state must belong to.
@@ -133,13 +136,14 @@ fn sql_err(_: rusqlite::Error) -> Fail {
     Fail::new("state.io")
 }
 
-const COLS: &str = "key, path, path_hash, size, sha256, stage, upload_key, upload_id, uploaded_at, import_sent_at, object_id, import_result, text_result, error_id, http_status, detail, updated_at, done_at, filename, frozen, waiting";
+const COLS: &str = "key, path, path_hash, size, sha256, stage, upload_key, upload_id, uploaded_at, import_sent_at, object_id, import_result, text_result, error_id, http_status, detail, updated_at, done_at, filename, frozen, waiting, first_sent_at";
 
 /// Columns added after the first schema: (table, column, type). Added when missing; older rows
 /// have no value.
-const ADDED: [(&str, &str, &str); 3] = [
+const ADDED: [(&str, &str, &str); 4] = [
     ("entry", "frozen", "INTEGER"),
     ("entry", "waiting", "TEXT"),
+    ("entry", "first_sent_at", "TEXT"),
     ("orphan_upload", "size", "INTEGER"),
 ];
 
@@ -166,6 +170,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         filename: r.get(18)?,
         frozen: r.get::<_, Option<i64>>(19)?.map(|x| x != 0),
         waiting: r.get(20)?,
+        first_sent_at: r.get(21)?,
     })
 }
 
@@ -190,6 +195,9 @@ impl State {
                 .map_err(sql_err)?;
             if present == 0 {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}")).map_err(sql_err)?;
+                if col == "first_sent_at" {
+                    db.execute_batch("UPDATE entry SET first_sent_at = import_sent_at").map_err(sql_err)?;
+                }
             }
         }
         let get = |k: &str| -> Result<Option<String>, Fail> {
@@ -365,7 +373,7 @@ impl State {
     pub fn put(&self, e: &Entry) -> Result<(), Fail> {
         self.db
             .execute(
-                &format!("INSERT OR REPLACE INTO entry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"),
+                &format!("INSERT OR REPLACE INTO entry ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)"),
                 params![
                     e.key,
                     e.path,
@@ -387,7 +395,8 @@ impl State {
                     e.done_at,
                     e.filename,
                     e.frozen.map(i64::from),
-                    e.waiting
+                    e.waiting,
+                    e.first_sent_at
                 ],
             )
             .map_err(sql_err)?;

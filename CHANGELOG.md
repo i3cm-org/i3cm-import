@@ -21,8 +21,13 @@ All notable changes to this project are documented in this file. The format foll
 ### No second document with dms 0.7
 
 - From `dms` 0.7 on the same content is stored as often as it is sent (no `dms.duplicate`). The tool now
-  looks a content up in the target before every upload: an import whose answer was lost, or that ended
-  with `module.timeout` and is sent again with `--retry-rejected`, no longer makes a second document.
+  looks a content up in the target before every upload, so an import whose answer was lost no longer makes
+  a second document. If the content lies in another room by then, the entry is rejected with the new code
+  `import.maybe_stored` and sent only with `--retry-rejected`.
+- `module.timeout` of a scan import leaves the entry open with its ticket and key instead of rejecting it;
+  the next run asks again under the same key.
+- Files whose content lies elsewhere in the tenant (`new:duplicate_elsewhere`) are stored as a second
+  document by `dms` 0.7.
 
 ### Unused tickets are released
 

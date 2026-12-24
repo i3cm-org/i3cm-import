@@ -210,45 +210,179 @@ fn no_second_document_after_a_lost_answer() {
         assert_eq!(e.import_result.as_deref(), Some("existing"));
         assert_eq!(e.object_id, Some(h.mock.created_docs()[0].clone()));
         assert_eq!(e.text_result.as_deref(), Some("none:missing"), "the document may be ours: the text step ran");
+    }
+}
 
-        // a timeout after the document was stored, then --retry-rejected
-        let h = without_texts(version);
+/// The first import answers through this hook, its repeat with `module.timeout`.
+fn timeout_after(h: &H, hook: fn(&mut Fake, &Request) -> Option<Response>) {
+    let timeout = Action::Respond(error_response(504, "module.timeout", json!({})));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Hook(hook), timeout]));
+}
+
+fn stored_and_key_forgotten(f: &mut Fake, req: &Request) -> Option<Response> {
+    let r = stored_then_timeout(f, req);
+    f.idem.clear();
+    r
+}
+
+#[test]
+fn a_timeout_of_the_import_keeps_ticket_and_key() {
+    for (hook, result) in [
+        (stored_then_timeout as fn(&mut Fake, &Request) -> Option<Response>, "created"),
+        (stored_and_key_forgotten, "existing"),
+    ] {
+        let h = without_texts("0.7.0");
+        let a = pdf("a");
         h.file("a.pdf", &a);
         assert_eq!(h.simulate(), 0, "{}", h.err.text());
-        let timeout = Action::Respond(error_response(504, "module.timeout", json!({})));
-        h.mock.rule(Rule::new(
-            "POST",
-            "/v1/modules/dms/ops/import",
-            vec![Action::Hook(stored_then_timeout), timeout],
-        ));
+        timeout_after(&h, hook);
         assert_eq!(h.apply(), 1, "{}", h.err.text());
-        assert_eq!(h.entry(&a).error_id.as_deref(), Some("module.timeout"));
+        let e = h.entry(&a);
+        assert_eq!((e.stage.as_str(), e.error_id.as_deref()), ("uploaded", Some("module.timeout")));
+        assert_eq!(h.latest("scan-apply")["results"]["open"]["module.timeout"], 1);
+        // the next run asks again by itself, under the same key
         h.advance(60);
         assert_eq!(h.simulate(), 0, "{}", h.err.text());
-        h.mock.clear_log();
-        assert_eq!(
-            h.apply_with(ApplyOpts {
-                retry_rejected: true,
-                ..Default::default()
-            }),
-            0,
-            "{}",
-            h.err.text()
-        );
-        assert_eq!(h.mock.created_docs().len(), 1, "{version}");
-        assert!(h.imports().is_empty());
-        let e = h.entry(&a);
-        assert_eq!((e.import_result.as_deref(), e.text_result.as_deref()), (Some("existing"), Some("none:missing")));
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert_eq!(h.mock.created_docs().len(), 1);
+        let sent = h.imports();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2].header("idempotency-key"), sent[0].header("idempotency-key"));
+        assert_eq!(h.entry(&a).import_result.as_deref(), Some(result));
     }
+    // ten in a row stop the run
+    let h = without_texts("0.7.0");
+    for i in 0..12 {
+        h.file(&format!("{i:02}.pdf"), &pdf(&format!("n{i}")));
+    }
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let timeout = Action::Respond(error_response(504, "module.timeout", json!({})));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![timeout; 40]));
+    assert_eq!(h.apply(), 3);
+    assert!(h.err.text().contains("apply.rejected_in_a_row"));
+    assert_eq!(h.imports().len(), 20);
+}
+
+/// `a.pdf` was imported, the answer lost, and its ticket has expired.
+fn lost_and_expired(h: &H, a: &[u8]) -> String {
+    h.file("a.pdf", a);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::ForwardThenPanic]));
+    h.apply_crash();
+    h.advance(25 * 3600);
+    h.mock.created_docs()[0].clone()
+}
+
+#[test]
+fn a_document_moved_after_a_lost_answer_is_left_to_the_operator() {
+    let a = pdf("a");
+    let moved = |h: &H, id: &str| {
+        let mut f = h.mock.fake.borrow_mut();
+        let o = f.objects.get_mut(id).unwrap();
+        o["room"] = json!(OTHER_ROOM);
+        if o.get("rooms").is_some() {
+            o["rooms"] = json!([OTHER_ROOM]);
+        }
+    };
+    let h = without_texts("0.7.0");
+    let id = lost_and_expired(&h, &a);
+    moved(&h, &id);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.clear_log();
+    assert_eq!(h.apply(), 1, "{}", h.err.text());
+    assert!(h.imports().is_empty() && h.mock.count("POST", "/upload/") == 0);
+    assert_eq!(h.latest("scan-apply")["results"]["rejected"]["import.maybe_stored"], 1);
+    assert!(h.err.text().contains("import.maybe_stored"));
+    // not tried again by itself, but on request
+    h.advance(60);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert!(h.imports().is_empty());
+    let retry = ApplyOpts {
+        retry_rejected: true,
+        ..Default::default()
+    };
+    assert_eq!(h.apply_with(retry), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&a).import_result.as_deref(), Some("duplicate_elsewhere"));
+    assert_eq!(h.mock.created_docs().len(), 2);
+
+    // up to 0.6 the module knows its channel's document wherever it lies
+    let h = without_texts("0.6.0");
+    let id = lost_and_expired(&h, &a);
+    moved(&h, &id);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&a).import_result.as_deref(), Some("existing"));
+    assert_eq!(h.mock.created_docs().len(), 1);
+}
+
+#[test]
+fn the_text_goes_to_our_own_document_only() {
+    // ours: the answer was lost, the ticket expired, and a run in between ended early
+    let h = channel_kernel();
+    let b = pdf("b");
+    h.file_with_text("b.pdf", &b, "# B\n\nText.\n");
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::ForwardThenPanic]));
+    h.apply_crash();
+    h.advance(25 * 3600);
+    h.file("a.pdf", &pdf("a"));
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.rule(Rule::new("POST", "/upload/", vec![Action::Panic]));
+    h.apply_crash();
+    assert!(h.entry(&b).import_sent_at.is_none() && h.entry(&b).first_sent_at.is_some());
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let e = h.entry(&b);
+    assert_eq!((e.import_result.as_deref(), e.text_result.as_deref()), (Some("existing"), Some("ok")));
+
+    // not ours: filed by another client during the run, seen in the snapshot drawn again for a.pdf
+    let h = channel_kernel();
+    h.file("a.pdf", &pdf("a"));
+    h.file_with_text("b.pdf", &b, "# B\n\nText.\n");
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Hook(b_filed_meanwhile)]));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let e = h.entry(&b);
+    assert_eq!(
+        (e.import_result.as_deref(), e.text_result.as_deref()),
+        (Some("existing"), Some("skipped:not_ours"))
+    );
+    assert_eq!(e.object_id.as_deref(), Some(MEANWHILE));
+    assert!(h.renders().is_empty());
+}
+
+/// Another client files the content of `b.pdf`; this import is answered as a duplicate without an id.
+fn b_filed_meanwhile(f: &mut Fake, _req: &Request) -> Option<Response> {
+    file_meanwhile(f, &pdf("b"));
+    Some(error_response(409, "dms.duplicate", json!({})))
+}
+
+#[test]
+fn a_state_of_an_earlier_version_keeps_what_was_sent() {
+    let h = without_texts("0.7.0");
+    let a = pdf("a");
+    lost_and_expired(&h, &a);
+    let db = rusqlite::Connection::open(h.state_dir.join("state.sqlite")).unwrap();
+    db.execute_batch("ALTER TABLE entry DROP COLUMN first_sent_at").unwrap();
+    drop(db);
+    assert_eq!(h.entry(&a).first_sent_at, h.entry(&a).import_sent_at);
+    assert!(h.entry(&a).first_sent_at.is_some());
 }
 
 const MEANWHILE: &str = "00000000-0000-4000-9000-00000000000c";
 
-/// Another client files the content of this upload into the same room.
-fn filed_meanwhile(f: &mut Fake, req: &Request) -> Option<Response> {
-    let content = json!({"sha256": sha(&req.body), "size": req.body.len(), "mediaType": "application/pdf", "filename": "x.pdf"});
-    let o = object_view(MEANWHILE, ROOM, "dms:Document", "x", json!({"title": "x"}), content, json!([]));
+/// Another client files this content into the same room.
+fn file_meanwhile(f: &mut Fake, data: &[u8]) {
+    let content = json!({"sha256": sha(data), "size": data.len(), "mediaType": "application/pdf", "filename": "x.pdf"});
+    let mut o = object_view(MEANWHILE, ROOM, "dms:Document", "x", json!({"title": "x"}), content, json!([]));
+    o["rooms"] = json!([ROOM]);
     f.objects.insert(MEANWHILE.into(), o);
+}
+
+fn filed_meanwhile(f: &mut Fake, req: &Request) -> Option<Response> {
+    file_meanwhile(f, &req.body);
     None
 }
 

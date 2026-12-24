@@ -144,6 +144,12 @@ pub const CODES: &[Code] = &[
         remedy: "Have a paused channel activated again in the target and repeat the command; for a retired channel set target.source to the channel that replaces it.",
     },
     Code {
+        id: "import.maybe_stored",
+        severity: Warning,
+        explanation: "An earlier import of this file ended without an answer, and a document with the same content now lies in another room: it may be the imported one, moved since. The file is not sent, the entry is rejected.",
+        remedy: "Look for the document in the target. If the file is missing there, send it with --retry-rejected.",
+    },
+    Code {
         id: "target.source_room_unknown",
         severity: Exit2,
         explanation: "The room of the channel or scan source cannot be determined unambiguously.",

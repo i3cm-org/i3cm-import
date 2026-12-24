@@ -151,7 +151,7 @@ form shows the numbers as tables and counts the entries instead of listing them.
 | `modules` | versions of `dms` and `mail` (`unknown` when the kernel does not name them) |
 | `target` | `tenant`, `source`, `source_room` |
 | `errors` | report errors (`snapshot.*`, `source.dir_unreadable`, with a path hash or object id); must be empty for `apply` |
-| `counts` | `seen`, `new`, `known`, `rejected`, `duplicate_target`, `duplicate_elsewhere`, `duplicate_source`, `skipped.{unreadable,too_large,empty}`, `symlink`, `excluded_dirs`, `name_lossy`, `other_files` (per extension), `target_unhashed`, `target_roomless` (documents of the target that name no readable room; they count as "elsewhere") |
+| `counts` | `seen`, `new`, `known`, `rejected`, `duplicate_target`, `duplicate_elsewhere`, `duplicate_source`, `skipped.{unreadable,too_large,empty}`, `symlink`, `excluded_dirs`, `name_lossy`, `other_files` (per extension), `target_unhashed`, `target_roomless` (documents of the target that name no readable room; they count as "elsewhere"). From `dms` 0.7 on every file in `duplicate_elsewhere` becomes a second document: look at this count before `apply`, above all after a state was lost |
 | `texts` | for new files: `usable` (per text source, tool and tool version), `unusable` (per reason), `missing`; `unindexed` and `no_markdown` (sidecars without their Markdown file, whatever file they name); `late` (known files whose document this tool created without a text and which get a text now, see below) |
 | `text_candidates` | files already in the source room for which a usable text exists: `replace` (the document has a text) and `missing` (it has none). Counted only; the tool sends no text to these documents |
 | `bytes_new` | bytes of the new files |

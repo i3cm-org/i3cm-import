@@ -125,8 +125,10 @@ batches of 200 and keeps, per document, its room, its `contentHash` and whether 
 text `dms:md`. Documents in the room of the scan source without an `archiveId` form the set "in the
 source"; all others form "elsewhere". A document without a room, a document in the source room
 without a hash, or an answer of an unexpected form is a report error, which blocks `apply`: an
-incomplete snapshot is never read as "nothing there". The prediction only saves uploads; the kernel
-decides duplicates (see [decisions/0003](decisions/0003-kernel-decides-duplicates.md)).
+incomplete snapshot is never read as "nothing there". Up to `dms` 0.6 the prediction only saves uploads;
+the kernel decides duplicates (see [decisions/0003](decisions/0003-kernel-decides-duplicates.md)). From
+0.7 on it decides: a file marked `new:duplicate_elsewhere` is stored as a second document (see
+[decisions/0036](decisions/0036-no-duplicate-refusal-from-dms-07.md)).
 
 Open question: room semantics under kernel 0.12. There an object may lie in several rooms. Whether
 object views keep a single `room` field, and so whether the prediction "in the source" by room still
@@ -159,6 +161,7 @@ stateDiagram-v2
 | `upload_id` | as soon as the kernel names a multipart upload or session; again with the final handle |
 | `uploaded_at`, stage `uploaded` | after the upload completed |
 | `import_sent_at`, `filename` | before `dms:import` is sent; repeats send the same file name, so the body under the same key stays the same |
+| `first_sent_at` | with the first `dms:import` of the content; kept when the upload expires, cleared when the module refuses the import |
 | `object_id`, `import_result`, `done_at`, stage `imported` | after the answer of `dms:import` |
 | `text_result`, stage `text` | after the text step |
 | `error_id`, `http_status`, `detail` | after a rejection or an entry left open; `detail` is the kernel's full answer and is kept in the state only |
@@ -224,14 +227,19 @@ state. The rules that make this safe:
   multipart upload cannot be resumed, are discarded first, so they do not count against the open
   uploads.
 - **Before every upload** the tool looks the content up in the snapshot of this run. If it lies in the
-  source room already (an import whose answer was lost and whose upload has expired, or a rejected
-  `module.timeout` that was carried out after all), nothing is sent and the document is booked as
-  `existing`.
+  source room already (an import whose answer was lost and whose upload has expired), nothing is sent
+  and the document is booked as `existing`. `first_sent_at` outlives the upload and tells whether the
+  document may be ours; only then the text step runs. If the content of a file sent before lies in
+  another room, `dms` 0.7 would store it again: the entry is rejected with `import.maybe_stored` and
+  sent only with `--retry-rejected`.
+- **`module.timeout` of an import** (after one repeat) leaves the entry open with ticket and key: the next
+  run gets the answer under the same key. Ten in a row end the run.
 - **The last guard up to `dms` 0.6 is the kernel:** whatever the state says, `dms` refuses a second
   document with the same content in the same scan source or channel (`dms.duplicate`), and the tool
   books that as a result. From `dms` 0.7 on the content is stored again and `duplicateOf` names the
-  other document; the snapshot is then the only guard, and a file another client files while a run is
-  under way is stored twice.
+  other document. Then the idempotency key (24 hours), the used ticket and the snapshot are the guards; a file
+  another client files while a run is under way is stored twice, and so is one that lies elsewhere in
+  the tenant.
 
 A second run started while one is running ends at once with `state.locked` (exit 2): the state is
 held with an exclusive `flock`.

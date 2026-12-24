@@ -12,17 +12,24 @@ Up to `dms` 0.6 an import of a content that the scan source or channel holds alr
 `dms.duplicate`. From 0.7 on `dms` stores the same content as often as it is sent and names the other
 document in `duplicateOf`. Only the idempotency key still catches a repeat, for 24 hours.
 
-Two paths of the tool relied on the refusal: an entry whose import answer was lost and whose upload
-had expired was uploaded and imported again, and `--retry-rejected` sent an import again that had ended
-with `module.timeout` although the module may have carried it out.
+The tool relied on the refusal in three cases: an entry whose import answer was lost and whose upload had
+expired was uploaded and imported again; `--retry-rejected` sent an import again that had ended with
+`module.timeout` although the module may have carried it out; and a document moved out of the source room
+was uploaded again when the state did not know it.
 
 ## Decision
 
-1. Before an upload the content is looked up in the snapshot drawn at the start of the run, whatever the
-   version of `dms`. If it lies in the source room, nothing is sent; the entry is booked as `existing`.
-2. The text step runs for such a document only when an earlier request of this tool may have made it;
-   otherwise the text result is `skipped:not_ours`, as before.
-3. Both answers are understood: `dms.duplicate` (`existing`) and success with `duplicateOf`
+1. Before an upload the content is looked up in the snapshot of the run, whatever the version of `dms`. If
+   it lies in the source room, nothing is sent; the entry is booked as `existing`.
+2. The state keeps `first_sent_at` from the first import request until a refusal, also when the upload
+   expires. The text step runs for a document found this way only when it is set; otherwise the text
+   result is `skipped:not_ours`, as before.
+3. When it is set and the content lies in another room only, the document may be ours, moved since, or
+   another one. From `dms` 0.7 on the entry is then rejected with `import.maybe_stored` instead of being
+   sent; `--retry-rejected` sends it.
+4. `module.timeout` on `dms:import` leaves the entry open with its ticket and key instead of rejecting it.
+   The next run asks under the same key. Ten in a row end the run like ten rejections.
+5. Both answers are understood: `dms.duplicate` (`existing`) and success with `duplicateOf`
    (`duplicate_elsewhere`; from 0.7 on the other document may lie in the same channel).
 
 ## Alternatives considered
@@ -30,9 +37,14 @@ with `module.timeout` although the module may have carried it out.
 - **Draw the snapshot again before every import:** lists the whole tenant per file.
 - **Keep the entry in stage `uploaded` after the upload expired:** the ticket cannot be used any more, and
   the key no longer replays.
+- **Book a document in another room as `existing`:** if it is another client's, the file would be missing
+  in the channel without a word.
 
 ## Consequences
 
-- A file that another client files during a run is stored a second time, with `duplicateOf`. That is
-  what `dms` 0.7 intends.
+- From `dms` 0.7 on a file whose content lies elsewhere in the tenant (`new:duplicate_elsewhere` in the
+  simulate report) is stored as a second document. This matters when the state is lost after the
+  documents were moved out of the source room: keep the state, and read that count before `apply`.
+- A file that another client files during a run is stored a second time, with `duplicateOf`.
 - With older versions an upload that would only have been refused is saved.
+- Mails are not covered: `mail:import` has its own rule (`mail.duplicate`).

@@ -197,6 +197,17 @@ impl<'a> Core<'a> {
         Ok(())
     }
 
+    /// Counts an entry left open after a timeout of the module in the row of rejections: a module
+    /// that answers nothing in time ends the run like one that refuses everything.
+    pub fn unanswered(&mut self) -> Result<(), Stop> {
+        self.rejected_row += 1;
+        self.denied_row = 0;
+        if self.rejected_row >= 10 {
+            return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row")));
+        }
+        Ok(())
+    }
+
     pub fn open(&mut self, e: &mut Entry, err: &ApiError) -> Result<(), Stop> {
         self.log("WARN", "open", e, Some(err));
         e.error_id = Some(err.code());

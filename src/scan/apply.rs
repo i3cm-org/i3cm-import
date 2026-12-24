@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::{ApplyOpts, Env, Item, Local, Remote, Scan, Status, open_state, pull, report_base, scan};
-use crate::api::{Api, Class, Client, KernelApi, op_key};
+use crate::api::{Api, ApiError, Class, Client, KernelApi, op_key};
 use crate::common::{min_limit, same_kernel, uploader};
 use crate::engine::{Core, Limits, Stop, Uploaded, bump};
 use crate::errors::Fail;
@@ -53,6 +53,9 @@ struct Run<'a> {
 fn text_rejected(r: &str) -> bool {
     r != OBJECT_FROZEN && r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
 }
+
+/// An import was sent before, its outcome is unknown, and the content lies in another room.
+const MAYBE_STORED: &str = "import.maybe_stored";
 
 /// The text result of an `object.frozen` answer.
 const OBJECT_FROZEN: &str = "skipped:object.frozen";
@@ -211,13 +214,14 @@ impl Run<'_> {
             Some(e) => e,
             None => return Ok(()),
         };
-        // whether an earlier request may have made a document found in the target: a new entry whose
-        // content lies there was sent before (else it would be a duplicate of the target)
-        let mut maybe_ours = true;
+        // whether a request of an earlier run may have made a document found in the target (states
+        // from before `first_sent_at` show it by the error only)
+        let sent_before = e.first_sent_at.is_some() || e.error_id.as_deref() == Some("module.timeout");
+        // the operator decided to send it again although it may be stored
+        let send_anyway = self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED);
         match &it.status {
             Status::New { .. } => {}
             Status::Rejected if self.opts.retry_rejected => {
-                maybe_ours = e.error_id.as_deref() == Some("module.timeout");
                 e.import_result = None;
                 e.error_id = None;
                 e.http_status = None;
@@ -245,7 +249,6 @@ impl Run<'_> {
         let late_item = it.late_text;
         let mut uploaded_now = false;
         let mut reuploads = 0;
-        let mut sent_here = false;
         let mut fresh = false;
         loop {
             match e.stage.as_str() {
@@ -253,7 +256,12 @@ impl Run<'_> {
                 // stored as a second document, no `dms.duplicate` guards against it any more
                 "seen" if self.scan.snapshot.in_source.contains_key(&sha) => {
                     let id = self.scan.snapshot.in_source.get(&sha).map(|(id, _)| id.clone());
-                    return self.existing(&mut e, id, maybe_ours);
+                    return self.existing(&mut e, id, sent_before);
+                }
+                // sent before, and a document with this content lies in another room: ours, moved
+                // since, or another one. It cannot be told apart, so the operator decides.
+                "seen" if sent_before && !send_anyway && self.remote.stores_again && self.scan.snapshot.elsewhere.contains(&sha) => {
+                    return self.core.book_rejected(&mut e, &ApiError::local(MAYBE_STORED));
                 }
                 "seen" => match self.core.upload(&mut e, &found.abs, size, &found.media_type, &mut reuploads)? {
                     Uploaded::Now => uploaded_now = true,
@@ -265,10 +273,11 @@ impl Run<'_> {
                         self.core.discard(&mut e, "stale")?;
                         continue;
                     }
-                    let before = e.import_sent_at.is_some() && !sent_here;
                     if e.import_sent_at.is_none() {
                         e.import_sent_at = Some(self.now());
-                        sent_here = true;
+                    }
+                    if e.first_sent_at.is_none() {
+                        e.first_sent_at = e.import_sent_at.clone();
                     }
                     // the file name of the first request, so repeats send the same body
                     let filename = e.filename.get_or_insert_with(|| found.filename.clone()).clone();
@@ -319,17 +328,17 @@ impl Run<'_> {
                                 Some(x) => Some(x),
                                 None => self.repull(&sha)?,
                             };
-                            return self.existing(&mut e, existing, before);
+                            return self.existing(&mut e, existing, sent_before);
                         }
                         // two imports of the same content at once: the other one won
-                        Err(err) if err.is("integrity.not_unique") => return self.existing(&mut e, None, before),
+                        Err(err) if err.is("integrity.not_unique") => return self.existing(&mut e, None, sent_before),
                         Err(err) if err.class() == Class::UploadGone => {
                             if err.is("ticket.invalid") {
                                 // used or expired: nothing is left to expire, so it is no orphan
                                 e.upload_id = None;
                             }
                             if let Some(id) = self.repull(&sha)? {
-                                return self.existing(&mut e, Some(id), before);
+                                return self.existing(&mut e, Some(id), sent_before);
                             }
                             if reuploads == 0 {
                                 reuploads += 1;
@@ -338,13 +347,24 @@ impl Run<'_> {
                             }
                             return self.core.reject(&mut e, &err);
                         }
+                        // the module may still carry it out: the entry keeps ticket and key, and the next
+                        // run gets the answer under the same key
+                        Err(err) if err.is("module.timeout") => {
+                            self.core.open(&mut e, &err)?;
+                            return self.core.unanswered();
+                        }
                         Err(err) => {
                             if let Some(s) = Core::fatal(&err) {
                                 return Err(s);
                             }
                             return match err.class() {
                                 Class::InProgress | Class::KeyConflict => self.core.open(&mut e, &err),
-                                _ => self.core.reject(&mut e, &err),
+                                _ => {
+                                    // refused: neither this request nor an earlier one under its key
+                                    // stored anything
+                                    e.first_sent_at = None;
+                                    self.core.reject(&mut e, &err)
+                                }
                             };
                         }
                     }
