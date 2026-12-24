@@ -148,7 +148,8 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 ## Kernel errors during apply
 
 - `dms.duplicate`, `integrity.not_unique`, `dms.md_present`: results, not errors. A duplicate is
-  booked as `existing`; an existing text is booked as `present` and never replaced.
+  booked as `existing` (from `dms` 0.7 on the module refuses none; the tool looks a content up before
+  every upload); an existing text is booked as `present` and never replaced.
 - `idempotency.in_progress`, `upload.completing`: repeated with the same key; if it persists the entry
   stays open (exit 1). Run again later.
 - `idempotency.conflict`: the entry stays open (exit 1); report it.

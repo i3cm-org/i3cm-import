@@ -164,7 +164,7 @@ stateDiagram-v2
 | `error_id`, `http_status`, `detail` | after a rejection or an entry left open; `detail` is the kernel's full answer and is kept in the state only |
 
 **Import results:** `created`; `duplicate_elsewhere` (created, and the answer names a document
-with the same content elsewhere in the tenant); `existing` (`dms.duplicate` or `integrity.not_unique`:
+with the same content elsewhere in the tenant, from `dms` 0.7 on perhaps in the same channel); `existing` (`dms.duplicate` or `integrity.not_unique`:
 the document already exists; the upload is discarded); `rejected` (with its `error_id`);
 `skipped:changed` (the file changed during the run; the changed file is walked again under its new
 hash by a later run).
@@ -223,8 +223,15 @@ state. The rules that make this safe:
   assignable (open, expired, not found, or older than 24 hours), and entries in stage `seen` whose
   multipart upload cannot be resumed, are discarded first, so they do not count against the open
   uploads.
-- **The last guard is the kernel:** whatever the state says, `dms` refuses a second document with the
-  same content in the same scan source (`dms.duplicate`), and the tool books that as a result.
+- **Before every upload** the tool looks the content up in the snapshot of this run. If it lies in the
+  source room already (an import whose answer was lost and whose upload has expired, or a rejected
+  `module.timeout` that was carried out after all), nothing is sent and the document is booked as
+  `existing`.
+- **The last guard up to `dms` 0.6 is the kernel:** whatever the state says, `dms` refuses a second
+  document with the same content in the same scan source or channel (`dms.duplicate`), and the tool
+  books that as a result. From `dms` 0.7 on the content is stored again and `duplicateOf` names the
+  other document; the snapshot is then the only guard, and a file another client files while a run is
+  under way is stored twice.
 
 A second run started while one is running ends at once with `state.locked` (exit 2): the state is
 held with an exclusive `flock`.

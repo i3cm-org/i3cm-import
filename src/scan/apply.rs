@@ -211,9 +211,13 @@ impl Run<'_> {
             Some(e) => e,
             None => return Ok(()),
         };
+        // whether an earlier request may have made a document found in the target: a new entry whose
+        // content lies there was sent before (else it would be a duplicate of the target)
+        let mut maybe_ours = true;
         match &it.status {
             Status::New { .. } => {}
             Status::Rejected if self.opts.retry_rejected => {
+                maybe_ours = e.error_id.as_deref() == Some("module.timeout");
                 e.import_result = None;
                 e.error_id = None;
                 e.http_status = None;
@@ -245,6 +249,12 @@ impl Run<'_> {
         let mut fresh = false;
         loop {
             match e.stage.as_str() {
+                // the content lies in the target already: from `dms` 0.7 on a second import would be
+                // stored as a second document, no `dms.duplicate` guards against it any more
+                "seen" if self.scan.snapshot.in_source.contains_key(&sha) => {
+                    let id = self.scan.snapshot.in_source.get(&sha).map(|(id, _)| id.clone());
+                    return self.existing(&mut e, id, maybe_ours);
+                }
                 "seen" => match self.core.upload(&mut e, &found.abs, size, &found.media_type, &mut reuploads)? {
                     Uploaded::Now => uploaded_now = true,
                     Uploaded::Again => {}
@@ -366,7 +376,7 @@ impl Run<'_> {
         Ok(self.scan.snapshot.in_source.get(sha).map(|(id, _)| id.clone()))
     }
 
-    /// The document existed already (`dms.duplicate` or found after a lost upload).
+    /// The document existed already (`dms.duplicate`, or found in the target).
     fn existing(&mut self, e: &mut Entry, id: Option<String>, sent_before: bool) -> Result<(), Stop> {
         self.core.discard(e, "duplicate")?;
         e.import_result = Some("existing".into());

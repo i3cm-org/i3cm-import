@@ -161,6 +161,8 @@ pub struct Fake {
     /// `dms` 0.6: the scan source is a channel as well (its room at the end `channelRoom`),
     /// `dms:import` takes `channel`, and documents carry no attribute `contentHash`.
     pub dms_v06: bool,
+    /// `dms` 0.7: the same content is stored again, also in the same channel (no `dms.duplicate`).
+    pub dms_v07: bool,
     /// `POST /v1/tickets/release` present (kernel 0.12.7 and later).
     pub release: bool,
     /// Object views name `rooms` (a list of ids) instead of `room` (kernel 0.12).
@@ -299,6 +301,7 @@ impl Mock {
             ends: HashMap::new(),
             render_v05: false,
             dms_v06: false,
+            dms_v07: false,
             release: false,
             rooms_v012: false,
             extra_rooms: HashMap::new(),
@@ -364,6 +367,7 @@ impl Mock {
         let version = dms_version.and_then(crate::api::version_triple);
         f.render_v05 = version.is_some_and(|t| t >= (0, 5, 0));
         f.dms_v06 = version.is_some_and(|t| t >= (0, 6, 0));
+        f.dms_v07 = version.is_some_and(|t| t >= (0, 7, 0));
         if f.dms_v06 {
             f.scan_source_becomes_channel();
         }
@@ -991,7 +995,9 @@ impl Fake {
             self.doc_source.get(id).is_some_and(|s| s == source)
                 || (self.objects[id]["room"] == room && self.objects[id]["parts"][0]["attributes"].get("archiveId").is_none())
         };
-        if let Some(existing) = same.iter().find(|id| of_source(id)) {
+        if !self.dms_v07
+            && let Some(existing) = same.iter().find(|id| of_source(id))
+        {
             let params = if self.hide_existing { json!({}) } else { json!({"existing": existing}) };
             return error_response(409, "dms.duplicate", params);
         }

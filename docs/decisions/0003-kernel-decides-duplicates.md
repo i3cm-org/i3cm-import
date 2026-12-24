@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-05
+- Changed by [0036](0036-no-duplicate-refusal-from-dms-07.md) for scans, from `dms` 0.7 on
 
 ## Context
 

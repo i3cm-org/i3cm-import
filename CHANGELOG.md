@@ -18,6 +18,12 @@ All notable changes to this project are documented in this file. The format foll
 - Texts: `dms` 0.6.x is taken with the `dms:render` contract of 0.5 (releases and `-rc.N`; other
   pre-releases are still refused with `texts.render_contract_unknown`).
 
+### No second document with dms 0.7
+
+- From `dms` 0.7 on the same content is stored as often as it is sent (no `dms.duplicate`). The tool now
+  looks a content up in the target before every upload: an import whose answer was lost, or that ended
+  with `module.timeout` and is sent again with `--retry-rejected`, no longer makes a second document.
+
 ### Unused tickets are released
 
 - On kernels from 0.12.7 on, a pickup ticket that is not needed any more (a duplicate, a rejection, a

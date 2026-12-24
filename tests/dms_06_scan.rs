@@ -4,7 +4,9 @@
 mod common;
 
 use common::*;
-use i3cm_import::transport::mock::{Action, Rule, error_response, json_response};
+use i3cm_import::scan::ApplyOpts;
+use i3cm_import::transport::mock::{Action, Fake, Rule, error_response, json_response, object_view};
+use i3cm_import::transport::{Request, Response};
 use serde_json::{Value, json};
 
 /// A harness against `dms` 0.6 on a kernel with upload tickets and objects with `rooms`.
@@ -166,6 +168,103 @@ fn a_lost_answer_from_before_the_upgrade() {
     let e = h.entry(&a);
     assert_eq!(e.import_result.as_deref(), Some("existing"));
     assert!(e.object_id.is_some());
+}
+
+/// A harness against this version of `dms`, without texts (the contract of `dms:render` from 0.7 on is
+/// not known to the tool, which stops when texts are configured).
+fn without_texts(version: &str) -> H {
+    let h = channel_kernel();
+    h.mock.tickets(Some(version));
+    let y = h.config("");
+    let (from, to) = (y.find("texts:\n").unwrap(), y.find("state_dir:").unwrap());
+    h.write_config(&format!("{}{}", &y[..from], &y[to..]));
+    h
+}
+
+/// The import is carried out, but the module answers `module.timeout`.
+fn stored_then_timeout(f: &mut Fake, req: &Request) -> Option<Response> {
+    let _ = f.handle(req);
+    Some(error_response(504, "module.timeout", json!({})))
+}
+
+/// From `dms` 0.7 on the same content is stored as often as it is sent: the tool must find what an
+/// earlier request left in the target by itself.
+#[test]
+fn no_second_document_after_a_lost_answer() {
+    for version in ["0.6.0", "0.7.0"] {
+        // the answer is lost and the ticket expires before the next run
+        let h = without_texts(version);
+        let a = pdf("a");
+        h.file("a.pdf", &a);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::ForwardThenPanic]));
+        h.apply_crash();
+        assert_eq!(h.mock.created_docs().len(), 1);
+        h.advance(25 * 3600);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock.clear_log();
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert_eq!(h.mock.created_docs().len(), 1, "{version}");
+        assert!(h.imports().is_empty() && h.mock.count("POST", "/upload/") == 0, "{version}: nothing is sent");
+        let e = h.entry(&a);
+        assert_eq!(e.import_result.as_deref(), Some("existing"));
+        assert_eq!(e.object_id, Some(h.mock.created_docs()[0].clone()));
+        assert_eq!(e.text_result.as_deref(), Some("none:missing"), "the document may be ours: the text step ran");
+
+        // a timeout after the document was stored, then --retry-rejected
+        let h = without_texts(version);
+        h.file("a.pdf", &a);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        let timeout = Action::Respond(error_response(504, "module.timeout", json!({})));
+        h.mock.rule(Rule::new(
+            "POST",
+            "/v1/modules/dms/ops/import",
+            vec![Action::Hook(stored_then_timeout), timeout],
+        ));
+        assert_eq!(h.apply(), 1, "{}", h.err.text());
+        assert_eq!(h.entry(&a).error_id.as_deref(), Some("module.timeout"));
+        h.advance(60);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock.clear_log();
+        assert_eq!(
+            h.apply_with(ApplyOpts {
+                retry_rejected: true,
+                ..Default::default()
+            }),
+            0,
+            "{}",
+            h.err.text()
+        );
+        assert_eq!(h.mock.created_docs().len(), 1, "{version}");
+        assert!(h.imports().is_empty());
+        let e = h.entry(&a);
+        assert_eq!((e.import_result.as_deref(), e.text_result.as_deref()), (Some("existing"), Some("none:missing")));
+    }
+}
+
+const MEANWHILE: &str = "00000000-0000-4000-9000-00000000000c";
+
+/// Another client files the content of this upload into the same room.
+fn filed_meanwhile(f: &mut Fake, req: &Request) -> Option<Response> {
+    let content = json!({"sha256": sha(&req.body), "size": req.body.len(), "mediaType": "application/pdf", "filename": "x.pdf"});
+    let o = object_view(MEANWHILE, ROOM, "dms:Document", "x", json!({"title": "x"}), content, json!([]));
+    f.objects.insert(MEANWHILE.into(), o);
+    None
+}
+
+/// `dms` 0.7 stores a content the channel holds already and names the other document.
+#[test]
+fn the_same_content_stored_again_is_booked_as_created() {
+    let h = without_texts("0.7.0");
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    // somebody else files it after the snapshot of the run
+    h.mock.rule(Rule::new("POST", "/upload/", vec![Action::Hook(filed_meanwhile)]));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    let e = h.entry(&a);
+    assert_eq!(e.import_result.as_deref(), Some("duplicate_elsewhere"));
+    assert_ne!(e.object_id.as_deref(), Some(MEANWHILE));
 }
 
 fn releases(h: &H) -> Vec<Value> {

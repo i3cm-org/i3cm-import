@@ -211,8 +211,8 @@ UTF-8), stored in the state at the first request and reused for every repeat.
 | Answer | Result |
 |---|---|
 | `{id}` | `created` |
-| `{id, duplicateOf}` (not null) | `duplicate_elsewhere` (created; same content elsewhere in the tenant) |
-| `dms.duplicate` | `existing`; `params.existing` names the document, else the snapshot is drawn again |
+| `{id, duplicateOf}` (not null) | `duplicate_elsewhere` (created; same content elsewhere in the tenant, from `dms` 0.7 on perhaps in the same channel) |
+| `dms.duplicate` (up to `dms` 0.6) | `existing`; `params.existing` names the document, else the snapshot is drawn again |
 | `integrity.not_unique` | `existing` (two imports of the same content at once) |
 | `upload.not_found`, `upload.expired`, `upload.consumed`, `ticket.invalid` | the upload is gone: look in a fresh snapshot, else upload once more, else reject |
 | `dms.bad_source`, `dms.bad_channel`, `dms.channel_retired` | stop (exit 3) |
