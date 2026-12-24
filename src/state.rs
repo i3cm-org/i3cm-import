@@ -76,7 +76,7 @@ pub struct Entry {
     pub frozen: Option<bool>,
     /// `waiting` of the `mail:import` answer (`tnef`, `folder`), when the mail was not frozen.
     pub waiting: Option<String>,
-    /// When a `dms:import` of this content was first sent without a refusal so far: unlike
+    /// When a `dms:import` of this content was first sent whose outcome may be unknown: unlike
     /// `import_sent_at` it outlives the upload. A document in the target may then be ours.
     pub first_sent_at: Option<String>,
 }

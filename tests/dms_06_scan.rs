@@ -363,6 +363,30 @@ fn the_text_goes_to_our_own_document_only() {
     assert!(h.renders().is_empty());
 }
 
+/// The operator moved the document back and sends the entry again: it is ours and gets its text.
+#[test]
+fn a_document_moved_back_gets_its_text() {
+    let h = channel_kernel();
+    let b = pdf("b");
+    h.file_with_text("b.pdf", &b, "# B\n\nText.\n");
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let mut e = h.entry(&b);
+    e.import_result = Some("rejected".into());
+    e.error_id = Some("import.maybe_stored".into());
+    e.first_sent_at = Some("2026-01-30T10:00:00Z".into());
+    h.state().put(&e).unwrap();
+    file_meanwhile(&mut h.mock.fake.borrow_mut(), &b);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let retry = ApplyOpts {
+        retry_rejected: true,
+        ..Default::default()
+    };
+    assert_eq!(h.apply_with(retry), 0, "{}", h.err.text());
+    let e = h.entry(&b);
+    assert_eq!((e.import_result.as_deref(), e.text_result.as_deref()), (Some("existing"), Some("ok")));
+    assert!(h.imports().is_empty());
+}
+
 /// Another client files the content of `b.pdf`; this import is answered as a duplicate without an id.
 fn b_filed_meanwhile(f: &mut Fake, _req: &Request) -> Option<Response> {
     file_meanwhile(f, &pdf("b"));
@@ -383,6 +407,82 @@ fn a_refused_import_is_not_remembered_as_sent() {
         let e = h.entry(&a);
         assert_eq!((e.import_result.as_deref(), e.first_sent_at), (Some("rejected"), None), "{id}");
     }
+}
+
+/// Runs `apply` against an import that is refused and then files the same content for another client:
+/// its document gets no text of ours.
+#[test]
+fn a_refusal_before_a_stop_makes_no_document_ours() {
+    // the second upload does not fit the bound of the run; a paused channel stops it at once
+    for (status, id, max_files, code) in [(409, "ticket.invalid", Some(1), 0), (409, "dms.channel_paused", None, 3)] {
+        let h = channel_kernel();
+        let b = pdf("b");
+        h.file_with_text("b.pdf", &b, "# B\n\nText.\n");
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        import_answer(&h, status, id);
+        let opts = ApplyOpts {
+            max_files,
+            ..Default::default()
+        };
+        assert_eq!(h.apply_with(opts), code, "{id}: {}", h.err.text());
+        assert_eq!(h.imports().len(), 1);
+        assert_eq!(h.entry(&b).first_sent_at, None, "{id}");
+        file_meanwhile(&mut h.mock.fake.borrow_mut(), &b);
+        h.advance(25 * 3600);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert!(h.renders().is_empty(), "{id}");
+        assert_eq!(h.mock.created_docs().len(), 0);
+    }
+}
+
+/// A repeat that is refused says nothing about the first request of an earlier run.
+#[test]
+fn a_refused_repeat_keeps_what_was_sent_before() {
+    for (status, id, n) in [(404, "rights.denied", 1), (409, "ticket.invalid", 2)] {
+        let h = without_texts("0.7.0");
+        let a = pdf("a");
+        h.file("a.pdf", &a);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        // sent, no answer, nothing stored
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Panic]));
+        h.apply_crash();
+        let first = h.entry(&a).first_sent_at;
+        assert!(first.is_some());
+        let no = Action::Respond(error_response(status, id, json!({})));
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![no; n]));
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 1, "{}", h.err.text());
+        let e = h.entry(&a);
+        assert_eq!((e.import_result.as_deref(), e.first_sent_at), (Some("rejected"), first), "{id}");
+    }
+}
+
+/// Rejected with `module.timeout` by an earlier version: the error id is the only sign that it was
+/// sent, and it must outlast a retry that stops.
+#[test]
+fn an_old_timeout_is_remembered_over_a_stopped_retry() {
+    let h = without_texts("0.7.0");
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let mut e = h.entry(&a);
+    e.import_result = Some("rejected".into());
+    e.error_id = Some("module.timeout".into());
+    h.state().put(&e).unwrap();
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.rule(Rule::new(
+        "POST",
+        "/upload/",
+        vec![Action::Respond(error_response(401, "auth.expired", json!({})))],
+    ));
+    let retry = ApplyOpts {
+        retry_rejected: true,
+        ..Default::default()
+    };
+    assert_eq!(h.apply_with(retry), 3, "{}", h.err.text());
+    let e = h.entry(&a);
+    assert!(e.error_id.is_none() && e.first_sent_at.is_some());
 }
 
 #[test]

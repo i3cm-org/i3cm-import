@@ -102,7 +102,7 @@ pub(crate) struct Remote {
     /// The target is an inbound channel (`dms` 0.6): `dms:import` names it `channel`, else `source`.
     pub channel: bool,
     /// `dms:import` stores a content the target holds already once more (`dms` 0.7) instead of refusing
-    /// it with `dms.duplicate`; also assumed when the module names no usable version.
+    /// it with `dms.duplicate`; also assumed on the ticket path when the module names no usable version.
     pub stores_again: bool,
     /// The form of `dms:render` for the text step; `None` when no text source is configured.
     pub render_form: Option<Form>,

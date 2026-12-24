@@ -21,11 +21,11 @@ was uploaded again when the state did not know it.
 
 1. Before an upload the content is looked up in the snapshot of the run, whatever the version of `dms`. If
    it lies in the source room, nothing is sent; the entry is booked as `existing`.
-2. The state keeps `first_sent_at` from the first import request until a refusal, also when the upload
-   expires. The text step runs for a document found this way only when it is set; otherwise the text
+2. The state keeps `first_sent_at` from the first import request on, also when the upload expires. A refusal
+   clears it, unless an earlier run had sent the file and got no answer. The text step runs for a document found this way only when it is set; otherwise the text
    result is `skipped:not_ours`, as before.
 3. When it is set and the content lies in another room only, the document may be ours, moved since, or
-   another one. From `dms` 0.7 on (and when the module names no version) the entry is then rejected with `import.maybe_stored` instead of being
+   another one. From `dms` 0.7 on (and when the module names no version on the ticket path) the entry is then rejected with `import.maybe_stored` instead of being
    sent; `--retry-rejected` sends it.
 4. `module.timeout` on `dms:import` leaves the entry open with its ticket and key instead of rejecting it.
    The next run asks under the same key. Ten in a row end the run like ten rejections.

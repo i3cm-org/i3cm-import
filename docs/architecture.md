@@ -161,7 +161,7 @@ stateDiagram-v2
 | `upload_id` | as soon as the kernel names a multipart upload or session; again with the final handle |
 | `uploaded_at`, stage `uploaded` | after the upload completed |
 | `import_sent_at`, `filename` | before `dms:import` is sent; repeats send the same file name, so the body under the same key stays the same |
-| `first_sent_at` | with the first `dms:import` of the content; kept when the upload expires, cleared when the module refuses the import |
+| `first_sent_at` | with the first `dms:import` of the content; kept when the upload expires, cleared when the module refuses the import, unless an earlier run got no answer to one |
 | `object_id`, `import_result`, `done_at`, stage `imported` | after the answer of `dms:import` |
 | `text_result`, stage `text` | after the text step |
 | `error_id`, `http_status`, `detail` | after a rejection or an entry left open; `detail` is the kernel's full answer and is kept in the state only |

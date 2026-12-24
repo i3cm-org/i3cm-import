@@ -214,17 +214,18 @@ impl Run<'_> {
             Some(e) => e,
             None => return Ok(()),
         };
-        // the operator decided to send it although it may be stored: from here on it is a new file, also
-        // for the next run should this one stop before the import
-        if self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED) {
-            e.first_sent_at = None;
-        }
+        // the operator decided to send it although it may be stored
+        let send_anyway = self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED);
         // whether a request of an earlier run may have made a document found in the target (states
         // from before `first_sent_at` show it by the error only)
         let sent_before = e.first_sent_at.is_some() || e.error_id.as_deref() == Some("module.timeout");
         match &it.status {
             Status::New { .. } => {}
             Status::Rejected if self.opts.retry_rejected => {
+                // the error id is about to go: what it says is kept
+                if sent_before && e.first_sent_at.is_none() {
+                    e.first_sent_at = Some(self.now());
+                }
                 e.import_result = None;
                 e.error_id = None;
                 e.http_status = None;
@@ -263,14 +264,21 @@ impl Run<'_> {
                 }
                 // sent before, and a document with this content lies in another room: ours, moved
                 // since, or another one. It cannot be told apart, so the operator decides.
-                "seen" if sent_before && self.remote.stores_again && self.scan.snapshot.elsewhere.contains(&sha) => {
+                "seen" if sent_before && !send_anyway && self.remote.stores_again && self.scan.snapshot.elsewhere.contains(&sha) => {
                     return self.core.book_rejected(&mut e, &ApiError::local(MAYBE_STORED));
                 }
-                "seen" => match self.core.upload(&mut e, &found.abs, size, &found.media_type, &mut reuploads)? {
-                    Uploaded::Now => uploaded_now = true,
-                    Uploaded::Again => {}
-                    Uploaded::Booked => return Ok(()),
-                },
+                "seen" => {
+                    if send_anyway {
+                        // from here on it is a new file, also for the next run should this one stop
+                        // before the import
+                        e.first_sent_at = None;
+                    }
+                    match self.core.upload(&mut e, &found.abs, size, &found.media_type, &mut reuploads)? {
+                        Uploaded::Now => uploaded_now = true,
+                        Uploaded::Again => {}
+                        Uploaded::Booked => return Ok(()),
+                    }
+                }
                 "uploaded" => {
                     if !uploaded_now && !self.core.upload_usable(&mut e)? {
                         self.core.discard(&mut e, "stale")?;
@@ -343,13 +351,13 @@ impl Run<'_> {
                             if let Some(id) = self.repull(&sha)? {
                                 return self.existing(&mut e, Some(id), sent_before);
                             }
+                            if !sent_before {
+                                e.first_sent_at = None;
+                            }
                             if reuploads == 0 {
                                 reuploads += 1;
                                 self.core.discard(&mut e, "gone")?;
                                 continue;
-                            }
-                            if !sent_before {
-                                e.first_sent_at = None;
                             }
                             return self.core.reject(&mut e, &err);
                         }
@@ -360,17 +368,18 @@ impl Run<'_> {
                             return self.core.unanswered();
                         }
                         Err(err) => {
+                            // refused: this request stored nothing; an earlier one may have
+                            let refused = matches!(err.class(), Class::Halt | Class::Rejected) && err.status.is_some_and(|s| (400..500).contains(&s));
+                            if refused && !sent_before {
+                                e.first_sent_at = None;
+                                self.save(&mut e)?;
+                            }
                             if let Some(s) = Core::fatal(&err) {
                                 return Err(s);
                             }
                             return match err.class() {
                                 Class::InProgress | Class::KeyConflict => self.core.open(&mut e, &err),
-                                _ => {
-                                    // refused: neither this request nor an earlier one under its key
-                                    // stored anything
-                                    e.first_sent_at = None;
-                                    self.core.reject(&mut e, &err)
-                                }
+                                _ => self.core.reject(&mut e, &err),
                             };
                         }
                     }
