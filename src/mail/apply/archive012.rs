@@ -77,6 +77,8 @@ pub(super) struct Arc012 {
     /// Archive entries booked beside the import of their mail in this run (`mail` 0.16): the archive
     /// step after the import leaves them.
     pub(super) handled: HashSet<String>,
+    /// Archive entries whose ticket went along with an import of this run (`mail` 0.16).
+    pub(super) sent: HashSet<String>,
 }
 
 impl Arc012 {

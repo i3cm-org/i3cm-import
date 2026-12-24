@@ -14,13 +14,16 @@ use crate::common::hash_cached;
 use crate::engine::{Core, Uploaded};
 use crate::mail::Item;
 use crate::state::Entry;
+use crate::upload::Discard;
 
 /// Whether an answer of `mail:import` may refuse the archive PDF that went along, not the mail:
 /// the mail is imported without it then. `module.timeout` is one of them: checking the PDF counts
-/// against the time limit of the call, and nothing partial remains.
+/// against the time limit of the call. The call may have run through all the same; then the mail is
+/// found by its own ticket or content, and the archive PDF in the archive step.
 pub(super) fn may_refuse_pdf(err: &ApiError) -> bool {
     err.is("mail.not_a_pdf")
         || err.is("mail.content_changed")
+        || err.is("mail.bad_archive_ref")
         || err.is("module.timeout")
         || (err.is("mail.bad_params") && err.param("param").is_some_and(|p| p == "ticket" || p.starts_with("archivePdf")))
 }
@@ -103,6 +106,31 @@ impl Run<'_> {
         arc.log("INFO", "archived", e, None);
         self.ar.stored += 1;
         Ok(())
+    }
+
+    /// The mail has an archive PDF. It is this tool's own when the ticket went along with an import of
+    /// this run and is used up (the answer was lost, or did not name the archive PDF).
+    fn copy_found(&mut self, e: &mut Entry) -> Result<(), Stop> {
+        if self.a12.sent.contains(&e.key)
+            && let Some(ticket) = e.upload_id.clone()
+        {
+            let arc = self.arc.as_mut().expect("archive core");
+            match arc.up.discard(&ticket) {
+                Ok(Discard::Gone) => {
+                    self.a12.unreadable_row = 0;
+                    self.pdf_stored(e, None)?;
+                    self.ar.with_import += 1;
+                    return Ok(());
+                }
+                Ok(Discard::Deleted) => {
+                    arc.t.uploads_deleted += 1;
+                    e.upload_id = None;
+                }
+                // tried again and booked with the entry
+                Ok(Discard::Unsupported) | Err(_) => {}
+            }
+        }
+        self.arc_existing_012(e, false)
     }
 
     /// Whether the mail has an archive PDF with its content; an open one (`state` `open`, the work
@@ -190,7 +218,7 @@ impl Run<'_> {
         }
         let content_sha = match self.a12.seen.get(&mail_id).cloned() {
             Some(Seen::Ready(c)) => c,
-            Some(Seen::HasPdf) => return self.arc_existing_012(&mut e, false),
+            Some(Seen::HasPdf) => return self.copy_found(&mut e),
             Some(Seen::Malformed) => {
                 self.arc_stopped = Some("response.malformed".to_string());
                 return Ok(());
@@ -198,7 +226,7 @@ impl Run<'_> {
             _ => return self.pass_over(Some(&mut e), "unreadable"),
         };
         match self.has_copy(&mail_id)? {
-            Some(true) => return self.arc_existing_012(&mut e, false),
+            Some(true) => return self.copy_found(&mut e),
             Some(false) => {}
             None => return self.pass_over(Some(&mut e), "task_unreadable"),
         }

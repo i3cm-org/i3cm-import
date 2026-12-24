@@ -356,8 +356,8 @@ pub const CODES: &[Code] = &[
     Code {
         id: "archive.task_unreadable",
         severity: Warning,
-        explanation: "Three times in a row the archive task of a frozen mail could not be read: the archive step ends for this run (the run goes on and ends with exit code 1).",
-        remedy: "Have mail:archiverRead assigned to the account on the room mail, then run --archive-only again.",
+        explanation: "Three times in a row the archive task of a frozen mail (from mail 0.16 on: the archive PDFs of a mail) could not be read: the archive step ends for this run (the run goes on and ends with exit code 1).",
+        remedy: "Have mail:archiverRead assigned to the account on the room mail (from mail 0.16 on: mail:importer in the room of the mailbox), then run --archive-only again.",
     },
     Code {
         id: "archive.worker_race",

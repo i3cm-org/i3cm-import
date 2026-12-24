@@ -24,7 +24,9 @@ for a mail already stored with `mail:attachArchivePdf`, which needs only the rig
 3. An archive PDF never keeps a mail out. When the module refuses it (`mail.not_a_pdf`,
    `mail.content_changed`, `mail.bad_params` for it) or the call ends with `module.timeout`, the mail is
    imported without it. A refused PDF is booked as rejected; after a timeout, or when one of the two
-   uploads was gone, the archive step hands the PDF over with `attachArchivePdf`.
+   uploads was gone, the archive step hands the PDF over with `attachArchivePdf`. A call that timed out
+   may have run through: then the mail is found in the target, and a used ticket shows that the archive
+   PDF at the mail is the tool's own.
 4. Mails stored earlier get their archive PDF with `--archive-only` through `attachArchivePdf`, open or
    frozen, in every folder. The rules on variants, on the bound of the first run, and that an archive
    PDF in the target is never replaced stay.

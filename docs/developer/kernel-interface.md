@@ -249,14 +249,15 @@ which is an allowed value). Before: `GET /v1/objects/{mailbox}` for every mailbo
 
 From `mail` 0.16 on (told by the operation `attachArchivePdf`), with `source.archive_pdf`, the body also
 holds `"archivePdf": {"ticket": "<ticket of the PDF>", "sha256": "<sha256 of the PDF>"}`, and the
-idempotency key has `|pdf:<ticket>` in its variant. The answer names `archivePdf` (the id) and `waiting`
+idempotency key has `|pdf:<ticket>` in its variant. The answer names `archivePdf` (the id; not
+for a mail stored uncut: there the archive step finds the copy at the mail and the ticket used) and `waiting`
 (`cut`, `tnef`, `recheck`, `archive` or null); `frozen` is always false.
 
 | Answer to an import with `archivePdf` | Result |
 |---|---|
-| `mail.not_a_pdf`, `mail.content_changed`, `mail.bad_params` (`param` `ticket` or `archivePdf…`) | the archive PDF is rejected; the mail is imported again without it (another key) |
-| `module.timeout` (after the repeat) | the mail is imported again without it; then `attachArchivePdf` with the same ticket |
-| upload gone | both are uploaded once more; the mail is imported without the archive PDF, then `attachArchivePdf` |
+| `mail.not_a_pdf`, `mail.content_changed`, `mail.bad_archive_ref`, `mail.bad_params` (`param` `ticket` or `archivePdf…`) | the archive PDF is rejected; the mail is imported again without it (another key) |
+| `module.timeout` (after the repeat) | the mail is imported again without it; then `attachArchivePdf` with the same ticket, or `stored` when the first call had run through |
+| upload gone | the mail is uploaded once more and imported without the archive PDF, then `attachArchivePdf`, with a new upload only when its ticket is gone |
 
 ### `mail:attachArchivePdf`
 

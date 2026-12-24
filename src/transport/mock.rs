@@ -1193,6 +1193,10 @@ impl Fake {
                                 "cut": "pending", "warnings": []});
         if self.mail_v016 {
             self.settle_016(&id, brought, &mut answer);
+            // the module stores the archive PDF, but its answer does not name it here
+            if let Some(o) = answer.as_object_mut() {
+                o.remove("archivePdf");
+            }
         }
         json_response(200, answer)
     }

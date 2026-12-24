@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use common::mail::*;
 use common::{err, sha};
 use i3cm_import::mail::{ApplyOpts, CheckOpts, Command};
-use i3cm_import::transport::mock::{Action, Logged, Rule, error_response};
+use i3cm_import::transport::mock::{Action, Fake, Logged, Rule, error_response};
+use i3cm_import::transport::{Request, Response};
 use serde_json::{Value, json};
 
 const IMPORT: &str = "/v1/modules/mail/ops/import";
@@ -198,7 +199,7 @@ fn an_import_whose_answer_was_lost_is_repeated_unchanged() {
 }
 
 #[test]
-fn a_lost_ticket_uploads_both_again_and_attaches_the_pdf() {
+fn a_lost_ticket_sends_the_mail_alone_and_attaches_the_pdf() {
     let h = k016();
     let (a, _) = mail_with_pdf(&h, "g1");
     h.mock.rule(Rule::new("POST", IMPORT, vec![Action::Respond(err(409, "ticket.invalid"))]));
@@ -206,7 +207,38 @@ fn a_lost_ticket_uploads_both_again_and_attaches_the_pdf() {
     let b = h.imports();
     assert_eq!(b.len(), 2);
     assert!(b[1].get("archivePdf").is_none(), "the archive PDF cannot keep the mail out");
-    assert_eq!((pdf_uploads(&h), calls(&h, ATTACH).len()), (2, 1));
+    // the ticket of the archive PDF still works; the mail's own was not used either and is released
+    assert_eq!((pdf_uploads(&h), calls(&h, ATTACH).len(), released(&h)), (1, 1, 1));
+    assert_eq!(arc_entry(&h, &a).unwrap().import_result.as_deref(), Some("stored"));
+
+    // it was the ticket of the archive PDF: found out when it is handed over
+    let h = k016();
+    let (a, _) = mail_with_pdf(&h, "g2");
+    h.mock.rule(Rule::new("POST", IMPORT, vec![Action::Respond(err(409, "ticket.invalid"))]));
+    h.mock.rule(Rule::new("POST", ATTACH, vec![Action::Respond(err(409, "ticket.invalid"))]));
+    assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
+    assert_eq!((pdf_uploads(&h), calls(&h, ATTACH).len()), (2, 2));
+    assert_eq!(arc_entry(&h, &a).unwrap().import_result.as_deref(), Some("stored"));
+}
+
+fn stored_then_timeout(f: &mut Fake, req: &Request) -> Option<Response> {
+    let _ = f.handle(req);
+    Some(err(504, "module.timeout"))
+}
+
+/// The import ran through although it answered `module.timeout` twice: the mail is found, and its
+/// archive PDF is counted as stored by this run.
+#[test]
+fn a_timeout_after_the_store_loses_and_doubles_nothing() {
+    let h = k016();
+    let (a, _) = mail_with_pdf(&h, "t2");
+    let timeout = Action::Respond(err(504, "module.timeout"));
+    h.mock.rule(Rule::new("POST", IMPORT, vec![Action::Hook(stored_then_timeout), timeout]));
+    assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
+    assert_eq!(h.mock.created_mails().len(), 1);
+    assert_eq!((pdf_uploads(&h), calls(&h, ATTACH).len()), (1, 0));
+    let r = results(&h);
+    assert_eq!((r["archive"]["stored"].clone(), r["archive"]["existing"].clone()), (json!(1), json!(0)));
     assert_eq!(arc_entry(&h, &a).unwrap().import_result.as_deref(), Some("stored"));
 }
 
@@ -348,7 +380,9 @@ fn an_uncut_mail_takes_its_pdf_too() {
     assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
     let r = results(&h);
     assert_eq!((r["uncut"].clone(), r["waiting"]["cut"].clone()), (json!(1), json!(1)));
-    assert_eq!(r["archive"]["with_import"], 1);
+    // the answer does not name the archive PDF; it is found at the mail, and its ticket is used up
+    assert_eq!((r["archive"]["stored"].clone(), r["archive"]["with_import"].clone()), (json!(1), json!(1)));
+    assert!(calls(&h, ATTACH).is_empty());
 }
 
 #[test]

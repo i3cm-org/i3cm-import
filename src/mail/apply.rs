@@ -477,6 +477,7 @@ impl Run<'_> {
         let mut reuploads = 0;
         // an archive PDF goes along in the same call (`mail` 0.16)
         let mut with_pdf = true;
+        let mut pdf: Option<Entry> = None;
         loop {
             // also after a discarded upload; only a request an earlier run sent is repeated as it was
             if leave_out && (e.stage == "seen" || (e.stage == "uploaded" && e.import_sent_at.is_none())) {
@@ -486,14 +487,21 @@ impl Run<'_> {
                 "seen" => match self.core.upload(&mut e, &it.dir.original, it.size, RFC822, &mut reuploads)? {
                     Uploaded::Now => uploaded_now = true,
                     Uploaded::Again => {}
-                    Uploaded::Booked => return Ok(()),
+                    Uploaded::Booked => {
+                        if let Some(p) = pdf.as_mut().filter(|p| p.stage == "uploaded") {
+                            self.arc.as_mut().expect("archive core").discard(p, "mail_not_imported")?;
+                        }
+                        return Ok(());
+                    }
                 },
                 "uploaded" => {
                     if !uploaded_now && !self.core.upload_usable(&mut e)? {
                         self.core.discard(&mut e, "stale")?;
                         continue;
                     }
-                    let mut pdf = if with_pdf { self.pdf_for_import(it, &key)? } else { None };
+                    if with_pdf {
+                        pdf = self.pdf_for_import(it, &key)?;
+                    }
                     if e.import_sent_at.is_none() {
                         e.import_sent_at = Some(self.core.now());
                     }
@@ -508,17 +516,17 @@ impl Run<'_> {
                         },
                         None => None,
                     };
-                    let next = self.import(it, &mut e, &filename, large.as_ref(), pdf.as_mut(), undated);
+                    let next = self.import(it, &mut e, &filename, large.as_ref(), pdf.as_mut().filter(|_| with_pdf), undated);
                     if let Some(p) = pdf.as_mut().filter(|p| p.stage == "uploaded") {
-                        // one of the two uploads is gone: both go up again, the archive PDF after
-                        // the import, so that it cannot keep the mail out
+                        // one of the two uploads is gone: the mail goes up again and in alone, so
+                        // that the archive PDF cannot keep it out; the archive step finds out
+                        // whether the PDF was stored or its ticket still works
                         let gone = matches!(next, Ok(Next::Gone));
                         with_pdf &= !gone;
                         // a mail refused for good leaves its archive PDF without a use; an open one
                         // keeps it, and one stored without it gets it in the archive step
-                        if gone || (e.stage != "imported" && e.upload_id.is_none()) {
-                            let reason = if gone { "gone" } else { "mail_not_imported" };
-                            let dropped = self.arc.as_mut().expect("archive core").discard(p, reason);
+                        if !gone && e.stage != "imported" && e.upload_id.is_none() {
+                            let dropped = self.arc.as_mut().expect("archive core").discard(p, "mail_not_imported");
                             if next.is_ok() {
                                 dropped?;
                             }
@@ -703,6 +711,9 @@ impl Run<'_> {
         let sha = it.sha.as_deref().unwrap_or_default();
         let cfg = &self.local.cfg;
         let mut send_pdf = pdf.as_deref().and_then(|p| Some((p.upload_id.clone()?, p.sha256.clone())));
+        if let Some(p) = pdf.as_deref().filter(|_| send_pdf.is_some()) {
+            self.a12.sent.insert(p.key.clone());
+        }
         let handle = e.upload_id.clone().unwrap_or_default();
         let mut variant = if undated && cfg.source.no_date == NoDate::Mtime { "mtime" } else { "" };
         loop {
@@ -804,7 +815,8 @@ impl Run<'_> {
                     }
                     return Ok(Next::Done);
                 }
-                // nothing was stored: the mail goes in without its archive PDF
+                // the mail goes in without its archive PDF. After a timeout both may be stored: then
+                // the ticket of the mail is used up, and the mail is found in the target
                 Err(err) if send_pdf.is_some() && archive016::may_refuse_pdf(&err) => {
                     send_pdf = None;
                     // after a timeout the ticket is kept for the archive step
@@ -853,8 +865,9 @@ impl Run<'_> {
                     return Err(Stop::Fail(crate::common::stop(&err)));
                 }
                 Err(err) if err.class() == Class::UploadGone => {
-                    if err.is("ticket.invalid") {
-                        // used or expired: nothing is left to expire, so it is no orphan
+                    if err.is("ticket.invalid") && send_pdf.is_none() {
+                        // used or expired: nothing is left to expire, so it is no orphan. With an
+                        // archive PDF in the call it may be the other ticket: this one is released
                         e.upload_id = None;
                     }
                     e.error_id = Some(err.code());
