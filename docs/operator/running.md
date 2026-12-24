@@ -85,9 +85,12 @@ changed; one with no part to cut or whose `stripped` copy would still be over 16
 with `mail.too_large`, one with more than 100 parts to cut with `mail.too_many_parts`. These
 rejections do not count in the row of ten; they are tried again with `--retry-rejected` or
 `--pending`. After the import the tool discards the `stripped` upload, and the part uploads too when
-the import did not succeed (where the kernel allows it; unused tickets are released from kernel 0.12.7 on, else they expire by themselves). The
-`stripped` copy and the parts count in `results.bytes_uploaded` but not in `--max-bytes` or the
-bound on open uploads. A large mail is held in memory while it is sent: plan for up to twice the
+the import did not succeed (where the kernel allows it; unused tickets are released from kernel 0.12.7
+on). What cannot be discarded is an orphan with its size and counts for 24 hours in
+`limits.max_staged_bytes` (ticket path) or `limits.max_open_uploads` (kernel 0.11): on an older kernel
+a run with many large mails can therefore stop earlier with `apply.open_uploads`; go on when the
+orphans have expired. The `stripped` copy and the parts count in `results.bytes_uploaded` but not in
+`--max-bytes`, and the bound on open uploads is not checked before they go up. A large mail is held in memory while it is sent: plan for up to twice the
 size of the largest original. `results.large` counts the large mails imported in a run. To bring
 mails left out earlier: set the key and run `mail simulate`; the mails it now takes count as `new`
 (no longer as pending), and a plain `mail apply` imports them. To work on them alone, pass the

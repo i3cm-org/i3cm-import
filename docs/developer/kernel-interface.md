@@ -171,8 +171,8 @@ cannot be queried (`state` is always "unknown").
 
 Sent for a ticket (`tk_…`) that will not be used, with `{"ticket": "<tk_…>"}`, without an idempotency
 key (kernel 0.12.7 and later). `released: true` counts as `uploads_deleted`; `released: false` (used,
-released or expired) counts nothing. 404 `request.unknown_path` means the kernel has no such route: it
-is not asked again in this run. Then, and after any other refusal, the ticket is an orphan that expires
+released or expired) counts nothing. 404 `request.unknown_path`, a 404 without an error id, or 405 mean the
+kernel has no such route: it is not asked again in this run. Then, and after any other refusal, the ticket is an orphan that expires
 by itself. 401 and the other codes of the class Halt stop the run. Upload sessions are not released. The `stripped` copy and the
 parts of a large mail are released only after a final answer of `mail:import`; without one (a stop,
 `idempotency.in_progress`) the order may still take them, and they are orphans.
