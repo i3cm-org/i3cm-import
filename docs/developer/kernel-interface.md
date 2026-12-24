@@ -164,7 +164,7 @@ than `maxSize` is rejected locally as `upload.too_large` before any byte is sent
 | `POST /upload/{tenant}/sessions/{id}/complete` | `{"parts", "sha256", "mediaType"}` | `ticket`, `sha256` |
 
 A `sha256` in the answer that differs from the walk's hash means the file changed
-(`skipped:changed`; the ticket expires by itself). There is no idempotency key on this path; tickets
+(`skipped:changed`; the ticket is released, see below). There is no idempotency key on this path; tickets
 cannot be queried (`state` is always "unknown").
 
 ### `POST /v1/tickets/release` (bearer token)
@@ -173,7 +173,9 @@ Sent for a ticket (`tk_…`) that will not be used, with `{"ticket": "<tk_…>"}
 key (kernel 0.12.7 and later). `released: true` counts as `uploads_deleted`; `released: false` (used,
 released or expired) counts nothing. 404 `request.unknown_path` means the kernel has no such route: it
 is not asked again in this run. Then, and after any other refusal, the ticket is an orphan that expires
-by itself. 401 and the other codes of the class Halt stop the run. Upload sessions are not released.
+by itself. 401 and the other codes of the class Halt stop the run. Upload sessions are not released. The `stripped` copy and the
+parts of a large mail are released only after a final answer of `mail:import`; without one (a stop,
+`idempotency.in_progress`) the order may still take them, and they are orphans.
 
 Handled error ids: `upload.token_expired` (one new token), `upload.too_many` (one new token, then
 repeated like a busy code), `upload.bad_token` and `upload.wrong_tenant` (stop, exit 3),

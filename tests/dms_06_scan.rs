@@ -94,13 +94,19 @@ fn a_closed_or_foreign_channel_stops_before_anything_is_written() {
         assert!(h.err.text().contains(code), "{}", h.err.text());
         assert!(h.no_writes());
     }
-    // a failing channel takes documents as usual
-    let h = channel_kernel();
-    h.mock.source_attr("state", json!("failing"));
-    h.file("a.pdf", &pdf("a"));
-    assert_eq!(h.simulate(), 0);
-    assert_eq!(h.apply(), 0);
-    assert_eq!(h.imports().len(), 1);
+    // a failing channel takes documents as usual; an empty list of types is none
+    for (name, v) in [
+        ("state", json!("failing")),
+        ("ingestTypes", json!([])),
+        ("ingestTypes", json!(["x:Note", "dms:Document"])),
+    ] {
+        let h = channel_kernel();
+        h.mock.source_attr(name, v);
+        h.file("a.pdf", &pdf("a"));
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 0);
+        assert_eq!(h.imports().len(), 1);
+    }
 }
 
 #[test]
@@ -215,4 +221,69 @@ fn a_refused_release_leaves_an_orphan_and_a_used_ticket_none() {
         assert_eq!(h.state().orphans().unwrap().len(), orphans);
         assert_eq!(h.latest("scan-apply")["results"]["uploads_deleted"], 0);
     }
+}
+
+/// The target of an older kernel names the hash only in the attribute.
+#[test]
+fn the_attribute_is_the_fallback() {
+    let h = H::new();
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    let id = "00000000-0000-4000-9000-00000000000a";
+    h.mock.add_doc(id, Some(ROOM), &sha(&a), false, false);
+    h.mock.fake.borrow_mut().objects.get_mut(id).unwrap()["content"] = Value::Null;
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    assert_eq!(h.latest("scan-simulate")["counts"]["duplicate_target"], 1);
+    // neither of them: an error of the report
+    h.mock.fake.borrow_mut().objects.get_mut(id).unwrap()["parts"][0]["attributes"] = json!({});
+    assert_eq!(h.simulate(), 1);
+    assert!(h.latest("scan-simulate").to_string().contains("snapshot.no_hash"));
+}
+
+#[test]
+fn tickets_of_rejected_and_changed_files_are_released() {
+    let h = channel_kernel();
+    h.mock.releases();
+    let (a, b) = (pdf("a"), pdf("b"));
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    import_answer(&h, 422, "dms.no_content");
+    assert_eq!(h.apply(), 1);
+    assert_eq!(h.entry(&a).import_result.as_deref(), Some("rejected"));
+    assert_eq!(releases(&h).len(), 1);
+    assert!(h.mock.fake.borrow().tickets.is_empty());
+
+    h.file("b.pdf", &b);
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    h.mock.rule(Rule::new(
+        "POST",
+        "/upload/t-1?single=1",
+        vec![Action::Respond(json_response(
+            200,
+            json!({"sha256": "0".repeat(64), "size": b.len(), "ticket": "tk_other"}),
+        ))],
+    ));
+    h.apply();
+    assert_eq!(h.entry(&b).import_result.as_deref(), Some("skipped:changed"));
+    assert_eq!(releases(&h).last().unwrap()["ticket"], "tk_other");
+}
+
+/// A crash after the release and before the state is saved: the entry still names the ticket.
+#[test]
+fn a_crash_after_the_release() {
+    let h = channel_kernel();
+    h.mock.releases();
+    let a = pdf("a");
+    h.file("a.pdf", &a);
+    assert_eq!(h.simulate(), 0);
+    import_answer(&h, 422, "dms.no_content");
+    h.mock.rule(Rule::new("POST", "/v1/tickets/release", vec![Action::ForwardThenPanic]));
+    h.apply_crash();
+    assert_eq!(h.entry(&a).stage, "uploaded");
+    // the released ticket is refused, nothing is found in the target: uploaded once more
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&a).import_result.as_deref(), Some("created"));
+    assert_eq!(h.mock.created_docs().len(), 1);
+    assert!(h.state().orphans().unwrap().is_empty());
 }

@@ -389,9 +389,10 @@ module takes it from the headers.
 | `mail.duplicate` | `existing` with the id of the mail; the upload is discarded |
 | `integrity.not_unique` | another import of the same mail won at the same time: with a key the mail is looked up in the mailbox's room and booked `existing` with its id; otherwise (or not found) the upload is discarded and the mail stays open for the next run, which then gets `mail.duplicate`. From `mail` 0.14 (an uncut mail has no key yet): an answer naming `params.existing` is booked `existing` with that id; one without it (the caller may not read that mail) is booked `existing` without an id and counted in `results.existing_unnamed` as well |
 | `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`, **outside the row of ten rejections** (neither counted nor resetting it); `limits.max_no_date` (default 100, `0` none) of them end the run with `apply.no_date_limit` (exit 3). `mtime`: sent once more with the file time of the original as `receivedAt`; when that succeeds only `no_date_mtime` counts; when it fails with another error it is an ordinary rejection, with `mail.no_date` again it counts as under `skip` ([decisions/0032](../decisions/0032-no-date-outside-the-row.md)) |
-| `mail.cannot_freeze` (kernel 0.12) | the account may not freeze in the room of the mailbox; nothing was created: the ticket is counted as an orphan with its size and the run stops (exit 3) |
+| `mail.cannot_freeze` (kernel 0.12) | the account may not freeze in the room of the mailbox; nothing was created: the ticket is released (before kernel 0.12.7 counted as an orphan with its size) and the run stops (exit 3) |
 | `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.bad_params` | rejected |
 | `mail.not_a_mailbox` | the run stops (exit 3) |
+| `dms.channel_paused`, `dms.channel_retired` (`dms` 0.6: the mailbox is a paused or retired channel) | the whole run stops (exit 3), also for the other mailboxes; the entry keeps its ticket and key. Have the mailbox activated, or take its lines out of `map` |
 
 Under kernel 0.12 `mail:import` freezes the mail with its attachments and embedded mails and opens an
 archive task, except in folders named `Trash`, `Junk`, `Drafts` and while an attachment waits for
@@ -472,7 +473,7 @@ the import:
    original's hash. Otherwise `skipped.other_variant` (other bytes) or `skipped.variant_unknown` (no
    `content.sha256`), without an upload; with `source.archive_accept_other_variant: true` the archive
    PDF is taken without `sha256` (`sha_omitted`).
-4. **Task before the upload:** a ticket cannot be deleted, so the tool uploads only for a task it read
+4. **Task before the upload:** kernels before 0.12.7 cannot release a ticket, so the tool uploads only for a task it read
    as `open` (`…/ends/archiveTask`, then the task). A `failed` task → `skipped.task_failed` (only an
    administrator's retry opens it again); no task and an archive copy → `existing`; no task and no
    copy → `skipped.no_task`; task not readable → `skipped.task_unreadable`. Three

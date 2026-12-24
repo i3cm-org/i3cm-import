@@ -2107,6 +2107,77 @@ fn mail_013_still_cuts_a_large_mail() {
     assert!(r["results"]["not_frozen"].get("cut").is_none());
 }
 
+/// A large mail (cut by the tool) on a kernel that releases tickets.
+fn large_013() -> (MH, Vec<u8>) {
+    let h = k012();
+    h.mock.releases();
+    {
+        let mut f = h.mock.fake.borrow_mut();
+        for m in f.modules.as_array_mut().unwrap() {
+            if m["name"] == "mail" {
+                m["version"] = json!("0.13.2");
+            }
+        }
+    }
+    let big = big_eml(5 << 20);
+    h.mail(&h.cur, "alice/INBOX/1", &big, None);
+    config(&h, &line("INBOX", ""), "  max_original_bytes: 4194304\n  max_large_original_bytes: 104857600\n");
+    approved(&h);
+    (h, big)
+}
+
+fn released(h: &MH) -> Vec<String> {
+    h.log()
+        .iter()
+        .filter(|l| l.is("POST", "/v1/tickets/release"))
+        .map(|l| l.json()["ticket"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn uploads_of_a_large_mail_are_released_after_a_final_answer_only() {
+    let handles = |b: &Value| {
+        (
+            b["stripped"].as_str().unwrap().to_string(),
+            b["parts"][0]["upload"].as_str().unwrap().to_string(),
+        )
+    };
+    // created: the parts belong to the mail, the stripped copy was only read
+    let (h, _) = large_013();
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let (stripped, _) = handles(&h.imports()[0]);
+    assert_eq!(released(&h), [stripped]);
+    let r = h.latest("mail-apply");
+    assert_eq!(
+        (r["results"]["uploads_deleted"].clone(), r["results"]["orphan_uploads"].clone()),
+        (json!(1), json!(0))
+    );
+
+    // a duplicate: original, stripped copy and part are not needed
+    let (h, _) = large_013();
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(err(409, "mail.duplicate"))],
+    ));
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let (stripped, part) = handles(&h.imports()[0]);
+    let sent = released(&h);
+    assert_eq!(sent.len(), 3);
+    assert!(sent.contains(&stripped) && sent.contains(&part));
+    assert!(h.state().orphans().unwrap().is_empty());
+
+    // no final answer: the order may still take the tickets, so none is released
+    for (answer, code) in [(err(409, "idempotency.in_progress"), 1), (err(503, "tenant.busy"), 3)] {
+        let (h, big) = large_013();
+        h.mock.rule(Rule::new("POST", "/v1/modules/mail/ops/import", vec![Action::Respond(answer); 12]));
+        assert_eq!(h.apply_n(10), code, "{}", h.err.text());
+        assert!(released(&h).is_empty());
+        assert_eq!(h.state().orphans().unwrap().len(), 2, "stripped copy and part expire by themselves");
+        assert_eq!(h.entry(&big, MB_A).stage, "uploaded");
+    }
+}
+
 #[test]
 fn mail_014_keeps_the_archive_pdf_bound() {
     // `storeArchivePdf` takes at most 16 MiB also from mail 0.14 on: the PDF is still left out

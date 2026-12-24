@@ -9,7 +9,8 @@ Under kernel 0.12 the `mail` module freezes a mail on import and opens an archiv
 archive PDF becomes a frozen object of its own, stored by `mail:storeArchivePdf` only for a frozen
 mail with an open task, and never replaced. An archive worker of the module computes the PDFs that
 nobody carries over. Upload tickets cannot be deleted: every upload that is not consumed binds its
-bytes for a day ([0031](0031-own-bound-on-staged-bytes.md)). Mails imported before the upgrade are
+bytes for a day ([0031](0031-own-bound-on-staged-bytes.md); released from kernel 0.12.7 on,
+[0035](0035-channels-content-hash-and-ticket-release.md)). Mails imported before the upgrade are
 frozen only by a separate step; how and by whom is not settled.
 
 ## Decision

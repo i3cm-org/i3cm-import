@@ -561,7 +561,8 @@ impl Uploader for UploaderV012<'_> {
             Ok(None) => Ok(Discard::Unsupported),
             Err(e) if e.class() == Class::Halt => Err(e),
             Err(e) => {
-                if e.is("request.unknown_path") {
+                // kernels before 0.12.5 answer a path they do not route with a bare 404
+                if e.is("request.unknown_path") || e.status == Some(405) || (e.status == Some(404) && e.error_id.is_none()) {
                     self.no_release.set(true);
                 }
                 Ok(Discard::Unsupported)

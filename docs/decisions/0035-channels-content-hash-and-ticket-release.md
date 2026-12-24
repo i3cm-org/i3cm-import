@@ -36,7 +36,9 @@ before, its bytes counted against the account for a day.
    body differs. An import whose answer was lost before the upgrade is sent under a new key; its used
    ticket is refused (`ticket.invalid`) and the document is found in a fresh snapshot.
 6. An unused ticket is released (`POST /v1/tickets/release`). Without the route (asked once per run) or
-   after a refusal it is an orphan as before. Upload sessions are left to expire.
+   after a refusal it is an orphan as before. Upload sessions are left to expire, and so are
+   the tickets beside a large mail when `mail:import` gave no final answer: its order may still take
+   them.
 
 ## Alternatives considered
 
@@ -47,4 +49,6 @@ before, its bytes counted against the account for a day.
 ## Consequences
 
 One version of the tool serves `dms` 0.4 to 0.6. A report made before the `dms` upgrade does not serve an
-`apply` after it (the versions are compared), so `simulate` runs once more.
+`apply` after it (the versions are compared), so `simulate` runs once more. A document whose content was
+replaced in the target (a redaction) has another hash there: its original file counts as new, for the
+module as well. A paused mailbox stops a whole mail run, not only its own mails.

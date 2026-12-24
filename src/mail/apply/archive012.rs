@@ -213,7 +213,7 @@ impl Run<'_> {
         begin && (self.opts.archive_only || self.created_now(it, mail))
     }
 
-    /// A mail passed over: a ticket it holds is discarded (an orphan with its size), the entry goes
+    /// A mail passed over: a ticket it holds is discarded (released, else an orphan with its size), the entry goes
     /// back to `seen`; not an end state and in no stop rule except `task_unreadable`.
     fn pass_over(&mut self, e: Option<&mut Entry>, why: &str) -> Result<(), Stop> {
         if let Some(e) = e
@@ -447,7 +447,7 @@ impl Run<'_> {
         loop {
             match e.stage.as_str() {
                 "seen" => {
-                    // a ticket cannot be deleted: upload only for a task known as open (read by A5
+                    // not every kernel releases a ticket: upload only for a task known as open (read by A5
                     // above, or opened by this run's import)
                     if !self.a12.task_open.contains(&e.key) {
                         match self.read_task(mail_id)? {

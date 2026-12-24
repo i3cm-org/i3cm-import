@@ -119,19 +119,29 @@ impl<'a> Core<'a> {
         );
     }
 
+    /// Discards an upload that will not be used: deleted or released if possible, else an orphan.
+    pub fn discard_upload(&mut self, handle: &str, size: u64, reason: &str) -> Result<(), Stop> {
+        match self.up.discard(handle) {
+            Ok(Discard::Deleted) => self.t.uploads_deleted += 1,
+            Ok(Discard::Gone) => {}
+            Ok(Discard::Unsupported) => self.orphan(handle, size, reason)?,
+            Err(err) => return Err(Stop::Fail(stop(&err))),
+        }
+        Ok(())
+    }
+
+    /// Records an upload that is left to expire by itself.
+    pub fn orphan(&mut self, handle: &str, size: u64, reason: &str) -> Result<(), Stop> {
+        self.state.add_orphan(handle, &self.now(), reason, size)?;
+        self.t.orphan_uploads += 1;
+        Ok(())
+    }
+
     /// Discards the entry's upload: delete if possible, else record an orphan; clears key and
     /// handle and puts the entry back to `seen`.
     pub fn discard(&mut self, e: &mut Entry, reason: &str) -> Result<(), Stop> {
         if let Some(id) = e.upload_id.take() {
-            match self.up.discard(&id) {
-                Ok(Discard::Deleted) => self.t.uploads_deleted += 1,
-                Ok(Discard::Gone) => {}
-                Ok(Discard::Unsupported) => {
-                    self.state.add_orphan(&id, &self.now(), reason, e.size)?;
-                    self.t.orphan_uploads += 1;
-                }
-                Err(err) => return Err(Stop::Fail(stop(&err))),
-            }
+            self.discard_upload(&id, e.size, reason)?;
         }
         e.upload_key = None;
         e.uploaded_at = None;
@@ -296,7 +306,7 @@ impl<'a> Core<'a> {
         if e.upload_id.is_none() {
             let since = rfc3339(self.env.clock.now() - chrono::Duration::hours(24));
             match self.limits.max_staged_bytes {
-                // the kernel bounds the unconsumed bytes per account; tickets cannot be deleted.
+                // the kernel bounds the unconsumed bytes per account, and not every ticket can be released.
                 // With no unconsumed ticket held, an upload is always allowed (else a file larger
                 // than the bound would never get its turn).
                 Some(max) => {

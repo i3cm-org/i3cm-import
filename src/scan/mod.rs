@@ -181,19 +181,15 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
 
 /// Whether an inbound channel takes documents of `dms:import`: neither paused nor retired
 /// (`failing` takes them as usual), and not a channel of another module, which names its own types in
-/// `ingestTypes` (a mailbox).
+/// `ingestTypes` (a mailbox; an empty list counts as none).
 fn channel_open(obj: &Value) -> Result<(), Fail> {
-    let attr = |name: &str| {
-        let parts = obj.get("parts").and_then(Value::as_array)?;
-        parts.iter().find_map(|p| p.pointer(&format!("/attributes/{name}")).filter(|v| !v.is_null()))
-    };
-    if attr("ingestTypes")
-        .and_then(Value::as_array)
-        .is_some_and(|ts| !ts.iter().any(|t| t.as_str() == Some("dms:Document")))
-    {
+    let parts = obj.get("parts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let channel = parts.iter().find(|p| p["type"] == "dms:Channel").and_then(|p| p.get("attributes"));
+    let types = channel.and_then(|a| a["ingestTypes"].as_array());
+    if types.is_some_and(|ts| !ts.is_empty() && !ts.iter().any(|t| t == "dms:Document")) {
         return Err(Fail::new("target.source_not_readable"));
     }
-    match attr("state").and_then(Value::as_str) {
+    match channel.and_then(|a| a["state"].as_str()) {
         Some(s @ ("paused" | "retired")) => Err(Fail::new("target.channel_closed").at(s)),
         _ => Ok(()),
     }

@@ -477,14 +477,17 @@ impl Run<'_> {
                     };
                     let next = self.import(it, &mut e, &sha, &filename, large.as_ref());
                     if let Some(l) = &large {
-                        // the stripped copy is only read; the parts are the attachments' content
-                        // once the mail is imported, else they are away with the rest
-                        let _ = self.core.up.discard(&l.stripped);
                         // only a mail this import created holds the parts; an existing one does not
-                        if e.stage == "imported" && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere")) {
+                        let created = e.stage == "imported" && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere"));
+                        if created {
                             self.r.large += 1;
-                        } else {
-                            l.discard_parts(self.core.up);
+                        }
+                        // without a final answer (a stop, "in progress") the order may still take
+                        // the tickets: they are not released, but left to expire
+                        let settled = e.stage == "imported" || e.upload_id.is_none() || matches!(next, Ok(Next::Gone));
+                        let dropped = self.drop_large(l, !created, settled);
+                        if next.is_ok() {
+                            dropped?;
                         }
                     }
                     match next? {
@@ -543,17 +546,38 @@ impl Run<'_> {
         let Some(stripped) = self.put_bytes(e, &c.stripped, RFC822)? else {
             return Ok(None);
         };
-        let mut l = Large { stripped, parts: Vec::new() };
+        let mut l = Large {
+            stripped,
+            stripped_size: c.stripped.len() as u64,
+            parts: Vec::new(),
+        };
         for p in &c.parts {
             let sha = crate::config::hex(&Sha256::digest(&p.decoded));
             let Some(h) = self.put_bytes(e, &p.decoded, "application/octet-stream")? else {
-                let _ = self.core.up.discard(&l.stripped);
-                l.discard_parts(self.core.up);
+                self.drop_large(&l, true, true)?;
                 return Ok(None);
             };
             l.parts.push(json!({"part": p.path, "upload": h, "size": p.decoded.len(), "sha256": sha}));
         }
         Ok(Some(l))
+    }
+
+    /// The uploads beside the original of a large mail that nothing holds: the `stripped` copy, which
+    /// is only read, and with `parts` the parts as well. `settled`: no order can take them any more.
+    fn drop_large(&mut self, l: &Large, parts: bool, settled: bool) -> Result<(), Stop> {
+        let mut uploads = vec![(l.stripped.as_str(), l.stripped_size)];
+        if parts {
+            let of = |p: &'_ Value| p["size"].as_u64().unwrap_or(0);
+            uploads.extend(l.parts.iter().filter_map(|p| Some((p["upload"].as_str()?, of(p)))));
+        }
+        for (handle, size) in uploads {
+            if settled {
+                self.core.discard_upload(handle, size, "large_mail")?;
+            } else {
+                self.core.orphan(handle, size, "large_mail_open")?;
+            }
+        }
+        Ok(())
     }
 
     /// Uploads bytes held in memory; `None` when the entry was booked (left open or rejected).
@@ -702,7 +726,7 @@ impl Run<'_> {
                     }
                     return Ok(Next::Done);
                 }
-                // nothing was created; the ticket stays valid until it expires and binds its bytes
+                // nothing was created; the ticket is still valid and not needed: released, else an orphan
                 Err(err) if err.is("mail.cannot_freeze") => {
                     self.core.discard(e, "cannot_freeze")?;
                     return Err(Stop::Fail(crate::common::stop(&err)));
@@ -990,24 +1014,14 @@ impl Run<'_> {
     }
 }
 
-/// What follows an import request.
 /// The uploads of a large mail beside its original.
 struct Large {
     stripped: String,
+    stripped_size: u64,
     parts: Vec<Value>,
 }
 
-impl Large {
-    /// Discards the part uploads (best effort; tickets expire by themselves).
-    fn discard_parts(&self, up: &dyn crate::upload::Uploader) {
-        for p in &self.parts {
-            if let Some(h) = p["upload"].as_str() {
-                let _ = up.discard(h);
-            }
-        }
-    }
-}
-
+/// What follows an import request.
 enum Next {
     /// The entry is booked.
     Done,

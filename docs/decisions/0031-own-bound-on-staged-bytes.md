@@ -34,4 +34,5 @@ of a lost state.
 ## Consequences
 
 The own count is a lower bound (other programs, lost states). A run that rejects many entries stops
-before it fills the account; the bound frees itself as tickets expire after 24 hours.
+before it fills the account; the bound frees itself as tickets expire after 24 hours. From kernel
+0.12.7 on unused tickets are released ([0035](0035-channels-content-hash-and-ticket-release.md)).

@@ -13,7 +13,7 @@ are described in full in the kernel's tenant administrator guide (in the `docs/`
 | Module `dms` active, with the operations `import` and `render` | the tool creates documents with `dms:import` and reports existing texts with `dms:render`; `check` stops with `target.module_missing` otherwise |
 | An inbound channel (`dms:Channel`, `dms` 0.6) or a scan source (`dms:ScanSource`, before) and its room | the target of the import; its object id goes to `target.source` |
 | One account for the import, with the profiles below | everything the tool does in the tenant runs under this account |
-| The account in `readers` of the scan source | so that it can read the scan source and its documents |
+| The account in `readers` of the scan source (`dms` 0.4.x), or its reader profile at the source's or channel's room (from 0.5 on) | so that it can read the target and its documents |
 | A token for the account, in a file | the tool reads it from `target.token_file` |
 
 `dms` is a mandatory module and active in every tenant; on kernels with upload tickets the tenant

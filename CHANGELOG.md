@@ -22,7 +22,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - On kernels from 0.12.7 on, a pickup ticket that is not needed any more (a duplicate, a rejection, a
   changed file) is released at once and counted as `uploads_deleted`; on older kernels it stays an
-  orphan until it expires.
+  orphan until it expires. The `stripped` copy and the parts of a large mail are now counted in
+  `uploads_deleted` or `orphan_uploads`, and are released only after a final answer.
 
 ### Large archive PDFs with mail 0.15
 
