@@ -395,7 +395,7 @@ fn b_filed_meanwhile(f: &mut Fake, _req: &Request) -> Option<Response> {
 
 #[test]
 fn a_refused_import_is_not_remembered_as_sent() {
-    for (status, id, n) in [(422, "dms.bad_params", 1), (409, "ticket.invalid", 2)] {
+    for (status, id, n) in [(422, "dms.bad_params", 1), (409, "lock.held", 1), (409, "ticket.invalid", 2)] {
         let h = without_texts("0.7.0");
         let a = pdf("a");
         h.file("a.pdf", &a);
@@ -645,4 +645,71 @@ fn a_crash_after_the_release() {
     assert_eq!(h.entry(&a).import_result.as_deref(), Some("created"));
     assert_eq!(h.mock.created_docs().len(), 1);
     assert!(h.state().orphans().unwrap().is_empty());
+}
+
+/// An attempt of the call was carried out without an answer, and its repeat in the same call is
+/// refused: the document in the target is ours, there is no second one, and it gets its text.
+#[test]
+fn a_lost_answer_counts_although_the_repeat_is_refused() {
+    let b = pdf("b");
+    for (repulled, dms07) in [(false, true), (true, true), (false, false), (true, false)] {
+        let h = if dms07 { without_texts("0.7.0") } else { channel_kernel() };
+        if repulled {
+            // the import before it has drawn the snapshot again in this run
+            h.file("a.pdf", &pdf("a"));
+            let duplicate = Action::Respond(error_response(409, "dms.duplicate", json!({})));
+            h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![duplicate]));
+        }
+        if dms07 {
+            h.file("b.pdf", &b);
+        } else {
+            h.file_with_text("b.pdf", &b, "# B\n\nText.\n");
+        }
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock
+            .rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::Hook(stored_and_key_forgotten)]).with_body("b.pdf"));
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert_eq!(h.mock.created_docs().len(), 1, "repulled {repulled}, 0.7 {dms07}");
+        let e = h.entry(&b);
+        assert_eq!(e.import_result.as_deref(), Some("existing"));
+        assert_eq!(e.object_id.as_ref(), h.mock.created_docs().first());
+        if !dms07 {
+            assert_eq!(e.text_result.as_deref(), Some("ok"));
+        }
+    }
+
+    // refused for good after a broken connection: the entry remembers that it was sent
+    let h = without_texts("0.7.0");
+    h.file("b.pdf", &b);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let paused = Action::Respond(error_response(409, "dms.channel_paused", json!({})));
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::ForwardThenNetwork, paused]));
+    assert_eq!(h.apply(), 3, "{}", h.err.text());
+    assert!(h.entry(&b).first_sent_at.is_some());
+}
+
+/// The operator sends an entry again that may be stored, and that request is refused: nothing was
+/// stored by it, so the entry is an ordinary rejection.
+#[test]
+fn a_refused_resend_is_not_remembered_as_sent() {
+    let h = without_texts("0.7.0");
+    let b = pdf("b");
+    h.file("b.pdf", &b);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let mut e = h.entry(&b);
+    e.import_result = Some("rejected".into());
+    e.error_id = Some("import.maybe_stored".into());
+    e.first_sent_at = Some("2026-01-30T10:00:00Z".into());
+    h.state().put(&e).unwrap();
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let refused = Action::Respond(error_response(422, "dms.bad_params", json!({})));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![refused]));
+    let retry = ApplyOpts {
+        retry_rejected: true,
+        ..Default::default()
+    };
+    assert_eq!(h.apply_with(retry), 1, "{}", h.err.text());
+    let e = h.entry(&b);
+    assert_eq!((e.error_id.as_deref(), e.first_sent_at), (Some("dms.bad_params"), None));
 }

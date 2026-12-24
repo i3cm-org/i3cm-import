@@ -215,10 +215,10 @@ impl Run<'_> {
             None => return Ok(()),
         };
         // the operator decided to send it although it may be stored
-        let send_anyway = self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED);
-        // whether a request of an earlier run may have made a document found in the target (states
-        // from before `first_sent_at` show it by the error only)
-        let sent_before = e.first_sent_at.is_some() || e.error_id.as_deref() == Some("module.timeout");
+        let mut send_anyway = self.opts.retry_rejected && e.error_id.as_deref() == Some(MAYBE_STORED);
+        // whether an earlier request without an answer may have made a document found in the target
+        // (states from before `first_sent_at` show it by the error only)
+        let mut sent_before = e.first_sent_at.is_some() || e.error_id.as_deref() == Some("module.timeout");
         match &it.status {
             Status::New { .. } => {}
             Status::Rejected if self.opts.retry_rejected => {
@@ -313,7 +313,17 @@ impl Run<'_> {
                         // `dms` is not repeated under its key (its used ticket leads to the document)
                         variant,
                     );
-                    match self.api.module_op("dms", "import", &body, &key) {
+                    let unanswered = self.api.c.unanswered();
+                    let answer = self.api.module_op("dms", "import", &body, &key);
+                    if self.api.c.unanswered() != unanswered {
+                        // an attempt of this call got no answer and may have stored the document,
+                        // whatever the repeat says: from here on as after an earlier run, and a
+                        // snapshot drawn before it does not count
+                        sent_before = true;
+                        send_anyway = false;
+                        self.repulled = false;
+                    }
+                    match answer {
                         Ok(reply) => {
                             let id = reply.body.get("id").and_then(Value::as_str).map(str::to_string);
                             let elsewhere = reply.body.get("duplicateOf").is_some_and(|v| !v.is_null());
@@ -351,7 +361,7 @@ impl Run<'_> {
                             if let Some(id) = self.repull(&sha)? {
                                 return self.existing(&mut e, Some(id), sent_before);
                             }
-                            if !sent_before {
+                            if !sent_before || send_anyway {
                                 e.first_sent_at = None;
                             }
                             if reuploads == 0 {
@@ -369,8 +379,9 @@ impl Run<'_> {
                         }
                         Err(err) => {
                             // refused: this request stored nothing; an earlier one may have
-                            let refused = matches!(err.class(), Class::Halt | Class::Rejected) && err.status.is_some_and(|s| (400..500).contains(&s));
-                            if refused && !sent_before {
+                            let refused =
+                                matches!(err.class(), Class::Halt | Class::Rejected | Class::WaitDoc) && err.status.is_some_and(|s| (400..500).contains(&s));
+                            if refused && (!sent_before || send_anyway) {
                                 e.first_sent_at = None;
                                 self.save(&mut e)?;
                             }

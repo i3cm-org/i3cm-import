@@ -22,7 +22,8 @@ was uploaded again when the state did not know it.
 1. Before an upload the content is looked up in the snapshot of the run, whatever the version of `dms`. If
    it lies in the source room, nothing is sent; the entry is booked as `existing`.
 2. The state keeps `first_sent_at` from the first import request on, also when the upload expires. A refusal
-   clears it, unless an earlier run had sent the file and got no answer. The text step runs for a document found this way only when it is set; otherwise the text
+   clears it, unless an earlier request had no answer, in an earlier run or in the same call (a broken
+   connection or `module.timeout` before the automatic repeat). The text step runs for a document found this way only when it is set; otherwise the text
    result is `skipped:not_ours`, as before.
 3. When it is set and the content lies in another room only, the document may be ours, moved since, or
    another one. From `dms` 0.7 on (and when the module names no version on the ticket path) the entry is then rejected with `import.maybe_stored` instead of being
@@ -46,6 +47,14 @@ was uploaded again when the state did not know it.
   simulate report) is stored as a second document. This matters when the state is lost after the
   documents were moved out of the source room: keep the state, and read that count before `apply`.
 - A file that another client files during a run is stored a second time, with `duplicateOf`.
+- After `--retry-rejected` any document in the source room with this content counts as the tool's own and
+  gets the text, also one that another client filed.
+- A run that stops between the new upload and the import of an entry sent with `--retry-rejected` may need
+  the switch once more. If its document was moved back to the source room meanwhile, the entry is taken as
+  known and the document stays without its text.
+- States of earlier versions do not show every lost answer: an import whose upload had been given up
+  before the upgrade, in a run that then stopped, left no trace. If its document was moved out of the
+  source room, the file is stored a second time.
 - With older versions an upload that would only have been refused is saved.
 - Mails are not concerned: `mail:import` goes on refusing the same mail in the same mailbox
   (`mail.duplicate`), as stated by the maintainers of `mail`.

@@ -222,11 +222,26 @@ pub struct Client<'a> {
     token: String,
     pub clock: &'a dyn Clock,
     pub log: &'a Log,
+    /// Requests that may have been carried out although no final answer came (see [`Client::unanswered`]).
+    unanswered: std::cell::Cell<u64>,
 }
 
 impl<'a> Client<'a> {
     pub fn new(transport: &'a dyn Transport, token: String, clock: &'a dyn Clock, log: &'a Log) -> Self {
-        Client { transport, token, clock, log }
+        Client {
+            transport,
+            token,
+            clock,
+            log,
+            unanswered: std::cell::Cell::new(0),
+        }
+    }
+
+    /// How many requests so far ended without a final answer: a broken connection, 408, a 5xx or
+    /// `module.timeout`. The kernel may have carried them out. Read before and after a call, it tells
+    /// whether one of its attempts was lost, whatever the last one answered.
+    pub fn unanswered(&self) -> u64 {
+        self.unanswered.get()
     }
 
     /// One request; a non-2xx answer becomes an [`ApiError`].
@@ -241,11 +256,17 @@ impl<'a> Client<'a> {
             headers: h,
             body,
         };
-        match self.transport.send(&req) {
+        let answer = match self.transport.send(&req) {
             Err(_) => Err(ApiError::network()),
             Ok(r) if (200..300).contains(&r.status) => Ok(r),
             Ok(r) => Err(ApiError::from_response(&r)),
+        };
+        if let Err(e) = &answer
+            && (e.status.is_none_or(|s| s == 408 || s >= 500) || e.is("module.timeout"))
+        {
+            self.unanswered.set(self.unanswered.get() + 1);
         }
+        answer
     }
 
     /// Repeats transient errors (2, 4, 8, 16, 32 s; `Retry-After` up to 60 s first) and
