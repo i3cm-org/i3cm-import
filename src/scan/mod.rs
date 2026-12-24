@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use crate::api::{Api, ApiError, Client, KernelApi, KernelVersion, version_triple};
 pub(crate) use crate::common::UploadPath;
 pub use crate::common::{Connect, Env, TOOL_NAME, TOOL_VERSION};
-use crate::common::{HashTally, Rooms, check_paths, has_type, hash_cached, holder_room, kernel_checks, print_kernel, read_checked, read_token, rooms_of, stop};
+use crate::common::{
+    HashTally, Rooms, channel_room, check_paths, content_sha, has_type, hash_cached, holder_room, kernel_checks, print_kernel, read_checked, read_token,
+    rooms_of, stop,
+};
 use crate::config::{ScanConfig, load_scan};
 use crate::errors::Fail;
 use crate::log::{Event, Progress, rfc3339};
@@ -96,6 +99,8 @@ pub(crate) struct Remote {
     pub delete: bool,
     pub modules: BTreeMap<String, String>,
     pub source_room: String,
+    /// The target is an inbound channel (`dms` 0.6): `dms:import` names it `channel`, else `source`.
+    pub channel: bool,
     /// The form of `dms:render` for the text step; `None` when no text source is configured.
     pub render_form: Option<Form>,
 }
@@ -148,11 +153,19 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
     };
     // scan source and its room
     let obj = read_checked(&api, &cfg.target.source, "target.source_not_readable")?;
-    if !has_type(&obj, "dms:ScanSource")? {
+    // since `dms` 0.6 a scan source is an inbound channel with the same id; one that did not become
+    // a channel takes no documents any more
+    let channel = has_type(&obj, "dms:Channel")?;
+    let channels_only = versions.get("dms").and_then(|v| version_triple(v)).is_some_and(|t| t >= (0, 6, 0));
+    if !channel && (channels_only || !has_type(&obj, "dms:ScanSource")?) {
         return Err(Fail::new("target.source_not_readable"));
+    }
+    if channel {
+        channel_open(&obj)?;
     }
     let source_room = match &cfg.target.source_room {
         Some(r) => r.clone(),
+        None if channel => channel_room(&api, &cfg.target.source, "target.source_room_unknown")?,
         None => holder_room(&api, &cfg.target.source, &obj, "target.source_room_unknown")?,
     };
     Ok(Remote {
@@ -161,8 +174,29 @@ fn remote_checks(c: &Client<'_>, cfg: &ScanConfig) -> Result<Remote, Fail> {
         delete: found.delete,
         modules: versions,
         source_room,
+        channel,
         render_form,
     })
+}
+
+/// Whether an inbound channel takes documents of `dms:import`: neither paused nor retired
+/// (`failing` takes them as usual), and not a channel of another module, which names its own types in
+/// `ingestTypes` (a mailbox).
+fn channel_open(obj: &Value) -> Result<(), Fail> {
+    let attr = |name: &str| {
+        let parts = obj.get("parts").and_then(Value::as_array)?;
+        parts.iter().find_map(|p| p.pointer(&format!("/attributes/{name}")).filter(|v| !v.is_null()))
+    };
+    if attr("ingestTypes")
+        .and_then(Value::as_array)
+        .is_some_and(|ts| !ts.iter().any(|t| t.as_str() == Some("dms:Document")))
+    {
+        return Err(Fail::new("target.source_not_readable"));
+    }
+    match attr("state").and_then(Value::as_str) {
+        Some(s @ ("paused" | "retired")) => Err(Fail::new("target.channel_closed").at(s)),
+        _ => Ok(()),
+    }
 }
 
 /// The name under which `dms:import` takes a pickup ticket: `target.ticket_param` when set, else
@@ -185,6 +219,7 @@ fn print_check(log: &crate::log::Log, r: &Remote) {
         modules: Vec::new(),
     };
     print_kernel(log, &found, &r.upload, &r.modules);
+    log.out(&format!("source_type: {}", if r.channel { "dms:Channel" } else { "dms:ScanSource" }));
     log.out(&format!("source_room: {}", r.source_room));
     log.out(&format!("render_form: {}", r.render_form.map(Form::label).unwrap_or("none (no text sources)")));
 }
@@ -207,11 +242,11 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
 /// The target snapshot.
 #[derive(Default)]
 pub(crate) struct Snapshot {
-    /// contentHash (hex) → (document id, has `dms:md`), for documents in the room of the scan source
+    /// content hash (hex) → (document id, has `dms:md`), for documents in the room of the scan source
     /// without `archiveId`.
     pub in_source: HashMap<String, (String, bool)>,
     pub elsewhere: HashSet<String>,
-    /// Documents outside the room of the scan source without `contentHash` (not comparable).
+    /// Documents outside the room of the scan source without a content hash (not comparable).
     pub unhashed: u64,
     /// Documents that name an empty list of rooms (they lie only in rooms this account cannot
     /// read): counted as "elsewhere".
@@ -296,10 +331,11 @@ pub(crate) fn pull(env: &Env, api: &dyn Api, room: &str) -> Result<Snapshot, Fai
             }
             // a document may lie in further rooms (work rooms) besides the room of the source
             let in_room = rooms.iter().any(|r| r == room) && attr("archiveId").is_none();
-            let hash = match attr("contentHash") {
-                None => None,
-                Some(Value::String(h)) => Some(h.trim_start_matches("sha256:").to_ascii_lowercase()),
-                Some(_) => {
+            let hash = match (content_sha(&o), attr("contentHash")) {
+                (Some(Some(h)), _) => Some(h),
+                (None, None) => None,
+                (None, Some(Value::String(h))) => Some(h.trim_start_matches("sha256:").to_ascii_lowercase()),
+                _ => {
                     snap.errors.push(json!({"code": "snapshot.malformed", "context": "contentHash", "object": id}));
                     continue;
                 }

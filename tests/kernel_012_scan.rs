@@ -14,7 +14,6 @@ fn k012(dms_version: Option<&str>) -> H {
     let h = H::new();
     h.mock.tickets(dms_version);
     h.mock.rooms();
-    h.mock.fake.borrow_mut().render_v05 = dms_version.is_some_and(|v| v.starts_with("0.5"));
     h
 }
 
@@ -356,7 +355,7 @@ fn case_104_scan_apply_against_dms_05() {
 
 #[test]
 fn case_105_no_render_form() {
-    for v in [Some("0.6.0"), Some("0.5.0-rc1"), None] {
+    for v in [Some("0.7.0"), Some("0.6.0-alpha.5"), Some("0.5.0-rc1"), None] {
         let h = k012(v);
         with_param(&h, "ticket");
         h.file_with_text("a.pdf", &pdf("n-a"), "# A\n");

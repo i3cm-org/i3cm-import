@@ -22,7 +22,8 @@ imports into the wrong place.
 4. The room of a scan source or a mailbox is the first id of its reference end `room` when the
    object's rooms contain it; when the end is empty or cannot be read, the one room the object
    names; otherwise the command stops (`target.source_room_unknown`, `target.mailbox_not_readable`).
-   The tool never picks one of several rooms.
+   The tool never picks one of several rooms. For an inbound channel (`dms` 0.6) see
+   [0035](0035-channels-content-hash-and-ticket-release.md).
 
 ## Alternatives considered
 

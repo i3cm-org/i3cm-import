@@ -48,3 +48,4 @@ documents rely on are marked there with a line starting "Open question:".
 | [0032](0032-no-date-outside-the-row.md) | Mails without a date are rejected outside the row of rejections, with a bound of their own | accepted (built) |
 | [0033](0033-archive-step-under-frozen-mails.md) | Under kernel 0.12 archive PDFs go only to frozen mails with a task read as open | accepted (built) |
 | [0034](0034-freezing-the-holding.md) | Freezing the holding needs its own consent, a budget per run, and a confirmed dry run | accepted (built) |
+| [0035](0035-channels-content-hash-and-ticket-release.md) | With dms 0.6 the target is a channel, the hash is the kernel's; unused tickets are released | accepted (built) |

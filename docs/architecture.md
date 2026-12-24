@@ -58,7 +58,7 @@ optionally an archive PDF) and, for duplicate prediction, a key table made by an
 | `mailmap` | Which `map` line applies to a folder (fewest `*` wins; ties are errors) and what follows from it (mapped, skip, excluded, unmapped). |
 | `keys` | Reads the key table; the normalised form of duplicate keys. |
 | `mail` | The mail commands: local and kernel checks, the mailbox checks, the mail snapshot, metadata (flags, received time), classification, the count report and the mapping table. `mail::apply` holds the approval, the per-mail import and the archive step; `mail::texts` the text step for attachments (listing of the attachment directory, response files, pairing by hash, `dms:render`). |
-| `render` | The form of a `dms:render` request by the `dms` version (0.4.x with `mdplain`, 0.5.x with `contentHash`); used by `mail texts`. |
+| `render` | The form of a `dms:render` request by the `dms` version (0.4.x with `mdplain`, 0.5.x and 0.6.x with `contentHash`); used by `mail texts`. |
 | `scan` | The commands: local checks, kernel checks (with detection of the upload path), the target snapshot, the walk-hash-classify step shared by `simulate` and `apply`, the report. `scan::apply` holds the per-entry state machine. |
 | `report` | Writes reports as JSON and Markdown (files 600 in a directory 700); finds the latest simulate report. |
 | `log` | The event log on stderr (one line per event, never paths, file names, tokens or kernel texts), command output on stdout, progress lines, the clock (a mock clock in tests). |
@@ -182,9 +182,9 @@ tries them again. They count towards exit code 1.
 
 **Orphans.** An upload that will not be assigned (after `dms.duplicate`, a rejection, a changed file,
 a vanished or stale upload) is discarded: deleted when the kernel allows `DELETE /v1/uploads/{id}`,
-otherwise recorded in the table `orphan_upload` with time and reason and counted as `orphan_uploads`
-in the report. Orphans expire in the kernel by themselves (default 24 hours). Pickup tickets can
-never be deleted; an unused ticket is always an orphan.
+a pickup ticket released when the kernel has the route (0.12.7 and later), otherwise recorded in the table `orphan_upload` with time and reason and counted as `orphan_uploads`
+in the report. Orphans expire in the kernel by themselves (default 24 hours). Upload
+sessions are not released.
 
 **Open uploads.** Before each new upload the tool counts its own open uploads (entries with an
 upload id in stage `seen` or `uploaded`, plus orphans younger than 24 hours). At
@@ -302,10 +302,9 @@ an error on the chosen path is handled on that path or stops the run (see
 
 ## Text step and the `dms` version
 
-The text step sends `dms:render` in the form of `dms` 0.4.x (with `mdplain`). `dms` 0.5.0 refuses
-`mdplain`, derives it itself and requires a `contentHash` of the rendered content; the tool does not
-follow this yet, so against `dms` 0.5.0 every text is rejected. The adaptation, with the request form
-chosen by the `dms` version that `GET /v1/modules` names, is planned
+The text step sends `dms:render` in the form of the `dms` version that `GET /v1/modules` names: 0.4.x
+gets `mdplain`; 0.5.x and 0.6.x refuse it, derive it themselves and require a `contentHash` of the
+rendered content
 ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md); details in
 [developer/kernel-interface.md](developer/kernel-interface.md#dmsrender)). Text renderers are not
 paused; five texts already present on documents the run has just created stop it

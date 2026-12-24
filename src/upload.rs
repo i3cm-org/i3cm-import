@@ -7,7 +7,7 @@
 //! `POST /v1/upload-tokens`, the file sent to the upload address with `Authorization: Upload
 //! <token>` (single request or a session in parts), answered with a pickup ticket `tk_…`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Seek, SeekFrom};
 
 use serde_json::{Value, json};
@@ -314,6 +314,8 @@ pub struct UploaderV012<'a> {
     single_limit: u64,
     part_size: u64,
     token: RefCell<Option<UpToken>>,
+    /// The kernel has no route to release tickets (before 0.12.7): asked once per run.
+    no_release: Cell<bool>,
 }
 
 impl<'a> UploaderV012<'a> {
@@ -326,6 +328,7 @@ impl<'a> UploaderV012<'a> {
             single_limit,
             part_size: part_size.max(1),
             token: RefCell::new(None),
+            no_release: Cell::new(false),
         }
     }
 
@@ -539,9 +542,31 @@ impl Uploader for UploaderV012<'_> {
         Ok(UploadState::Unknown)
     }
 
-    /// Tickets cannot be deleted; they expire by themselves.
-    fn discard(&self, _handle: &str) -> Result<Discard, ApiError> {
-        Ok(Discard::Unsupported)
+    /// Releases an unused ticket (`POST /v1/tickets/release`, kernel 0.12.7 and later), so its bytes
+    /// stop counting at once. An older kernel, or a refusal, leaves it to expire by itself; so does an
+    /// upload session.
+    fn discard(&self, handle: &str) -> Result<Discard, ApiError> {
+        if !handle.starts_with("tk_") || self.no_release.get() {
+            return Ok(Discard::Unsupported);
+        }
+        let released = self
+            .c
+            .post_json("/v1/tickets/release", &json!({"ticket": handle}), None)
+            .and_then(|r| crate::api::parse(&r))
+            .map(|v| v.get("released").and_then(Value::as_bool));
+        match released {
+            Ok(Some(true)) => Ok(Discard::Deleted),
+            // used by an import, released before or expired: it binds nothing
+            Ok(Some(false)) => Ok(Discard::Gone),
+            Ok(None) => Ok(Discard::Unsupported),
+            Err(e) if e.class() == Class::Halt => Err(e),
+            Err(e) => {
+                if e.is("request.unknown_path") {
+                    self.no_release.set(true);
+                }
+                Ok(Discard::Unsupported)
+            }
+        }
     }
 }
 

@@ -14,10 +14,10 @@ instead.
 Status: the kernel 0.11 routes and the routes of the ticket path (`/v1/upload-tokens`,
 `/upload/<tenant>…`) are built and tested against the fake kernel of the tests; **neither has been
 run against a live kernel yet**. The ticket path was built against the kernel's development line.
-`dms:render` chooses its form by the `dms` version and speaks the contracts of `dms` 0.4.x and
-0.5.x, for the scan text step and for `mail texts` (see
+`dms:render` chooses its form by the `dms` version and speaks the contracts of `dms` 0.4.x,
+0.5.x and 0.6.x, for the scan text step and for `mail texts` (see
 [decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). The behaviour of kernel
-0.12, `dms` 0.5 and `mail` under kernel 0.12 is built from the modules' stated contracts and tested
+0.12, `dms` 0.5 and 0.6 and `mail` under kernel 0.12 is built from the modules' stated contracts and tested
 against the fake kernel only.
 
 ## Kernel checks
@@ -52,8 +52,19 @@ Reads an array of `{name, active, operations: [string], version?}`. Requires `dm
 `check` and written to reports as `unknown` when absent. The mail commands require `mail` with
 `active: true` and the operation `import` (`target.module_missing` at `mail`); the archive step also
 needs `storeArchivePdf` (otherwise it does not start). On the ticket path the `dms` version decides
-the default ticket parameter (`ticket` from `dms` 0.5.0 on). The built tool does not yet choose the
-form of `dms:render` by the `dms` version (see below).
+the default ticket parameter (`ticket` from `dms` 0.5.0 on). The form of
+`dms:render` follows the `dms` version as well (see below).
+
+### The target of a scan import
+
+`GET /v1/objects/{target.source}`: the type `dms:Channel` makes it an inbound channel, `dms:ScanSource`
+alone a scan source (refused from `dms` 0.6 on). Of a channel the tool reads the attributes `state`
+(`paused` and `retired` stop with `target.channel_closed`; every other value goes on) and `ingestTypes`
+(a list without `dms:Document` is a channel of another module: `target.source_not_readable`), and its
+room at `GET /v1/objects/{id}/ends/channelRoom` (exactly one id, else `target.source_room_unknown`).
+
+The hash of a document is `content.sha256`; the attribute `contentHash` is read only when that is
+missing.
 
 ### Rooms of an object
 
@@ -154,7 +165,15 @@ than `maxSize` is rejected locally as `upload.too_large` before any byte is sent
 
 A `sha256` in the answer that differs from the walk's hash means the file changed
 (`skipped:changed`; the ticket expires by itself). There is no idempotency key on this path; tickets
-cannot be queried or deleted (`state` is always "unknown", `discard` always "unsupported").
+cannot be queried (`state` is always "unknown").
+
+### `POST /v1/tickets/release` (bearer token)
+
+Sent for a ticket (`tk_…`) that will not be used, with `{"ticket": "<tk_…>"}`, without an idempotency
+key (kernel 0.12.7 and later). `released: true` counts as `uploads_deleted`; `released: false` (used,
+released or expired) counts nothing. 404 `request.unknown_path` means the kernel has no such route: it
+is not asked again in this run. Then, and after any other refusal, the ticket is an orphan that expires
+by itself. 401 and the other codes of the class Halt stop the run. Upload sessions are not released.
 
 Handled error ids: `upload.token_expired` (one new token), `upload.too_many` (one new token, then
 repeated like a busy code), `upload.bad_token` and `upload.wrong_tenant` (stop, exit 3),
@@ -178,6 +197,9 @@ Body:
 {"upload": "<upl_…>", "mediaType": "application/pdf", "filename": "<file name>", "source": "<scan source id>"}
 ```
 
+With an inbound channel (`dms` 0.6) the id goes under `channel` instead of `source`, and the
+idempotency key carries the variant `channel`.
+
 On the ticket path the handle goes under the ticket parameter instead of `upload`
 (`{"ticket": "<tk_…>", …}` by default). `filename` is the name without directory (lossy if not
 UTF-8), stored in the state at the first request and reused for every repeat.
@@ -189,7 +211,8 @@ UTF-8), stored in the state at the first request and reused for every repeat.
 | `dms.duplicate` | `existing`; `params.existing` names the document, else the snapshot is drawn again |
 | `integrity.not_unique` | `existing` (two imports of the same content at once) |
 | `upload.not_found`, `upload.expired`, `upload.consumed`, `ticket.invalid` | the upload is gone: look in a fresh snapshot, else upload once more, else reject |
-| `dms.bad_source` | stop (exit 3) |
+| `dms.bad_source`, `dms.bad_channel`, `dms.channel_retired` | stop (exit 3) |
+| `dms.channel_paused` | stop (exit 3); the entry keeps its ticket and key and is sent again by the next run |
 | `dms.bad_params`, `dms.no_content`, `dms.too_many_duplicates`, `upload.too_large`, `module.content_too_large`, `rights.denied`, other 4xx | the entry is rejected |
 
 ### `mail:import`
@@ -211,7 +234,7 @@ which is an allowed value). Before: `GET /v1/objects/{mailbox}` for every mailbo
 | Answer | Result |
 |---|---|
 | `{mail, attachments, embedded, duplicateOf, warnings}` | `created`, or `duplicate_elsewhere` when `duplicateOf` is not null; `warnings` counted, kept in the state. Kernel 0.12 adds `frozen` (boolean) and `waiting` (`"tnef"`, `"folder"` or null), kept as `entry.frozen` and `entry.waiting` |
-| `mail.cannot_freeze` (422, kernel 0.12) | stop (exit 3); nothing was created, the ticket is counted as an orphan with its size |
+| `mail.cannot_freeze` (422, kernel 0.12) | stop (exit 3); nothing was created, the ticket is released (on older kernels counted as an orphan with its size) |
 | `mail.duplicate` | `existing`; `params.existing` names the mail |
 | `integrity.not_unique` | with a key: look in a fresh mail snapshot and book `existing` with the id; else discard the upload and leave the entry open |
 | `mail.no_date` | rejected outside the row of rejections, bounded by `limits.max_no_date` (`no_date: skip`), or once more with `receivedAt` = file time and the variant `mtime` in the idempotency key (`no_date: mtime`) |
@@ -282,7 +305,7 @@ follows the version `dms` names (the same choice as for [`mail texts`](#mail-tex
 
 - `dms` 0.4.x, and a kernel 0.11 that names no module version: with `mdplain`, without
   `contentHash`;
-- `dms` 0.5.x: without `mdplain` (the module derives the plain text), with `contentHash`;
+- `dms` 0.5.x and 0.6.x: without `mdplain` (the module derives the plain text), with `contentHash`;
 - any other version, also one with a suffix (`0.5.0-rc1`), and no version on a later kernel: no
   form. With text sources configured, `scan check`, `scan simulate` and `scan apply` stop with
   `texts.render_contract_unknown` (exit 2) before anything is written; without text sources the form
@@ -295,7 +318,7 @@ follows the version `dms` names (the same choice as for [`mail texts`](#mail-tex
  "chars": 1234, "md": "<Markdown>", "mdplain": "<plain text>", "note": "imported; pdf_backend=<backend>"}
 ```
 
-`dms` 0.5.x:
+`dms` 0.5.x and 0.6.x:
 
 ```json
 {"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<tool>", "toolVersion": "<version>",
@@ -328,7 +351,7 @@ out again with `--retry-rejected` under the same key.
 
 Before anything is read: `GET /v1/modules` must list `dms` active with `render`
 (`target.module_missing` at `dms`). The request form of `dms:render` is chosen by the version `dms`
-names: `0.4.x` → with `mdplain`, without `contentHash`; `0.5.x` → without `mdplain`, with
+names: `0.4.x` → with `mdplain`, without `contentHash`; `0.5.x` and `0.6.x` → without `mdplain`, with
 `contentHash`; no version on a kernel `0.11.x` → as `0.4.x`; anything else, also a version with a
 suffix (`0.5.0-rc1`) →
 `texts.render_contract_unknown` (exit 2). `mail texts` uploads nothing, so the ticket path needs no
@@ -362,7 +385,7 @@ document is read again with `GET /v1/objects/{id}` (same fields) before the text
 ```json
 {"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<texts.attachments.tool>",
  "toolVersion": "<texts.attachments.tool_version, when set>", "chars": 1234, "md": "<Markdown>",
- "note": "imported", "mdplain": "<plain text, dms 0.4.x only>", "contentHash": "sha256:<hex, dms 0.5.x only>"}
+ "note": "imported", "mdplain": "<plain text, dms 0.4.x only>", "contentHash": "sha256:<hex, dms 0.5.x and 0.6.x>"}
 ```
 
 `contentHash` is the SHA-256 of the local file, which equals the document's `contentHash` (that is how

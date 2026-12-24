@@ -512,7 +512,7 @@ fn dms_05_contract_and_configured_image_stage() {
 #[test]
 fn unknown_dms_version_is_not_guessed() {
     let h = DH::new();
-    h.mock.tickets(Some("0.6.0"));
+    h.mock.tickets(Some("0.7.0"));
     h.mail("bob/INBOX/2026-01-03_t", &eml("t"));
     assert_eq!(h.simulate(TextsOpts::default()), 2);
     assert!(h.err.text().contains("texts.render_contract_unknown"));
@@ -874,6 +874,7 @@ fn content_changes(f: &mut i3cm_import::transport::mock::Fake, req: &i3cm_import
     let body: Value = serde_json::from_slice(&req.body).ok()?;
     let o = f.objects.get_mut(body["id"].as_str()?)?;
     o["parts"][0]["attributes"]["contentHash"] = json!(format!("sha256:{}", "0".repeat(64)));
+    o["content"]["sha256"] = json!("0".repeat(64));
     Some(err(409, "version.changed"))
 }
 

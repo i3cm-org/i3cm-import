@@ -76,5 +76,5 @@ repeat the kernel's reference.
 | Drone | The kernel's name (`/v1/drones`) for an account of a program that works for the tenant on its own (rendering, import); it gets profiles and a token but never grants rights. |
 | Text renderer | An account that computes texts for documents on its own and reports them through `dms:render` (for example with the profile `dms:renderer`). |
 | Upload | On kernel 0.11, a file sent to `/v1/uploads`, identified by an upload id (`upl_…`) that a module operation then assigns. |
-| Pickup ticket | On kernels with upload tokens, the handle (`tk_…`) the upload address answers for a stored file; a module operation takes it instead of an upload id. Tickets expire and cannot be deleted. |
+| Pickup ticket | On kernels with upload tokens, the handle (`tk_…`) the upload address answers for a stored file; a module operation takes it instead of an upload id. Tickets expire after a day; from kernel 0.12.7 on an unused one can be released. |
 | Text | The Markdown of a document (`dms:md`) with its plain form, reported through `dms:render`. |

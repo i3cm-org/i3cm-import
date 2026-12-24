@@ -77,7 +77,7 @@ Notes:
 | Transient | no answer, 5xx, 408, 429, `order.retry`, `tenant.busy`, `tenant.syncing`, `upload.too_many` | repeated (2, 4, 8, 16, 32 s), then stop (exit 3) |
 | Open limit | `upload.too_many_open` (at once), `upload.staging_full`, `ticket.too_many` (after one repeat) | stop with `apply.open_uploads` (exit 3) |
 | Rejected | `rights.denied`, `dms.bad_params`, `mail.bad_params`, `dms.stage_mismatch`, `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.no_content`, `dms.too_many_duplicates`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.no_date`, `upload.too_large`, `module.content_too_large`, `module.timeout` (after one repeat), any other 4xx | the entry (or text) is rejected; ten in a row, or three `rights.denied` in a row, stop the run |
-| Halt | 401, 403, `auth.*`, `upload.bad_token`, `upload.wrong_tenant`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`, `dms.bad_source`, `mail.not_a_mailbox`, `upload.unsupported_kernel`, `upload.param_unknown`, `upload.bad_address`, any other status | stop at once (exit 3) |
+| Halt | 401, 403, `auth.*`, `upload.bad_token`, `upload.wrong_tenant`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`, `dms.bad_source`, `dms.bad_channel`, `dms.channel_retired`, `dms.channel_paused` (the entry keeps its ticket and key), `mail.not_a_mailbox`, `upload.unsupported_kernel`, `upload.param_unknown`, `upload.bad_address`, any other status | stop at once (exit 3) |
 
 The mail commands handle some ids before this classification: `mail.duplicate` books `existing`;
 `integrity.not_unique` books `existing` when the mail is found by its key in the mailbox's room, else

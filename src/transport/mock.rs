@@ -158,6 +158,11 @@ pub struct Fake {
     pub ends: HashMap<(String, String), Vec<String>>,
     /// `dms:render` follows the contract of `dms` 0.5 (no `mdplain`, `contentHash` required).
     pub render_v05: bool,
+    /// `dms` 0.6: the scan source is a channel as well (its room at the end `channelRoom`),
+    /// `dms:import` takes `channel`, and documents carry no attribute `contentHash`.
+    pub dms_v06: bool,
+    /// `POST /v1/tickets/release` present (kernel 0.12.7 and later).
+    pub release: bool,
     /// Object views name `rooms` (a list of ids) instead of `room` (kernel 0.12).
     pub rooms_v012: bool,
     /// Further rooms an object lies in besides its own (work rooms), shown with `rooms_v012`.
@@ -293,6 +298,8 @@ impl Mock {
             archive_pdfs: BTreeMap::new(),
             ends: HashMap::new(),
             render_v05: false,
+            dms_v06: false,
+            release: false,
             rooms_v012: false,
             extra_rooms: HashMap::new(),
             mail_v012: false,
@@ -327,7 +334,10 @@ impl Mock {
 
     /// Adds a document directly (as if it had been there before).
     pub fn add_doc(&self, id: &str, room: Option<&str>, sha256: &str, has_md: bool, archive: bool) {
-        let mut attrs = json!({"contentHash": format!("sha256:{sha256}"), "title": "doc"});
+        let mut attrs = json!({"title": "doc"});
+        if !self.fake.borrow().dms_v06 {
+            attrs["contentHash"] = json!(format!("sha256:{sha256}"));
+        }
         if archive {
             attrs["archiveId"] = json!("archive-1");
         }
@@ -351,13 +361,34 @@ impl Mock {
         f.delete = false;
         f.v012 = true;
         // `dms:render` follows the contract of the version named
-        f.render_v05 = dms_version.and_then(crate::api::version_triple).is_some_and(|t| (t.0, t.1) == (0, 5));
+        let version = dms_version.and_then(crate::api::version_triple);
+        f.render_v05 = version.is_some_and(|t| t >= (0, 5, 0));
+        f.dms_v06 = version.is_some_and(|t| t >= (0, 6, 0));
+        if f.dms_v06 {
+            f.scan_source_becomes_channel();
+        }
         if let Some(list) = f.modules.as_array_mut() {
             for m in list {
                 if m["name"] == "dms" {
                     m["version"] = dms_version.map(|v| json!(v)).unwrap_or(Value::Null);
                 }
             }
+        }
+    }
+
+    /// Kernel 0.12.7: unused tickets can be released.
+    pub fn releases(&self) {
+        let mut f = self.fake.borrow_mut();
+        f.version = "0.12.7".into();
+        f.release = true;
+    }
+
+    /// Sets an attribute of the scan source or channel.
+    pub fn source_attr(&self, name: &str, v: Value) {
+        let mut f = self.fake.borrow_mut();
+        let id = f.source_id.clone();
+        if let Some(o) = f.objects.get_mut(&id) {
+            o["parts"][0]["attributes"][name] = v;
         }
     }
 
@@ -612,6 +643,17 @@ impl Fake {
                 } else {
                     error_response(404, "request.unknown_path", json!({}))
                 }
+            }
+            ("POST", ["v1", "tickets", "release"]) if self.release => {
+                let t = body["ticket"].as_str().unwrap_or("");
+                if !t.starts_with("tk_") {
+                    return error_response(400, "request.invalid", json!({}));
+                }
+                let open = self.tickets.get(t).is_some_and(|(_, _, taken)| !taken);
+                if open {
+                    self.tickets.remove(t);
+                }
+                json_response(200, json!({"released": open}))
             }
             (_, ["v1", "uploads", ..]) if !self.v011 => error_response(404, "request.unknown_path", json!({})),
             ("GET", ["v1", "uploads", id]) => match self.uploads.get(*id) {
@@ -882,10 +924,28 @@ impl Fake {
         o
     }
 
+    /// The lifecycle hook of `dms` 0.6: every scan source becomes a channel with the same id.
+    fn scan_source_becomes_channel(&mut self) {
+        let id = self.source_id.clone();
+        let Some(o) = self.objects.get_mut(&id) else { return };
+        let room = o["room"].as_str().unwrap_or("").to_string();
+        o["types"] = json!([{"type": "dms:ScanSource"}, {"type": "dms:Channel"}]);
+        o["parts"] = json!([{"type": "dms:Channel", "attributes": {"name": "scanner", "kind": "scanner", "state": "active"}},
+                            {"type": "dms:ScanSource", "attributes": {}}]);
+        self.ends.insert((id, "channelRoom".into()), vec![room]);
+    }
+
     fn dms_import(&mut self, body: &Value) -> Response {
-        let source = body["source"].as_str().unwrap_or("");
+        let named = if self.dms_v06 && body.get("channel").is_some() { "channel" } else { "source" };
+        let source = body[named].as_str().unwrap_or("");
         if source != self.source_id {
-            return error_response(404, "dms.bad_source", json!({}));
+            return error_response(404, if self.dms_v06 { "dms.bad_channel" } else { "dms.bad_source" }, json!({}));
+        }
+        if self.dms_v06 {
+            let state = self.objects[source]["parts"][0]["attributes"]["state"].as_str().unwrap_or("active");
+            if matches!(state, "paused" | "retired") {
+                return error_response(409, &format!("dms.channel_{state}"), json!({}));
+            }
         }
         // (handle, sha256, size, is a ticket)
         let (handle, hash, size, ticket) = if self.v012 {
@@ -919,7 +979,10 @@ impl Fake {
         let same: Vec<String> = self
             .objects
             .iter()
-            .filter(|(_, o)| o["parts"][0]["attributes"]["contentHash"] == ch.as_str())
+            .filter(|(_, o)| {
+                o["parts"][0]["attributes"]["contentHash"] == ch.as_str()
+                    || (o["parts"][0]["type"] == "dms:Document" && o["content"]["sha256"] == hash.as_str())
+            })
             .map(|(id, _)| id.clone())
             .collect();
         // documents of this source: imported by it, or placed in its room without an archive id
@@ -935,15 +998,11 @@ impl Fake {
         let id = self.id("doc");
         let filename = body["filename"].as_str().unwrap_or("").to_string();
         let content = json!({"sha256": hash, "size": size, "mediaType": body["mediaType"], "filename": filename});
-        let view = object_view(
-            &id,
-            room.as_str().unwrap_or(""),
-            "dms:Document",
-            &filename,
-            json!({"contentHash": ch, "title": filename}),
-            content,
-            json!([]),
-        );
+        let mut attrs = json!({"title": filename});
+        if !self.dms_v06 {
+            attrs["contentHash"] = json!(ch);
+        }
+        let view = object_view(&id, room.as_str().unwrap_or(""), "dms:Document", &filename, attrs, content, json!([]));
         self.objects.insert(id.clone(), view);
         self.doc_source.insert(id.clone(), source.to_string());
         if ticket {
@@ -1399,15 +1458,16 @@ impl Fake {
         }
         let md = body["md"].as_str().unwrap_or("");
         let mdplain = if self.render_v05 {
-            // dms 0.5: derives mdplain itself and checks the content hash of the document as read
+            // dms 0.5 and 0.6: derives mdplain itself and checks the content hash of the document as read
             if body.get("mdplain").is_some() {
                 return error_response(400, "dms.bad_params", json!({}));
             }
             let have = obj["parts"]
                 .as_array()
                 .and_then(|ps| ps.iter().find_map(|p| p.pointer("/attributes/contentHash").and_then(Value::as_str)))
-                .unwrap_or("");
-            if body["contentHash"].as_str() != Some(have) {
+                .map(str::to_string)
+                .or_else(|| obj["content"]["sha256"].as_str().map(|h| format!("sha256:{h}")));
+            if body["contentHash"].as_str() != have.as_deref() {
                 return error_response(409, "dms.content_changed", json!({}));
             }
             md.to_string()

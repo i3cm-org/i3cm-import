@@ -178,7 +178,11 @@ fn case_107_cannot_freeze_stops() {
     ));
     assert_eq!(h.apply_n(10), 3);
     assert!(h.err.text().contains("mail.cannot_freeze"));
-    assert!(h.log().last().unwrap().is("POST", "/v1/modules/mail/ops/import"), "no request after the stop");
+    let log = h.log();
+    let [.., import, release] = log.as_slice() else { panic!("requests") };
+    assert!(import.is("POST", "/v1/modules/mail/ops/import"));
+    // nothing after the stop but the attempt to release the ticket (this kernel cannot)
+    assert!(release.is("POST", "/v1/tickets/release"));
     let orphans = h.state().orphans().unwrap();
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0].3, m.len() as u64, "the ticket is counted with its size");

@@ -134,13 +134,19 @@ pub const CODES: &[Code] = &[
     Code {
         id: "target.source_not_readable",
         severity: Exit2,
-        explanation: "The scan source cannot be read by this account or is not a dms:ScanSource.",
-        remedy: "Have the account entered as a reader of the scan source; check target.source.",
+        explanation: "The object at target.source cannot be read by this account, or takes no documents of dms:import: it is neither an inbound channel (dms:Channel) nor, with dms before 0.6, a scan source (dms:ScanSource).",
+        remedy: "Have the account entered as a reader of the channel or scan source; check target.source.",
+    },
+    Code {
+        id: "target.channel_closed",
+        severity: Exit2,
+        explanation: "The inbound channel is paused or retired and takes no documents.",
+        remedy: "Have a paused channel activated again in the target and repeat the command; for a retired channel set target.source to the channel that replaces it.",
     },
     Code {
         id: "target.source_room_unknown",
         severity: Exit2,
-        explanation: "The room of the scan source cannot be determined unambiguously.",
+        explanation: "The room of the channel or scan source cannot be determined unambiguously.",
         remedy: "Set target.source_room.",
     },
     Code {
@@ -225,7 +231,7 @@ pub const CODES: &[Code] = &[
         id: "apply.open_uploads",
         severity: Exit3,
         explanation: "Too many open uploads of the account (own count or refusal by the kernel).",
-        remedy: "Wait for the kernel's upload expiry (default 24 h) or use a kernel that can delete uploads.",
+        remedy: "Wait for the kernel's upload expiry (default 24 h) or use a kernel that can delete uploads or release tickets (0.12.7 and later).",
     },
     Code {
         id: "apply.text_race",
@@ -290,7 +296,7 @@ pub const CODES: &[Code] = &[
     Code {
         id: "snapshot.no_hash",
         severity: ReportError,
-        explanation: "A document in the room of the scan source has no contentHash.",
+        explanation: "A document in the room of the channel or scan source has no content hash (neither content.sha256 nor the attribute contentHash).",
         remedy: "Have the document clarified in the target; without the hash duplicates cannot be ruled out.",
     },
     Code {
@@ -308,7 +314,7 @@ pub const CODES: &[Code] = &[
     Code {
         id: "texts.render_contract_unknown",
         severity: Exit2,
-        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x and 0.5.x and their release candidates x.y.z-rc.N; other pre-releases such as 0.5.0-alpha.1 are refused, their contract may differ).",
+        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x, 0.5.x and 0.6.x and their release candidates x.y.z-rc.N; other pre-releases such as 0.6.0-alpha.1 are refused, their contract may differ).",
         remedy: "Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract.",
     },
     Code {

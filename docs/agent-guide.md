@@ -8,9 +8,9 @@ classification of kernel errors in [developer/errors.md](developer/errors.md).
 
 Status: both upload paths (kernel 0.11, and upload tickets on kernel 0.12 and later) are built and
 tested against the fake kernel, not yet run against a live kernel; run `scan check` and a small
-`apply --max-files` first. The mail commands are built and tested against the fake kernel only. The text step speaks the `dms:render` contract of `dms` 0.4.x; with `dms`
-0.5.0 or later every text is refused with `dms.bad_params` until the tool is adapted (planned;
-`check` prints `module dms:`). Against such a tenant, ask the operator whether to postpone `apply`
+`apply --max-files` first. The mail commands are built and tested against the fake kernel only. The text step speaks the `dms:render` contracts of `dms` 0.4.x,
+0.5.x and 0.6.x; with another version the commands stop with `texts.render_contract_unknown`
+(`check` prints `module dms:`). Against such a tenant, ask the operator whether to postpone `apply`
 or to import without texts; without text sources the entries are finished with `none:missing`, and
 a later run with text sources attaches texts to the documents this tool created that have no text
 (counted as `texts.late`). See
@@ -62,7 +62,7 @@ After every kernel update run `scan check` again before the next `apply`.
    `mail-texts-simulate-<time>`; nothing is written to the target. Then `mail texts apply --max-docs 20`
    (the first run needs a bound), then without the bound. It needs the approval of the mapping and a
    fresh report of the same configuration and `--only`; it never replaces a text and sends images only
-   with a configured `stages` entry. With a `dms` version other than 0.4.x or 0.5.x it stops with
+   with a configured `stages` entry. With a `dms` version other than 0.4.x, 0.5.x or 0.6.x it stops with
    `texts.render_contract_unknown`.
 
 ## Exit codes
@@ -100,8 +100,9 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `target.kernel_too_old` | 2 | The kernel is older than 0.11.0. | Upgrade the target kernel. |
 | `target.wrong_tenant` | 2 | The token belongs to another tenant than target.tenant. | Correct the token or target.tenant. |
 | `target.module_missing` | 2 | A required module is not active or lacks a required operation. | Have the module activated in the tenant. |
-| `target.source_not_readable` | 2 | The scan source cannot be read by this account or is not a dms:ScanSource. | Have the account entered as a reader of the scan source; check target.source. |
-| `target.source_room_unknown` | 2 | The room of the scan source cannot be determined unambiguously. | Set target.source_room. |
+| `target.source_not_readable` | 2 | The object at target.source cannot be read by this account, or takes no documents of dms:import: it is neither an inbound channel (dms:Channel) nor, with dms before 0.6, a scan source (dms:ScanSource). | Have the account entered as a reader of the channel or scan source; check target.source. |
+| `target.channel_closed` | 2 | The inbound channel is paused or retired and takes no documents. | Have a paused channel activated again in the target and repeat the command; for a retired channel set target.source to the channel that replaces it. |
+| `target.source_room_unknown` | 2 | The room of the channel or scan source cannot be determined unambiguously. | Set target.source_room. |
 | `target.mailbox_not_readable` | 2 | A mailbox cannot be read by this account or is not a mailbox. | Have the account entered as a reader of the mailbox. |
 | `upload.unsupported_kernel` | 3 | The kernel offers no upload path this version of the tool knows. | Upgrade the tool to a version that supports the kernel's upload path. |
 | `upload.param_unknown` | 3 | The kernel uses upload tickets, but target.ticket_param is not set and the module does not settle the parameter name (scans: dms from 0.5.0 on; mails: always needs target.ticket_param). | Ask the module maintainers for the parameter name and set target.ticket_param. |
@@ -115,7 +116,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `apply.report_errors` | 2 | The latest simulate report (or this run's snapshot) contains errors. | Resolve the errors, then run simulate again. |
 | `apply.skips` | 2 | The simulate report contains skipped files. | Review the skipped files, then pass --accept-skips. |
 | `apply.drift` | 2 | The source changed more than limits.drift_percent allows since the report. | Run simulate again. |
-| `apply.open_uploads` | 3 | Too many open uploads of the account (own count or refusal by the kernel). | Wait for the kernel's upload expiry (default 24 h) or use a kernel that can delete uploads. |
+| `apply.open_uploads` | 3 | Too many open uploads of the account (own count or refusal by the kernel). | Wait for the kernel's upload expiry (default 24 h) or use a kernel that can delete uploads or release tickets (0.12.7 and later). |
 | `apply.text_race` | 3 | Five times in a row a freshly created document already had a text. | Coordinate with the operator of the rendering drones, then start again. |
 | `apply.rejected_in_a_row` | 3 | Ten entries (or three access denials) in a row were rejected. | Clear up the cause from the first error_id in the log. |
 | `apply.first_run_unbounded` | 2 | First mail run into a mailbox without a limit. | Start with a small --max-mails. |
@@ -126,7 +127,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `source.dir_unreadable` | report error | A directory below a source root cannot be read. | Check the permissions of the account running the tool. |
 | `response.malformed` | 3 | A successful kernel answer had an unexpected form (not JSON, a missing field, or cut off). | Check that the server runs a supported kernel version; report the log line to the kernel maintainers. |
 | `snapshot.malformed` | report error | A list or batch answer of the target snapshot had an unexpected form or paged inconsistently; the snapshot is incomplete. | Repeat simulate; if it stays, report it to the kernel maintainers. |
-| `snapshot.no_hash` | report error | A document in the room of the scan source has no contentHash. | Have the document clarified in the target; without the hash duplicates cannot be ruled out. |
+| `snapshot.no_hash` | report error | A document in the room of the channel or scan source has no content hash (neither content.sha256 nor the attribute contentHash). | Have the document clarified in the target; without the hash duplicates cannot be ruled out. |
 | `apply.open_in_a_row` | 3 | Five texts in a row were left open (still in progress or an idempotency conflict). | Wait for the kernel to finish the pending requests, then start again; check the first error_id in the log. |
 | `apply.locked_in_a_row` | 3 | Five documents in a row stayed locked by another account after the retries. | Coordinate with the operator of the rendering drones, then start again. |
 | `config.kind_folder_mismatch` | 2 (warning in check and simulate) | The target folder of an imported folder does not fit the kind of its map line: kind trash, junk or drafts needs the folder Trash, Junk or Drafts, kind normal none of them (the module freezes mails by the folder name). A warning in check and simulate; mail apply on the ticket path stops. | In a map line without * in the folder part, set folder; otherwise add an own, more specific line for the folder with folder and kind. A new line changes map_sha256 and needs a new approval. |
@@ -141,7 +142,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `archive.freeze_not_approved` | 2 | approval.freeze_stock.by or .date is empty: the approval of the mapping does not cover freezing the holding. freezeStock acts on all mails of the tenant that the account can read, and cannot be undone: it freezes received and sent mails, also those of the IMAP drone and of other imports, with their attachments, embedded mails and deposits; it deletes deposits (mail:Deposit) in the state preview and confirmed and sets deposits in the state queued to failed; on received mails with a TNEF attachment waiting it sets waitsFor and moves the attachments to the work room mail-work/tnef (these mails freeze only after the TNEF worker reported), and on sent mails it sets tnefStatus of waiting attachments to skipped; it opens an archive task for every frozen mail without an archive PDF; mails in Junk, Trash and Drafts are left out. | After the owner of the mails decided that this account freezes the holding, set approval.freeze_stock.by and .date. |
 | `archive.freeze_denied` | 2 | freezeStock answered rights.denied to the preview: the account lacks the right to freeze the mails of the tenant. | Have mail:mailboxAdmin assigned to the account for a limited time, run the preview, then have it withdrawn. |
 | `archive.dry_run_unconfirmed` | 3 | An answer of the freezeStock preview did not confirm dryRun: true; it counts as a real run. The context names how many mails may have been frozen at most. | Repeat nothing; clear up the version of the mail module with its operator and report it. |
-| `texts.render_contract_unknown` | 2 | Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x and 0.5.x and their release candidates x.y.z-rc.N; other pre-releases such as 0.5.0-alpha.1 are refused, their contract may differ). | Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract. |
+| `texts.render_contract_unknown` | 2 | Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x, 0.5.x and 0.6.x and their release candidates x.y.z-rc.N; other pre-releases such as 0.6.0-alpha.1 are refused, their contract may differ). | Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract. |
 | `texts.frozen_not_derivable` | 3 | dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive). | Have a profile with derive on the room of the documents assigned to the account, and check the dms version; the texts stay open and the next run sends them again. |
 
 ## Kernel errors during apply
@@ -153,8 +154,12 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 - `idempotency.conflict`: the entry stays open (exit 1); report it.
 - `upload.checksum_mismatch` (or a ticket answer naming another SHA-256): the file changed during
   the run; booked as `skipped:changed`.
-- Upload tickets cannot be deleted: a ticket left unassigned (after `dms.duplicate`, a rejection or
-  a changed file) is counted as `orphan_uploads` and expires by itself. `ticket.invalid` from
+- A ticket left unassigned (after `dms.duplicate`, a rejection or a changed file) is released and
+  counted as `uploads_deleted`; on kernels before 0.12.7 it is counted as `orphan_uploads` and expires
+  by itself.
+- `dms.channel_paused`, `dms.channel_retired`, `dms.bad_channel`: exit 3 at once; the entry keeps its
+  ticket and key. After a paused channel is active again, run `apply` again.
+- `ticket.invalid` from
   `dms:import` is handled like a vanished upload: the target is asked again, then the file is sent
   once more. `upload.token_expired` gets one new token; `upload.bad_token` and
   `upload.wrong_tenant` stop at once (exit 3).
@@ -181,10 +186,10 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 - A rejected text (`skipped:<error_id>` in the text result) is counted the same way, separately from
   the import step, and is sent again only with `--retry-rejected`.
 - Texts follow the `dms` version: `dms` 0.4.x (and a kernel 0.11 naming no version) gets `mdplain`,
-  `dms` 0.5.x gets `contentHash` (`sha256:` and the hash of the uploaded file). Any other version with
+  `dms` 0.5.x and 0.6.x get `contentHash` (`sha256:` and the hash of the uploaded file). Any other version with
   text sources configured stops `check`, `simulate` and `apply` with `texts.render_contract_unknown`
   before anything is written.
-- Under `dms` 0.5: a success with `done: "md_present"` is booked as `present`; another `done` mark as
+- Under `dms` 0.5 and later: a success with `done: "md_present"` is booked as `present`; another `done` mark as
   `done:<mark>` (nothing stored, never sent again, not even with `--retry-rejected`);
   `dms.content_changed` is a rejected text; `dms.not_renderable` is `none:not_renderable` (no text
   for that media type, no rejection, never sent again); `object.frozen` leaves the text open

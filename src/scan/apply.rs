@@ -268,7 +268,9 @@ impl Run<'_> {
                     body.insert(self.core.up.param().to_string(), json!(handle));
                     body.insert("mediaType".into(), json!(found.media_type));
                     body.insert("filename".into(), json!(filename));
-                    body.insert("source".into(), json!(self.local.cfg.target.source));
+                    // `dms` 0.6 calls the target `channel` (`source` is an alias for one release)
+                    let (target, variant) = if self.remote.channel { ("channel", "channel") } else { ("source", "") };
+                    body.insert(target.into(), json!(self.local.cfg.target.source));
                     let body = Value::Object(body);
                     let key = op_key(
                         "scan",
@@ -277,7 +279,9 @@ impl Run<'_> {
                         &sha,
                         "import",
                         &handle,
-                        "",
+                        // another body is another request: an import sent before the upgrade of
+                        // `dms` is not repeated under its key (its used ticket leads to the document)
+                        variant,
                     );
                     match self.api.module_op("dms", "import", &body, &key) {
                         Ok(reply) => {

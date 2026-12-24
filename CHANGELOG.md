@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file. The format foll
 
 ## 0.1.0 — unreleased
 
+### Channels and content hashes with dms 0.6
+
+- The hash of a document in the target is the kernel's `content.sha256`; the attribute
+  `contentHash`, which `dms` 0.6 no longer writes, is only the fallback for older targets. Earlier
+  versions of this tool stop with `snapshot.no_hash` against `dms` 0.6.
+- `target.source` may name an inbound channel (`dms:Channel`). Scan sources become channels with the
+  same id, so the configuration stays. The import names `channel` instead of `source`, the room is
+  read at `channelRoom`, and `scan check` prints `source_type`.
+- New error code `target.channel_closed` (paused or retired channel). `dms.channel_paused`,
+  `dms.channel_retired` and `dms.bad_channel` stop the run; the entry keeps its ticket and key.
+- Texts: `dms` 0.6.x is taken with the `dms:render` contract of 0.5 (releases and `-rc.N`; other
+  pre-releases are still refused with `texts.render_contract_unknown`).
+
+### Unused tickets are released
+
+- On kernels from 0.12.7 on, a pickup ticket that is not needed any more (a duplicate, a rejection, a
+  changed file) is released at once and counted as `uploads_deleted`; on older kernels it stays an
+  orphan until it expires.
+
 ### Large archive PDFs with mail 0.15
 
 - From `mail` module 0.15 on (a pre-release of 0.15.0 counts as below), on the ticket path,

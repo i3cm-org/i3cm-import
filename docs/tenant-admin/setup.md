@@ -11,7 +11,7 @@ are described in full in the kernel's tenant administrator guide (in the `docs/`
 | What | Why |
 |---|---|
 | Module `dms` active, with the operations `import` and `render` | the tool creates documents with `dms:import` and reports existing texts with `dms:render`; `check` stops with `target.module_missing` otherwise |
-| A scan source (`dms:ScanSource`) and its room | the target of the import; its object id goes to `target.source` |
+| An inbound channel (`dms:Channel`, `dms` 0.6) or a scan source (`dms:ScanSource`, before) and its room | the target of the import; its object id goes to `target.source` |
 | One account for the import, with the profiles below | everything the tool does in the tenant runs under this account |
 | The account in `readers` of the scan source | so that it can read the scan source and its documents |
 | A token for the account, in a file | the tool reads it from `target.token_file` |
@@ -19,12 +19,21 @@ are described in full in the kernel's tenant administrator guide (in the `docs/`
 `dms` is a mandatory module and active in every tenant; on kernels with upload tickets the tenant
 needs a `dms` version that takes pickup tickets (0.5.0 or later, or the parameter name given to the
 operator for `target.ticket_param`). The tool's text step speaks the `dms:render` contract of
-`dms` 0.4.x; with `dms` 0.5.0 texts are rejected until the tool is adapted (planned; see
-[../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender)); the operator
-either postpones the import or imports without texts
+`dms` 0.4.x, 0.5.x and 0.6.x ([../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender));
+with another version the operator either postpones the import or imports without texts
 ([../operator/running.md](../operator/running.md#upgrading-the-target-kernel)).
 
-## Scan source
+## Channel (`dms` 0.6)
+
+With `dms` 0.6 every scan source becomes an inbound channel with the same object id and room: an
+existing configuration stays valid. A frozen scan source does not become a channel; `check` then stops
+with `target.source_not_readable`, and a new channel is needed. For a new target create a channel with
+the `dms` operation `createChannel` (profile `dms:channelAdmin`) and give the operator its object id
+for `target.source`. A paused or retired channel takes no documents (`target.channel_closed`). The
+account reads the channel with `dms:channelReader` at the channel's room (it replaces
+`dms:sourceReader`, which stays an alias for one release).
+
+## Scan source (`dms` before 0.6)
 
 Create the scan source with the `dms` operation `createScanSource` (profile `dms:sourceAdmin`); it also
 creates the source's room. Give the operator:
@@ -47,7 +56,7 @@ profiles answers a token once) or an agent account with a token. Give it these `
 | Profile | What the tool needs it for |
 |---|---|
 | `dms:importer` | create documents in the scan sources (`dms:import`); it reads nothing |
-| `dms:sourceReader` | read the scan source and its documents (the check of `target.source`, the snapshot of the source room). `dms` 0.4.x: it reads the scan sources that name the account in `readers`. `dms` 0.5: it is assigned by hand per scan source at the source's room (see [Profiles under kernel 0.12](#profiles-under-kernel-012)); `readers` gives no right by itself |
+| `dms:sourceReader` (from `dms` 0.6 on `dms:channelReader`) | read the scan source and its documents (the check of `target.source`, the snapshot of the source room). `dms` 0.4.x: it reads the scan sources that name the account in `readers`. `dms` 0.5: it is assigned by hand per scan source at the source's room (see [Profiles under kernel 0.12](#profiles-under-kernel-012)); `readers` gives no right by itself |
 | `dms:renderer` | read documents in every room: the snapshot compares the walk with all documents of the tenant (`duplicate_elsewhere`, documents outside the source room); report texts through `dms:render` |
 
 With `dms` 0.4.x, enter the account (or a group it belongs to) in **`readers`** of the scan source;

@@ -85,7 +85,7 @@ changed; one with no part to cut or whose `stripped` copy would still be over 16
 with `mail.too_large`, one with more than 100 parts to cut with `mail.too_many_parts`. These
 rejections do not count in the row of ten; they are tried again with `--retry-rejected` or
 `--pending`. After the import the tool discards the `stripped` upload, and the part uploads too when
-the import did not succeed (where the kernel allows it; tickets expire by themselves). The
+the import did not succeed (where the kernel allows it; unused tickets are released from kernel 0.12.7 on, else they expire by themselves). The
 `stripped` copy and the parts count in `results.bytes_uploaded` but not in `--max-bytes` or the
 bound on open uploads. A large mail is held in memory while it is sent: plan for up to twice the
 size of the largest original. `results.large` counts the large mails imported in a run. To bring
@@ -118,7 +118,7 @@ again only together with `--archive-only`.
 ## Output and logs
 
 - **stdout:** the result of `check` (`kernel:`, `upload_path:`, `ticket_param:` on the ticket path,
-  `delete:`, `module dms:`, `module mail:`, `source_room:`).
+  `delete:`, `module dms:`, `module mail:`, `source_type:`, `source_room:`).
 - **stderr:** the event log, one line per event:
 
   ```text
@@ -207,8 +207,9 @@ entries holding a ticket or session in stage `seen` or `uploaded`, plus orphans 
 hours (with their size; orphans recorded by older versions count with 0). If the next upload would
 go beyond `limits.max_staged_bytes`, the run stops with `apply.open_uploads` (context
 `limits.max_staged_bytes`, exit 3). While the tool holds no unconsumed ticket an upload is always
-allowed, also one larger than the bound. Tickets cannot be deleted; every ticket not consumed (a
-duplicate, a rejection) binds its bytes for up to 24 hours. The kernel counts all tickets of the
+allowed, also one larger than the bound. From kernel 0.12.7 on a ticket not
+consumed (a duplicate, a rejection) is released at once; on older kernels it binds its bytes for up to
+24 hours. The kernel counts all tickets of the
 account, also those of other programs under the same account and those of a lost state, so the own
 count is a lower bound.
 
@@ -284,9 +285,10 @@ against the fake kernel, not yet run against a live kernel.
    upgrade the tool. If it stops with `upload.bad_address`, the kernel's public address uses another
    host than `target.server`. If it stops with `tenant.upgrade_pending`, the tenant is still closed
    after the upgrade: wait and try again.
-2. `delete: no` is expected: pickup tickets cannot be deleted, unused ones are counted as
+2. `delete: no` is expected: it speaks of the upload path of kernel 0.11. Unused pickup tickets are
+   released from kernel 0.12.7 on (`uploads_deleted`); on older kernels they are counted as
    `orphan_uploads` and expire by themselves.
-3. `check` prints `render_form`: `dms-0.5` for `dms` 0.5.x. With text sources and a `dms` version
+3. `check` prints `render_form`: `dms-0.5` for `dms` 0.5.x and 0.6.x (the same contract). With text sources and a `dms` version
    this tool does not know a form for, `check` stops with `texts.render_contract_unknown`; then use
    a tool version that knows the contract, or remove `texts.sources` to import without texts (a
    later run with text sources attaches them to the documents this tool created, see
@@ -294,7 +296,7 @@ against the fake kernel, not yet run against a live kernel.
 4. Run `scan simulate`; files already imported must appear as `known` or `duplicate_target`, not as
    `new`. `counts.target_roomless` counts documents that name no readable room; report it together
    with any `snapshot.*` error. Then `apply`, first with a small `--max-files`.
-5. Under `dms` 0.5 the text step sends `contentHash` instead of `mdplain`. Texts rejected with
+5. Under `dms` 0.5 and later the text step sends `contentHash` instead of `mdplain`. Texts rejected with
    `dms.bad_params` by an older tool version go out again with `--retry-rejected`. Texts answered
    with `object.frozen` stay open and are sent again by the next run; three in a row stop the run
    with `texts.frozen_not_derivable` (the account lacks `derive` on the documents, see
@@ -712,7 +714,7 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
   type (else `stage_unsupported`), only through `dms:render` with `outcome: ok`, `note: imported` and
   the configured `tool`/`tool_version`. The request form follows the `dms` version: `mdplain` for
   `dms` 0.4.x (also a kernel 0.11 that names no version), `contentHash` of the document for `dms`
-  0.5.x; any other version stops the command with `texts.render_contract_unknown` before anything is
+  0.5.x and 0.6.x; any other version stops the command with `texts.render_contract_unknown` before anything is
   read.
 
 | Answer of `dms:render` | Result |
@@ -729,8 +731,8 @@ The idempotency key of a text is
 `op_key("mail-texts", tenant, document id, sha256, "render", "", <first 16 hex of sha256(md)>)`: a
 changed response is a new request, not an idempotency conflict.
 
-Only plain releases count as known `dms` versions (`0.4.3`, `v0.5.0`); a version with a suffix such
-as `0.5.0-rc1` stops the command with `texts.render_contract_unknown`.
+Only plain releases and release candidates `x.y.z-rc.N` count as known `dms` versions (`0.4.3`,
+`v0.5.0`, `0.6.0-rc.1`); a version with another suffix such as `0.6.0-alpha.1` stops the command with `texts.render_contract_unknown`.
 
 ### Report of `mail texts`
 

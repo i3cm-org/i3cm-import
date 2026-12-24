@@ -24,7 +24,7 @@ A tool that always sent `mdplain` would see every text refused with `dms.bad_par
 
 1. The form of the `dms:render` request is chosen by the `dms` version that `GET /v1/modules` names,
    not guessed: with 0.4.x (and on a kernel 0.11 that names no version) the tool sends `mdplain`;
-   with 0.5.x no `mdplain` and `contentHash` = `sha256:` and the hash of the file it uploaded.
+   with 0.5.x and 0.6.x no `mdplain` and `contentHash` = `sha256:` and the hash of the file it uploaded.
 2. `dms.content_changed` is a rejection of the text (counted, sent again only with
    `--retry-rejected`); a success with `done: "md_present"` is booked as `present`, any other `done`
    mark as `done:<mark>` and never retried. `dms.not_renderable` is `none:not_renderable` (no

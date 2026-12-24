@@ -43,9 +43,9 @@ Formatting follows `rustfmt.toml`. Clippy warnings fail the build.
 
 `src/transport/mock.rs` implements `Transport` with a small model of the kernel endpoints the tool
 uses: version, me, modules, uploads of kernel 0.11 (single, multipart, state, delete), upload tokens
-with sessions and pickup tickets, `dms:import` (duplicates per scan source, `duplicateOf`),
+with sessions and pickup tickets, their release (`release`), `dms:import` (duplicates per scan source or, with `dms_v06`, channel, `duplicateOf`),
 `dms:render` (`dms.md_present`, `dms.md_inline_image`, …; with `render_v05` the contract of `dms`
-0.5: no `mdplain`, `contentHash` checked, `dms.content_changed`), mailboxes, mail attachments with
+0.5 and 0.6: no `mdplain`, `contentHash` checked, `dms.content_changed`), mailboxes, mail attachments with
 the reference end `attachments` (paged by `limit`/`offset`), `mail:import` (duplicate keys
 per room computed by `fake_mail_key`, `duplicateOf`, `mail.no_date`, warnings), `mail:storeArchivePdf`
 (`mail.not_waiting`, `mail.content_changed`, `mail.not_a_pdf`, `mail.kernel_too_old` before 0.11.1),

@@ -49,8 +49,8 @@ On kernels with upload tickets one upload token runs at most 8 uploads at once, 
 included; the kernel also limits the uploaded, not yet attached bytes per account (default 8 GiB).
 These limits are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 Both upload paths are built and tested against the fake kernel, not yet run against a live kernel.
-Texts are taken over with the `dms:render` contract of `dms` 0.4.x; against `dms` 0.5.0 or later
-either postpone `apply` until the tool is adapted, or import without text sources; a later run with
+Texts are taken over with the `dms:render` contracts of `dms` 0.4.x, 0.5.x and 0.6.x; with another
+version either postpone `apply`, or import without text sources; a later run with
 text sources attaches texts to the documents this tool created, as long as they have no text (see
 [operator/running.md](operator/running.md#upgrading-the-target-kernel)).
 

@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Classified, Item, Local, Remote, Status, TextsOpts, classify, load_keys, only_key, open_state};
 use crate::api::{Api, ApiError, Class, Client, KernelApi, op_key};
-use crate::common::{Env, HashTally, TOOL_NAME, TOOL_VERSION, hash_cached, kernel_json, min_limit, stop};
+use crate::common::{Env, HashTally, TOOL_NAME, TOOL_VERSION, content_sha, hash_cached, kernel_json, min_limit, norm_hash, stop};
 use crate::config::{AttachmentTexts, hex};
 use crate::engine::{Core, Stop, bump};
 use crate::errors::Fail;
@@ -237,13 +237,6 @@ pub(crate) fn evaluate(path: &Path, tc: &AttachmentTexts, name: &[u8]) -> Result
     evaluate_bytes(&buf, tc, name)
 }
 
-/// A `sha256:<hex>` content hash (or bare hex) in its normalised form: 64 lower-case hex digits.
-pub(crate) fn norm_hash(v: &str) -> Option<String> {
-    let s = v.trim().to_ascii_lowercase();
-    let h = s.strip_prefix("sha256:").unwrap_or(&s);
-    (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_string())
-}
-
 /// An attachment document of the target.
 #[derive(Clone, Debug)]
 struct TargetDoc {
@@ -266,15 +259,13 @@ fn parse_doc(o: &Value) -> Option<TargetDoc> {
     let id = o.get("id").and_then(Value::as_str)?;
     let parts = o.get("parts").and_then(Value::as_array)?;
     let texts = o.get("texts").and_then(Value::as_array)?;
-    let attr = parts
-        .iter()
-        .find_map(|p| p.pointer("/attributes/contentHash").filter(|v| !v.is_null()))
-        .and_then(Value::as_str);
-    let sha = match attr {
-        Some(h) if h.trim().to_ascii_lowercase().starts_with("sha256:") => norm_hash(h),
-        Some(_) => None,
-        None => o.pointer("/content/sha256").and_then(Value::as_str).and_then(norm_hash),
-    };
+    let sha = content_sha(o).unwrap_or_else(|| {
+        parts
+            .iter()
+            .find_map(|p| p.pointer("/attributes/contentHash").and_then(Value::as_str))
+            .filter(|h| h.trim().to_ascii_lowercase().starts_with("sha256:"))
+            .and_then(norm_hash)
+    });
     Some(TargetDoc {
         id: id.to_string(),
         sha,

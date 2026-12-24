@@ -8,7 +8,7 @@ Import tools for i3cm: bring existing holdings into i3cm rooms.
 `dms` module, files the scan source already holds are skipped, and Markdown texts that already exist
 for a file (with a sidecar JSON naming the file's SHA-256) are taken over through `dms:render`
 instead of being computed again. The text step follows the `dms:render` contract of the `dms`
-version the kernel names (0.4.x and 0.5.x; see below).
+version the kernel names (0.4.x, 0.5.x and 0.6.x; see below).
 
 **Mails:** mails from mirror trees are imported into mailboxes of the `mail` module through
 `mail:import`, after the owner of the mail approved a folder → mailbox mapping. Duplicates are
@@ -85,13 +85,17 @@ or upload tokens with pickup tickets (`POST /v1/upload-tokens`, later kernels; t
 neither path stops the tool with `upload.unsupported_kernel` before anything is written. Both paths
 are built and tested against the fake kernel; neither has been run against a live kernel yet.
 
-Texts and the `dms` version: with `dms` 0.4.x `dms:render` gets `mdplain`; with `dms` 0.5.x it gets
+Texts and the `dms` version: with `dms` 0.4.x `dms:render` gets `mdplain`; with `dms` 0.5.x and 0.6.x it gets
 `contentHash` instead, and the module derives the plain text itself. A `dms` version the tool knows
-no contract for (also a pre-release such as `0.5.0-alpha.1`) stops `check`, `simulate` and `apply`
+no contract for (also a pre-release such as `0.6.0-alpha.1`) stops `check`, `simulate` and `apply`
 with `texts.render_contract_unknown` when text sources are configured; without text sources the
 scans are imported, and a later run with text sources attaches the texts to the documents this tool
 created ([docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md),
 [0027](docs/decisions/0027-late-texts-for-own-documents.md)).
+
+With `dms` 0.6 the target of a scan import is an inbound channel: a scan source becomes one with the
+same id, so the configuration stays
+([docs/decisions/0035](docs/decisions/0035-channels-content-hash-and-ticket-release.md)).
 
 Kernel 0.12: objects name their readable `rooms`; a report made before a kernel upgrade does not
 serve an `apply` after it; mails are frozen on import, and archive PDFs are carried over only to

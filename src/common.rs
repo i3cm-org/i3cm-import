@@ -396,6 +396,32 @@ pub(crate) fn holder_room(api: &dyn Api, id: &str, obj: &Value, unknown: &str) -
     }
 }
 
+/// The room of an inbound channel (`dms:Channel`): its end `channelRoom`, and nothing else. The
+/// rooms the channel object itself lies in say nothing about where its documents go, and a channel
+/// without a room takes none.
+pub(crate) fn channel_room(api: &dyn Api, id: &str, unknown: &str) -> Result<String, Fail> {
+    match api.end_ids(id, "channelRoom") {
+        Ok(ids) if ids.len() == 1 => Ok(ids[0].clone()),
+        Err(e) if matches!(e.class(), Class::Halt | Class::Transient) => Err(stop(&e)),
+        _ => Err(Fail::new(unknown)),
+    }
+}
+
+/// A SHA-256 with or without the prefix `sha256:`, as 64 lower-case hexadecimal digits.
+pub(crate) fn norm_hash(v: &str) -> Option<String> {
+    let s = v.trim().to_ascii_lowercase();
+    let h = s.strip_prefix("sha256:").unwrap_or(&s);
+    (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_string())
+}
+
+/// The kernel's own hash of an object's content (`content.sha256`): `None` when the view names none,
+/// `Some(None)` when it is no SHA-256. It goes before the attribute `dms:Document.contentHash`,
+/// which `dms` 0.6 no longer writes.
+pub(crate) fn content_sha(o: &Value) -> Option<Option<String>> {
+    let v = o.pointer("/content/sha256").filter(|v| !v.is_null())?;
+    Some(v.as_str().and_then(norm_hash))
+}
+
 /// Whether the kernel part of a report matches the kernel found now: kernel version, upload path,
 /// render form (a missing one counts as `null`), and the versions of `dms` and `mail`. A report
 /// made against another kernel or module version does not serve an `apply`.
