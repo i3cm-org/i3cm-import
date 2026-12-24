@@ -315,7 +315,8 @@ impl Run<'_> {
                     );
                     let unanswered = self.api.c.unanswered();
                     let answer = self.api.module_op("dms", "import", &body, &key);
-                    if self.api.c.unanswered() != unanswered {
+                    let lost = self.api.c.unanswered() != unanswered;
+                    if lost {
                         // an attempt of this call got no answer and may have stored the document,
                         // whatever the repeat says: from here on as after an earlier run, and a
                         // snapshot drawn before it does not count
@@ -352,7 +353,10 @@ impl Run<'_> {
                             return self.existing(&mut e, existing, sent_before);
                         }
                         // two imports of the same content at once: the other one won
-                        Err(err) if err.is("integrity.not_unique") => return self.existing(&mut e, None, sent_before),
+                        Err(err) if err.is("integrity.not_unique") => {
+                            let id = if lost { self.repull(&sha)? } else { None };
+                            return self.existing(&mut e, id, sent_before);
+                        }
                         Err(err) if err.class() == Class::UploadGone => {
                             if err.is("ticket.invalid") {
                                 // used or expired: nothing is left to expire, so it is no orphan
@@ -360,6 +364,13 @@ impl Run<'_> {
                             }
                             if let Some(id) = self.repull(&sha)? {
                                 return self.existing(&mut e, Some(id), sent_before);
+                            }
+                            if lost {
+                                // the module may still be storing it: nothing goes up again now, the
+                                // next run looks into the target first
+                                self.core.discard(&mut e, "gone")?;
+                                self.core.open(&mut e, &err)?;
+                                return self.core.unanswered();
                             }
                             if !sent_before || send_anyway {
                                 e.first_sent_at = None;
@@ -379,8 +390,7 @@ impl Run<'_> {
                         }
                         Err(err) => {
                             // refused: this request stored nothing; an earlier one may have
-                            let refused =
-                                matches!(err.class(), Class::Halt | Class::Rejected | Class::WaitDoc) && err.status.is_some_and(|s| (400..500).contains(&s));
+                            let refused = !err.may_have_run() && !matches!(err.class(), Class::InProgress | Class::KeyConflict);
                             if refused && (!sent_before || send_anyway) {
                                 e.first_sent_at = None;
                                 self.save(&mut e)?;

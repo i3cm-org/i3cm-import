@@ -104,6 +104,16 @@ impl ApiError {
         self.error_id.as_deref() == Some(id)
     }
 
+    /// Whether the request may have been carried out although this answer says nothing about it: no
+    /// answer, 408, a 5xx or `module.timeout`. The busy codes refuse before anything is done.
+    pub fn may_have_run(&self) -> bool {
+        match self.error_id.as_deref() {
+            Some("order.retry" | "tenant.busy" | "tenant.syncing" | "upload.too_many") => false,
+            Some("module.timeout") => true,
+            _ => self.status.is_none_or(|s| s == 408 || s >= 500),
+        }
+    }
+
     /// Code for log and report: the `error_id`, else `http.<status>`, else `network`.
     pub fn code(&self) -> String {
         match (&self.error_id, self.status) {
@@ -237,8 +247,7 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// How many requests so far ended without a final answer: a broken connection, 408, a 5xx or
-    /// `module.timeout`. The kernel may have carried them out. Read before and after a call, it tells
+    /// How many requests so far ended without a final answer ([`ApiError::may_have_run`]). Read before and after a call, it tells
     /// whether one of its attempts was lost, whatever the last one answered.
     pub fn unanswered(&self) -> u64 {
         self.unanswered.get()
@@ -262,7 +271,7 @@ impl<'a> Client<'a> {
             Ok(r) => Err(ApiError::from_response(&r)),
         };
         if let Err(e) = &answer
-            && (e.status.is_none_or(|s| s == 408 || s >= 500) || e.is("module.timeout"))
+            && e.may_have_run()
         {
             self.unanswered.set(self.unanswered.get() + 1);
         }

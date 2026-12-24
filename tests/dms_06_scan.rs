@@ -658,7 +658,7 @@ fn a_lost_answer_counts_although_the_repeat_is_refused() {
             // the import before it has drawn the snapshot again in this run
             h.file("a.pdf", &pdf("a"));
             let duplicate = Action::Respond(error_response(409, "dms.duplicate", json!({})));
-            h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![duplicate]));
+            h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![duplicate]).with_body("a.pdf"));
         }
         if dms07 {
             h.file("b.pdf", &b);
@@ -693,6 +693,12 @@ fn a_lost_answer_counts_although_the_repeat_is_refused() {
 /// stored by it, so the entry is an ordinary rejection.
 #[test]
 fn a_refused_resend_is_not_remembered_as_sent() {
+    resend(vec![], false);
+    // unless an attempt of the resend itself got no answer
+    resend(vec![Action::ForwardThenNetwork], true);
+}
+
+fn resend(mut actions: Vec<Action>, remembered: bool) {
     let h = without_texts("0.7.0");
     let b = pdf("b");
     h.file("b.pdf", &b);
@@ -703,13 +709,68 @@ fn a_refused_resend_is_not_remembered_as_sent() {
     e.first_sent_at = Some("2026-01-30T10:00:00Z".into());
     h.state().put(&e).unwrap();
     assert_eq!(h.simulate(), 0, "{}", h.err.text());
-    let refused = Action::Respond(error_response(422, "dms.bad_params", json!({})));
-    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![refused]));
+    actions.push(Action::Respond(error_response(422, "dms.bad_params", json!({}))));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", actions));
     let retry = ApplyOpts {
         retry_rejected: true,
         ..Default::default()
     };
     assert_eq!(h.apply_with(retry), 1, "{}", h.err.text());
     let e = h.entry(&b);
-    assert_eq!((e.error_id.as_deref(), e.first_sent_at), (Some("dms.bad_params"), None));
+    assert_eq!((e.error_id.as_deref(), e.first_sent_at.is_some()), (Some("dms.bad_params"), remembered));
+}
+
+/// The module still stores the document when the repeat finds the ticket used and the snapshot shows
+/// nothing yet: nothing is uploaded again in that run, and the next one finds the document.
+#[test]
+fn an_import_still_running_is_not_sent_again_in_the_same_run() {
+    for (id, stored) in [("module.timeout", true), ("http", true), ("module.timeout", false)] {
+        let h = without_texts("0.7.0");
+        let b = pdf("b");
+        h.file("b.pdf", &b);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        let lost = if id == "http" {
+            Action::Network
+        } else {
+            Action::Respond(error_response(504, id, json!({})))
+        };
+        let used = Action::Respond(error_response(409, "ticket.invalid", json!({})));
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![lost, used]));
+        assert_eq!(h.apply(), 1, "{}", h.err.text());
+        assert_eq!((h.imports().len(), h.mock.count("POST", "/upload/")), (2, 1));
+        let e = h.entry(&b);
+        assert_eq!((e.stage.as_str(), e.import_result.clone(), e.first_sent_at.is_some()), ("seen", None, true));
+        if stored {
+            file_meanwhile(&mut h.mock.fake.borrow_mut(), &b);
+        }
+        h.advance(60);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock.clear_log();
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert_eq!(h.imports().len(), usize::from(!stored));
+        let result = if stored { "existing" } else { "created" };
+        assert_eq!(h.entry(&b).import_result.as_deref(), Some(result));
+    }
+}
+
+/// A busy kernel refuses before anything is done: the document found afterwards is not ours, and an
+/// entry whose run ends that way was not sent.
+#[test]
+fn a_busy_answer_is_no_lost_one() {
+    let b = pdf("b");
+    let h = channel_kernel();
+    h.file_with_text("b.pdf", &b, "# B\n\nText.\n");
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    let busy = || Action::Respond(error_response(503, "tenant.busy", json!({})));
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![busy(), Action::Hook(b_filed_meanwhile)]));
+    assert_eq!(h.apply(), 0, "{}", h.err.text());
+    assert_eq!(h.entry(&b).text_result.as_deref(), Some("skipped:not_ours"));
+
+    let h = without_texts("0.7.0");
+    h.file("b.pdf", &b);
+    assert_eq!(h.simulate(), 0, "{}", h.err.text());
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", (0..6).map(|_| busy()).collect()));
+    assert_eq!(h.apply(), 3, "{}", h.err.text());
+    assert!(h.entry(&b).first_sent_at.is_none());
 }

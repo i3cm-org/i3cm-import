@@ -23,7 +23,10 @@ was uploaded again when the state did not know it.
    it lies in the source room, nothing is sent; the entry is booked as `existing`.
 2. The state keeps `first_sent_at` from the first import request on, also when the upload expires. A refusal
    clears it, unless an earlier request had no answer, in an earlier run or in the same call (a broken
-   connection or `module.timeout` before the automatic repeat). The text step runs for a document found this way only when it is set; otherwise the text
+   connection, 408, a 5xx or `module.timeout` before the automatic repeat; the busy codes are refusals).
+   A refused resend with `--retry-rejected` clears it in any case. When an attempt had no answer and its
+   repeat finds the ticket used, nothing is uploaded again in that run: the module may still be storing
+   the document, and the next run looks into the target first. The text step runs for a document found this way only when it is set; otherwise the text
    result is `skipped:not_ours`, as before.
 3. When it is set and the content lies in another room only, the document may be ours, moved since, or
    another one. From `dms` 0.7 on (and when the module names no version on the ticket path) the entry is then rejected with `import.maybe_stored` instead of being
@@ -47,11 +50,11 @@ was uploaded again when the state did not know it.
   simulate report) is stored as a second document. This matters when the state is lost after the
   documents were moved out of the source room: keep the state, and read that count before `apply`.
 - A file that another client files during a run is stored a second time, with `duplicateOf`.
-- After `--retry-rejected` any document in the source room with this content counts as the tool's own and
-  gets the text, also one that another client filed.
-- A run that stops between the new upload and the import of an entry sent with `--retry-rejected` may need
-  the switch once more. If its document was moved back to the source room meanwhile, the entry is taken as
-  known and the document stays without its text.
+- For an entry with `import.maybe_stored`, `--retry-rejected` takes any document in the source room with
+  this content as the tool's own; it gets the text, also when another client filed it.
+- The switch is needed once more when the run stops before the new upload is recorded, or when the
+  resend itself gets no answer. When the run stops after the new upload and the document is moved back to
+  the source room before the next run, the entry is taken as known and the document stays without its text.
 - States of earlier versions do not show every lost answer: an import whose upload had been given up
   before the upgrade, in a run that then stopped, left no trace. If its document was moved out of the
   source room, the file is stored a second time.
