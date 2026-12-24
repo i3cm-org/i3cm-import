@@ -149,6 +149,13 @@ fn a_refused_archive_pdf_does_not_keep_the_mail_out() {
     assert_eq!((released(&h), calls(&h, ATTACH).len()), (1, 0));
     assert_eq!(h.entry(&a, MB_A).stage, "imported");
 
+    // any refusal that names the archive PDF does the same
+    let h2 = k016();
+    mail_with_pdf(&h2, "r2");
+    h2.mock.rule(Rule::new("POST", IMPORT, vec![Action::Respond(err(422, "mail.bad_archive_ref"))]));
+    assert_eq!(approved_run(&h2, 10), 1);
+    assert_eq!((results(&h2)["created"].clone(), released(&h2)), (json!(1), 1));
+
     // with a proper file it is carried over later
     put_pdf(&p, &pdf("r1"));
     let o = ApplyOpts {
@@ -219,6 +226,18 @@ fn a_lost_ticket_sends_the_mail_alone_and_attaches_the_pdf() {
     assert_eq!(approved_run(&h, 10), 0, "{}", h.err.text());
     assert_eq!((pdf_uploads(&h), calls(&h, ATTACH).len()), (2, 2));
     assert_eq!(arc_entry(&h, &a).unwrap().import_result.as_deref(), Some("stored"));
+}
+
+/// A mail whose upload is gone twice is refused, and the ticket of its archive PDF is released.
+#[test]
+fn a_mail_lost_twice_keeps_no_ticket_of_its_pdf() {
+    let h = k016();
+    let (a, _) = mail_with_pdf(&h, "g3");
+    let gone = || Action::Respond(err(409, "ticket.invalid"));
+    h.mock.rule(Rule::new("POST", IMPORT, vec![gone(), gone()]));
+    assert_eq!(approved_run(&h, 10), 1);
+    assert_eq!(results(&h)["rejected"]["ticket.invalid"], 1);
+    assert!(arc_entry(&h, &a).unwrap().upload_id.is_none());
 }
 
 fn stored_then_timeout(f: &mut Fake, req: &Request) -> Option<Response> {

@@ -109,7 +109,8 @@ impl Run<'_> {
     }
 
     /// The mail has an archive PDF. It is this tool's own when the ticket went along with an import of
-    /// this run and is used up (the answer was lost, or did not name the archive PDF).
+    /// this run and is used up (the answer was lost, or did not name the archive PDF). A ticket that
+    /// expired in between looks the same: then only the counters are wrong.
     fn copy_found(&mut self, e: &mut Entry) -> Result<(), Stop> {
         if self.a12.sent.contains(&e.key)
             && let Some(ticket) = e.upload_id.clone()

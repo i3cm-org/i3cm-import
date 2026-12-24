@@ -467,7 +467,7 @@ freezing the holding below do not apply
 - **New mails:** the archive PDF is uploaded before the import and goes along in the call
   (`archivePdf {ticket, sha256}`); counted in `stored` and in `with_import`.
 - **The archive PDF never keeps the mail out.** When the module refuses it (`mail.not_a_pdf`,
-  `mail.content_changed`, `mail.bad_params`), the mail is imported without it and the archive PDF is
+  `mail.content_changed`, `mail.bad_archive_ref`, `mail.bad_params`), the mail is imported without it and the archive PDF is
   rejected (exit 1). After `module.timeout`, or when one of the two uploads was gone, the mail is
   imported alone and the archive PDF is handed over right after it. When the import had run through
   all the same, the mail is `existing` and its archive PDF is counted in `stored` and `with_import`.

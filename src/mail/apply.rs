@@ -558,6 +558,9 @@ impl Run<'_> {
                                 continue;
                             }
                             let err = crate::api::ApiError::local(e.error_id.as_deref().unwrap_or("upload.not_found"));
+                            if let Some(p) = pdf.as_mut().filter(|p| p.stage == "uploaded") {
+                                self.arc.as_mut().expect("archive core").discard(p, "mail_not_imported")?;
+                            }
                             return self.core.reject(&mut e, &err);
                         }
                     }

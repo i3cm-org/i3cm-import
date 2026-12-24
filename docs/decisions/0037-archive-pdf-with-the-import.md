@@ -22,7 +22,7 @@ for a mail already stored with `mail:attachArchivePdf`, which needs only the rig
 2. The archive PDF is uploaded before the import and goes along in the same call. Its ticket is part of
    the idempotency key.
 3. An archive PDF never keeps a mail out. When the module refuses it (`mail.not_a_pdf`,
-   `mail.content_changed`, `mail.bad_params` for it) or the call ends with `module.timeout`, the mail is
+   `mail.content_changed`, `mail.bad_archive_ref`, `mail.bad_params` for it) or the call ends with `module.timeout`, the mail is
    imported without it. A refused PDF is booked as rejected; after a timeout, or when one of the two
    uploads was gone, the archive step hands the PDF over with `attachArchivePdf`. A call that timed out
    may have run through: then the mail is found in the target, and a used ticket shows that the archive
