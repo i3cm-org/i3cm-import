@@ -553,9 +553,17 @@ impl Run<'_> {
         };
         for p in &c.parts {
             let sha = crate::config::hex(&Sha256::digest(&p.decoded));
-            let Some(h) = self.put_bytes(e, &p.decoded, "application/octet-stream")? else {
-                self.drop_large(&l, true, true)?;
-                return Ok(None);
+            let h = match self.put_bytes(e, &p.decoded, "application/octet-stream") {
+                Ok(Some(h)) => h,
+                Ok(None) => {
+                    self.drop_large(&l, true, true)?;
+                    return Ok(None);
+                }
+                Err(s) => {
+                    // no order names these uploads yet; the stop itself is what gets reported
+                    let _ = self.drop_large(&l, true, true);
+                    return Err(s);
+                }
             };
             l.parts.push(json!({"part": p.path, "upload": h, "size": p.decoded.len(), "sha256": sha}));
         }
@@ -564,20 +572,25 @@ impl Run<'_> {
 
     /// The uploads beside the original of a large mail that nothing holds: the `stripped` copy, which
     /// is only read, and with `parts` the parts as well. `settled`: no order can take them any more.
+    /// When a release stops the run, that upload and the ones after it are recorded as orphans.
     fn drop_large(&mut self, l: &Large, parts: bool, settled: bool) -> Result<(), Stop> {
         let mut uploads = vec![(l.stripped.as_str(), l.stripped_size)];
         if parts {
             let of = |p: &'_ Value| p["size"].as_u64().unwrap_or(0);
             uploads.extend(l.parts.iter().filter_map(|p| Some((p["upload"].as_str()?, of(p)))));
         }
+        let mut stopped = None;
         for (handle, size) in uploads {
-            if settled {
-                self.core.discard_upload(handle, size, "large_mail")?;
-            } else {
+            if !settled {
                 self.core.orphan(handle, size, "large_mail_open")?;
+            } else if stopped.is_some() {
+                self.core.orphan(handle, size, "large_mail")?;
+            } else if let Err(s) = self.core.discard_upload(handle, size, "large_mail") {
+                self.core.orphan(handle, size, "large_mail")?;
+                stopped = Some(s);
             }
         }
-        Ok(())
+        stopped.map_or(Ok(()), Err)
     }
 
     /// Uploads bytes held in memory; `None` when the entry was booked (left open or rejected).

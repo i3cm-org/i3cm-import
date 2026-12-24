@@ -2179,6 +2179,69 @@ fn uploads_of_a_large_mail_are_released_after_a_final_answer_only() {
 }
 
 #[test]
+fn a_stop_leaves_no_unrecorded_uploads_of_a_large_mail() {
+    let busy = || vec![Action::Respond(err(503, "tenant.busy")); 60];
+    // a release takes "busy" as a refusal; this code stops the run
+    let halt = || vec![Action::Respond(err(503, "tenant.upgrade_pending")); 60];
+    // the original and the stripped copy go up, the part meets a stop: no order names the copy yet
+    let part_stops = |h: &MH| {
+        let mut a = vec![Action::Forward, Action::Forward];
+        a.extend(busy());
+        h.mock.rule(Rule::new("POST", "/upload/", a));
+    };
+    let (h, big) = large_013();
+    part_stops(&h);
+    assert_eq!(h.apply_n(10), 3, "{}", h.err.text());
+    assert!(h.imports().is_empty());
+    assert_eq!(released(&h).len(), 1, "the stripped copy");
+    assert!(h.state().orphans().unwrap().is_empty());
+    let e = h.entry(&big, MB_A);
+    assert_eq!(e.stage, "uploaded", "the original keeps its ticket");
+    assert_ne!(e.upload_id.as_deref(), Some(released(&h)[0].as_str()));
+
+    // the release stops as well: the copy is recorded
+    let (h, big) = large_013();
+    part_stops(&h);
+    h.mock.rule(Rule::new("POST", "/v1/tickets/release", halt()));
+    assert_eq!(h.apply_n(10), 3, "{}", h.err.text());
+    let orphans = h.state().orphans().unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].2, "large_mail");
+    assert_ne!(h.entry(&big, MB_A).upload_id.as_deref(), Some(orphans[0].0.as_str()));
+
+    // a duplicate whose releases stop: copy and part are both recorded, with their sizes
+    let (h, _) = large_013();
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(err(409, "mail.duplicate"))],
+    ));
+    h.mock.rule(Rule::new("POST", "/v1/tickets/release", halt()));
+    assert_eq!(h.apply_n(10), 3, "{}", h.err.text());
+    let b = &h.imports()[0];
+    let orphans = h.state().orphans().unwrap();
+    for handle in [&b["stripped"], &b["parts"][0]["upload"]] {
+        let o = orphans.iter().find(|o| Some(o.0.as_str()) == handle.as_str());
+        assert!(o.is_some_and(|o| o.3 > 0), "{handle} in {orphans:?}");
+    }
+}
+
+#[test]
+fn an_archive_pdf_not_needed_any_more_is_released() {
+    let h = k012();
+    h.mock.releases();
+    stock(&h, 1);
+    h.mock
+        .rule(Rule::new("POST", "/v1/modules/mail/ops/storeArchivePdf", vec![Action::Hook(worker_won)]));
+    assert_eq!(arc_run(&h, Some(10)), 0, "{}", h.err.text());
+    let sent = stores(&h);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(released(&h), [sent[0]["upload"].as_str().unwrap()]);
+    assert!(h.state().orphans().unwrap().is_empty());
+    assert_eq!(arc_report(&h)["lost_race"], 1);
+}
+
+#[test]
 fn mail_014_keeps_the_archive_pdf_bound() {
     // `storeArchivePdf` takes at most 16 MiB also from mail 0.14 on: the PDF is still left out
     let h = k014();
