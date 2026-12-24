@@ -70,7 +70,7 @@ Notes:
 | Changed | `upload.checksum_mismatch` | `skipped:changed`; the upload is discarded |
 | In progress | `idempotency.in_progress`, `upload.completing` | repeated with the same key (5, 15, 30, 60, 120 s), then the entry stays open |
 | Key conflict | `idempotency.conflict` | the entry stays open; report it |
-| Upload gone | `upload.expired`, `upload.not_found`, `upload.consumed`, `ticket.invalid`, `upload.session_not_found` | look for the document in a fresh snapshot, else upload once more |
+| Upload gone | `upload.expired`, `upload.not_found`, `upload.consumed`, `ticket.invalid`, `upload.session_not_found` | look for the document in a fresh snapshot, else upload once more; after a `dms:import` without an answer in the same call the entry stays open for the next run instead |
 | Upload incomplete | `upload.incomplete` | send the missing parts once |
 | Upload broken | `upload.bad_part`, `upload.part_conflict`, `upload.bad_checksum`, `upload.part_too_large` | discard, upload once more |
 | Wait for document | `lock.held`, `version.changed` | text step: a few tries, then `skipped:locked` / `skipped:conflict` |

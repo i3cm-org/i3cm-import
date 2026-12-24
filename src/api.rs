@@ -105,10 +105,20 @@ impl ApiError {
     }
 
     /// Whether the request may have been carried out although this answer says nothing about it: no
-    /// answer, 408, a 5xx or `module.timeout`. The busy codes refuse before anything is done.
+    /// answer, 408, a 5xx or `module.timeout`. The codes for a busy or closed module refuse before anything is done.
     pub fn may_have_run(&self) -> bool {
         match self.error_id.as_deref() {
-            Some("order.retry" | "tenant.busy" | "tenant.syncing" | "upload.too_many") => false,
+            Some(
+                "order.retry"
+                | "tenant.busy"
+                | "tenant.syncing"
+                | "upload.too_many"
+                | "tenant.upgrade_pending"
+                | "module.upgrade_pending"
+                | "module.inactive"
+                | "dms.source_closing"
+                | "dms.channel_paused",
+            ) => false,
             Some("module.timeout") => true,
             _ => self.status.is_none_or(|s| s == 408 || s >= 500),
         }

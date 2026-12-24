@@ -23,8 +23,8 @@ was uploaded again when the state did not know it.
    it lies in the source room, nothing is sent; the entry is booked as `existing`.
 2. The state keeps `first_sent_at` from the first import request on, also when the upload expires. A refusal
    clears it, unless an earlier request had no answer, in an earlier run or in the same call (a broken
-   connection, 408, a 5xx or `module.timeout` before the automatic repeat; the busy codes are refusals).
-   A refused resend with `--retry-rejected` clears it in any case. When an attempt had no answer and its
+   connection, 408, a 5xx or `module.timeout` before the automatic repeat; the codes for a busy or closed module are refusals).
+   A refused resend with `--retry-rejected` clears it too, unless the resend itself got no answer. When an attempt had no answer and its
    repeat finds the ticket used, nothing is uploaded again in that run: the module may still be storing
    the document, and the next run looks into the target first. The text step runs for a document found this way only when it is set; otherwise the text
    result is `skipped:not_ours`, as before.

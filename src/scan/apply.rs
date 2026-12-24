@@ -354,7 +354,7 @@ impl Run<'_> {
                         }
                         // two imports of the same content at once: the other one won
                         Err(err) if err.is("integrity.not_unique") => {
-                            let id = if lost { self.repull(&sha)? } else { None };
+                            let id = if lost || sent_before { self.repull(&sha)? } else { None };
                             return self.existing(&mut e, id, sent_before);
                         }
                         Err(err) if err.class() == Class::UploadGone => {
