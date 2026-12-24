@@ -2204,13 +2204,14 @@ fn a_stop_leaves_no_unrecorded_uploads_of_a_large_mail() {
     part_stops(&h);
     h.mock.rule(Rule::new("POST", "/v1/tickets/release", halt()));
     assert_eq!(h.apply_n(10), 3, "{}", h.err.text());
+    assert_eq!(h.latest("mail-apply")["results"]["stopped"], "tenant.busy", "the first stop is reported");
     let orphans = h.state().orphans().unwrap();
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0].2, "large_mail");
     assert_ne!(h.entry(&big, MB_A).upload_id.as_deref(), Some(orphans[0].0.as_str()));
 
     // a duplicate whose releases stop: copy and part are both recorded, with their sizes
-    let (h, _) = large_013();
+    let (h, big) = large_013();
     h.mock.rule(Rule::new(
         "POST",
         "/v1/modules/mail/ops/import",
@@ -2224,6 +2225,51 @@ fn a_stop_leaves_no_unrecorded_uploads_of_a_large_mail() {
         let o = orphans.iter().find(|o| Some(o.0.as_str()) == handle.as_str());
         assert!(o.is_some_and(|o| o.3 > 0), "{handle} in {orphans:?}");
     }
+    let e = h.entry(&big, MB_A);
+    assert_eq!((e.stage.as_str(), e.upload_id.as_deref()), ("uploaded", b["upload"].as_str()));
+
+    // a kernel that stays busy is asked for one release only, with its repeats
+    let (h, _) = large_013();
+    h.mock.rule(Rule::new(
+        "POST",
+        "/v1/modules/mail/ops/import",
+        vec![Action::Respond(err(409, "mail.duplicate"))],
+    ));
+    h.mock.rule(Rule::new("POST", "/v1/tickets/release", busy()));
+    assert_eq!(h.apply_n(10), 0, "{}", h.err.text());
+    let mut asked = released(&h);
+    asked.dedup();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(h.state().orphans().unwrap().len(), 3);
+}
+
+#[test]
+fn a_part_whose_upload_fails_is_released_or_recorded() {
+    // the kernel stored other bytes for the part: its ticket and the stripped copy are released
+    let (h, _) = large_013();
+    let other = json_response(200, json!({"ticket": "tk_other", "sha256": "00"}));
+    h.mock
+        .rule(Rule::new("POST", "/upload/", vec![Action::Forward, Action::Forward, Action::Respond(other)]));
+    h.apply_n(10);
+    assert!(h.imports().is_empty());
+    let sent = released(&h);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.contains(&"tk_other".to_string()));
+
+    // a stop in the middle of an upload session of the part: the session is recorded
+    let (h, big) = large_013();
+    h.single_limit.set(1 << 20);
+    let mut a = vec![Action::Forward, Action::Forward, Action::Forward];
+    a.extend(vec![Action::Respond(err(503, "tenant.busy")); 60]);
+    // original: open and complete; part: open, then the stop at complete
+    h.mock.rule(Rule::new("POST", "/upload/t-1/sessions", a));
+    assert_eq!(h.apply_n(10), 3, "{}", h.err.text());
+    assert!(h.imports().is_empty());
+    assert_eq!(released(&h).len(), 1, "the stripped copy");
+    let orphans = h.state().orphans().unwrap();
+    assert_eq!(orphans.len(), 1, "{orphans:?}");
+    assert!(!orphans[0].0.starts_with("tk_") && orphans[0].3 > 1 << 20, "{orphans:?}");
+    assert_eq!(h.entry(&big, MB_A).stage, "uploaded");
 }
 
 #[test]

@@ -66,6 +66,7 @@ pub struct MH {
     pub out: Buf,
     pub err: Buf,
     pub rehash: std::cell::Cell<bool>,
+    pub single_limit: std::cell::Cell<u64>,
 }
 
 impl MH {
@@ -100,6 +101,7 @@ impl MH {
             out: Buf::default(),
             err: Buf::default(),
             rehash: std::cell::Cell::new(false),
+            single_limit: std::cell::Cell::new(64 * 1024 * 1024),
         };
         h.write(&h.yaml(MAP, ""));
         h
@@ -188,7 +190,7 @@ limits:
             connect: Box::new(move |_, _| Ok(m.clone() as Rc<dyn Transport>)),
             home: self.root.clone(),
             salt: Some(SALT.to_vec()),
-            single_limit: 64 * 1024 * 1024,
+            single_limit: self.single_limit.get(),
             part_size: 8 * 1024 * 1024,
             rehash: self.rehash.get(),
         }

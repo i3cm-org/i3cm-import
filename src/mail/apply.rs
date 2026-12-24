@@ -598,9 +598,26 @@ impl Run<'_> {
         let sha = crate::config::hex(&Sha256::digest(data));
         let key = crate::api::upload_key(&sha);
         let mut cur = std::io::Cursor::new(data);
-        match self.core.up.put(&mut cur, data.len() as u64, &sha, media_type, &key, None, &mut |_| Ok(())) {
+        let size = data.len() as u64;
+        let mut session = None;
+        let put = self.core.up.put(&mut cur, size, &sha, media_type, &key, None, &mut |id| {
+            session = Some(id.to_string());
+            Ok(())
+        });
+        // no entry holds these uploads: what the kernel keeps of a failed one is dropped here
+        match (&put, session) {
+            (Err(PutError::Changed(Some(ticket))), _) => {
+                if let Err(s) = self.core.discard_upload(ticket, size, "large_mail") {
+                    self.core.orphan(ticket, size, "large_mail")?;
+                    return Err(s);
+                }
+            }
+            (Err(_), Some(id)) => self.core.orphan(&id, size, "large_mail")?,
+            _ => {}
+        }
+        match put {
             Ok(h) => {
-                self.core.t.bytes_uploaded += data.len() as u64;
+                self.core.t.bytes_uploaded += size;
                 Ok(Some(h))
             }
             Err(PutError::Record(f)) => Err(Stop::Fail(f)),

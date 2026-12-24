@@ -562,7 +562,9 @@ impl Uploader for UploaderV012<'_> {
             Err(e) if e.class() == Class::Halt => Err(e),
             Err(e) => {
                 // kernels before 0.12.5 answer a path they do not route with a bare 404
-                if e.is("request.unknown_path") || e.status == Some(405) || (e.status == Some(404) && e.error_id.is_none()) {
+                let no_route = e.is("request.unknown_path") || e.status == Some(405) || (e.status == Some(404) && e.error_id.is_none());
+                // a kernel that stays away through all repeats is not asked for every further ticket
+                if no_route || e.class() == Class::Transient {
                     self.no_release.set(true);
                 }
                 Ok(Discard::Unsupported)
