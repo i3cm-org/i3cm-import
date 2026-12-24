@@ -100,7 +100,7 @@ same id, so the configuration stays
 Kernel 0.12: objects name their readable `rooms`; a report made before a kernel upgrade does not
 serve an `apply` after it; mails are frozen on import, and archive PDFs are carried over only to
 frozen mails with an open archive task. Freezing the mails imported before the upgrade
-(`--freeze-stock`) is a separate step with its own consent and a dry run
+(`--freeze-stock`, only before `mail` 0.16) is a separate step with its own consent and a dry run
 ([docs/operator/running.md](docs/operator/running.md#upgrading-the-target-kernel), decisions 0030 to
 0034). Built and tested against the fake kernel only.
 

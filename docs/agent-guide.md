@@ -138,7 +138,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `skipped.text_too_large` | 1 (the run goes on) | A text response file is larger than texts.attachments.max_response_bytes: the text is not taken. It is listed under not_imported.texts_too_large and the run ends with exit code 1. | Raise texts.attachments.max_response_bytes (at most 16 MiB), or leave the text to the target's text drones. |
 | `archive.task_unreadable` | 1 (ends the archive step) | Three times in a row the archive task of a frozen mail could not be read: the archive step ends for this run (the run goes on and ends with exit code 1). | Have mail:archiverRead assigned to the account on the room mail, then run --archive-only again. |
 | `archive.worker_race` | 1 (ends the archive step) | Five times in a row an archive PDF was already stored when this tool sent its own: an archive worker runs on the tenant. The archive step ends for this run (the run goes on and ends with exit code 1). | Have the archive worker on the tenant stopped, then run --archive-only again. |
-| `archive.freeze_unsupported` | 2 | --freeze-stock needs --archive-only, the ticket path (kernel 0.12) and a mail module with the operation freezeStock; the preview needs freezeStock with dryRun. | Use --freeze-stock only with --archive-only against a mail module that offers freezeStock. |
+| `archive.freeze_unsupported` | 2 | --freeze-stock needs --archive-only, the ticket path (kernel 0.12) and a mail module with the operation freezeStock; the preview needs freezeStock with dryRun. From mail 0.16 on (context mail-0.16) the module freezes its mails itself, last, and both switches are refused. | Use --freeze-stock only with --archive-only against a mail module before 0.16 that offers freezeStock; from 0.16 on leave the switch out. |
 | `archive.freeze_unbounded` | 2 | --freeze-stock and --freeze-preview need --max-freeze greater than 0 in every run. | Give --max-freeze greater than 0. |
 | `archive.freeze_not_approved` | 2 | approval.freeze_stock.by or .date is empty: the approval of the mapping does not cover freezing the holding. freezeStock acts on all mails of the tenant that the account can read, and cannot be undone: it freezes received and sent mails, also those of the IMAP drone and of other imports, with their attachments, embedded mails and deposits; it deletes deposits (mail:Deposit) in the state preview and confirmed and sets deposits in the state queued to failed; on received mails with a TNEF attachment waiting it sets waitsFor and moves the attachments to the work room mail-work/tnef (these mails freeze only after the TNEF worker reported), and on sent mails it sets tnefStatus of waiting attachments to skipped; it opens an archive task for every frozen mail without an archive PDF; mails in Junk, Trash and Drafts are left out. | After the owner of the mails decided that this account freezes the holding, set approval.freeze_stock.by and .date. |
 | `archive.freeze_denied` | 2 | freezeStock answered rights.denied to the preview: the account lacks the right to freeze the mails of the tenant. | Have mail:mailboxAdmin assigned to the account for a limited time, run the preview, then have it withdrawn. |
@@ -206,6 +206,9 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
   `apply`.
 
 ## Freezing the holding
+
+This applies to `mail` modules before 0.16; later ones freeze their mails themselves, and the tool
+refuses both switches.
 
 An `apply` whose archive step or `freezeStock` stopped ends with exit code 1; the report names the
 code under `results.archive.stopped` or `results.archive.freeze_stock.stopped`. Never pass

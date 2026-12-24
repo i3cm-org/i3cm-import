@@ -51,7 +51,7 @@ Reads an array of `{name, active, operations: [string], version?}`. Requires `dm
 `version` is optional (kernel 0.11 does not name it); the versions of `dms` and `mail` are printed by
 `check` and written to reports as `unknown` when absent. The mail commands require `mail` with
 `active: true` and the operation `import` (`target.module_missing` at `mail`); the archive step also
-needs `storeArchivePdf` (otherwise it does not start). On the ticket path the `dms` version decides
+needs `storeArchivePdf`, or `attachArchivePdf` from `mail` 0.16 on (otherwise it does not start). On the ticket path the `dms` version decides
 the default ticket parameter (`ticket` from `dms` 0.5.0 on). The form of
 `dms:render` follows the `dms` version as well (see below).
 
@@ -247,9 +247,37 @@ which is an allowed value). Before: `GET /v1/objects/{mailbox}` for every mailbo
 | `mail.not_a_mailbox` | stop (exit 3) |
 | `mail.bad_params`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, other 4xx | rejected |
 
+From `mail` 0.16 on (told by the operation `attachArchivePdf`), with `source.archive_pdf`, the body also
+holds `"archivePdf": {"ticket": "<ticket of the PDF>", "sha256": "<sha256 of the PDF>"}`, and the
+idempotency key has `|pdf:<ticket>` in its variant. The answer names `archivePdf` (the id) and `waiting`
+(`cut`, `tnef`, `recheck`, `archive` or null); `frozen` is always false.
+
+| Answer to an import with `archivePdf` | Result |
+|---|---|
+| `mail.not_a_pdf`, `mail.content_changed`, `mail.bad_params` (`param` `ticket` or `archivePdf…`) | the archive PDF is rejected; the mail is imported again without it (another key) |
+| `module.timeout` (after the repeat) | the mail is imported again without it; then `attachArchivePdf` with the same ticket |
+| upload gone | both are uploaded once more; the mail is imported without the archive PDF, then `attachArchivePdf` |
+
+### `mail:attachArchivePdf`
+
+From `mail` 0.16 on, for a mail already stored (stated contract of the module, not verified by this
+repository). Before: the batch read of the mail (`content.sha256`), `GET
+/v1/objects/{mail}/ends/archivePdf` and `…/ends/archiveCopies`, and each copy (`state` `open`: no PDF
+yet). Body `{"mail": "<id>", "ticket": "<ticket>", "sha256": "<sha256 of the PDF>"}`; idempotency key
+`op_key("mail", tenant, mailbox, sha256 of the PDF, "attach", ticket, mail)`.
+
+| Answer | Result |
+|---|---|
+| `{mail, archivePdf, existing: false}` | `stored` |
+| `existing: true` | `existing`; the ticket is released |
+| `mail.not_importer`, `mail.kernel_too_old` | the archive step stops for this run; exit code 1 |
+| `lock.held`, `version.changed`, `module.timeout` (after the repeat) | left open with ticket and key |
+| upload gone | one new upload, then rejected |
+| other 4xx | rejected; ten in a row end the step |
+
 ### `mail:storeArchivePdf`
 
-Only with `source.archive_pdf`, after the mail is imported. A mail the run did not create is read first
+Only before `mail` 0.16. Only with `source.archive_pdf`, after the mail is imported. A mail the run did not create is read first
 (`GET /v1/objects/{mail}`); with `attributes.archivePdfAt` set nothing is sent. Body:
 
 ```json
@@ -294,7 +322,7 @@ module's maintainers, not verified by this repository):
 
 #### `mail:freezeStock`
 
-Only with `mail apply --archive-only --freeze-stock` and with `mail check --freeze-preview`, only
+Only before `mail` 0.16, with `mail apply --archive-only --freeze-stock` and with `mail check --freeze-preview`, only
 when `GET /v1/modules` names `freezeStock` for `mail` (stated contract of the module, not verified by
 this repository). Body `{"limit": L, "after": "<next of the page before>"}` (no `after` at the start;
 the dry run adds `"dryRun": true` and starts with `{"dryRun": true, "limit": 1}`). Idempotency key:

@@ -149,6 +149,10 @@ behaviour as its maintainers state it, not verified by this repository.
 | | `mail:mailboxAdmin` | room `mail` | only for `mail check --freeze-preview` and `mail apply --freeze-stock`, assigned for the duration of these runs and withdrawn afterwards; in normal operation the import account has no right to write mailboxes |
 | | `dms:renderer` or `mail:textWorker` | room `mail` | `mail texts apply`: attachments are frozen with their mail; their text is a derived text and needs `derive` |
 
+From `mail` 0.16 on `mail:importer` is enough for the archive step: neither `mail:archiverRead` and
+`mail:archiverWrite` nor `mail:mailboxAdmin` is needed, and the archive worker may keep running. The
+rest of this section applies to earlier versions.
+
 Which profiles the import account gets for the archive step is decided by the operator of the
 tenant. Without `mail:archiverRead` the archive step ends with `archive.task_unreadable`; without
 `mail:archiverWrite` archive PDFs are rejected with `rights.denied` and three in a row end the step.

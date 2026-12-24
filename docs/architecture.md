@@ -20,7 +20,7 @@ flowchart LR
     API["/v1 API"]
     Up["upload path<br/>/v1/uploads (0.11)<br/>/upload/&lt;tenant&gt; (tickets)"]
     DMS["module dms<br/>import, render"]
-    MAIL["module mail<br/>import, storeArchivePdf"]
+    MAIL["module mail<br/>import, attachArchivePdf, storeArchivePdf"]
   end
   Src --> Tool
   Txt --> Tool
@@ -351,7 +351,8 @@ the state, the report writer and the per-entry upload step (`engine::Core`). Wha
   one repeat after `mail.no_date` with `source.no_date: mtime`. Mails are frozen on import under
   kernel 0.12 ([0015](decisions/0015-mails-frozen-on-import.md)).
 - **Archive PDFs.** Optionally, the archive PDF beside each original is carried over after the import
-  through `mail:storeArchivePdf`, as an entry of its own (`<sha256>|<mailbox>|archive`); it never
+  through `mail:storeArchivePdf` (from `mail` 0.16 on together with the mail in `mail:import`, or
+  through `mail:attachArchivePdf`: [0037](decisions/0037-archive-pdf-with-the-import.md)), as an entry of its own (`<sha256>|<mailbox>|archive`); it never
   replaces an archive PDF the mail has ([0026](decisions/0026-archive-pdfs-carried-over.md)).
 
 Trash, junk, drafts and spam stay an open question

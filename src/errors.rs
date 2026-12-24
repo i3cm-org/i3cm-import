@@ -368,8 +368,8 @@ pub const CODES: &[Code] = &[
     Code {
         id: "archive.freeze_unsupported",
         severity: Exit2,
-        explanation: "--freeze-stock needs --archive-only, the ticket path (kernel 0.12) and a mail module with the operation freezeStock; the preview needs freezeStock with dryRun.",
-        remedy: "Use --freeze-stock only with --archive-only against a mail module that offers freezeStock.",
+        explanation: "--freeze-stock needs --archive-only, the ticket path (kernel 0.12) and a mail module with the operation freezeStock; the preview needs freezeStock with dryRun. From mail 0.16 on (context mail-0.16) the module freezes its mails itself, last, and both switches are refused.",
+        remedy: "Use --freeze-stock only with --archive-only against a mail module before 0.16 that offers freezeStock; from 0.16 on leave the switch out.",
     },
     Code {
         id: "archive.freeze_unbounded",

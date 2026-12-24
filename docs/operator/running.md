@@ -402,6 +402,9 @@ archive task, except in folders named `Trash`, `Junk`, `Drafts` and while an att
 TNEF. Its answer names `frozen` and `waiting` (`tnef`, `folder` or null); both are kept in the state
 (`entry.frozen`, `entry.waiting`) and counted as `results.frozen` and
 `results.not_frozen.{folder,tnef,other}` (from `mail` 0.14 also `cut`). Without these fields (kernel 0.11) the counters are absent.
+From `mail` 0.16 on a mail stays open after its import, in every folder, and the module freezes it
+once its work is done. The report then holds `results.waiting.{cut,tnef,recheck,archive,none,other}`
+instead of the two: what the mails stored in this run wait for.
 Before `apply` on the ticket path the target folders must fit the kinds of their lines
 ([configuration.md](configuration.md#target-folder-and-kind)).
 
@@ -410,7 +413,7 @@ and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `no_date_i
 `mail` 0.14: the module found no date where the tool did, stored with the time of the import; one
 `WARN no_date_import_time` line per mail; not for mails stored uncut, for which the module gives no
 warning), `warnings`, `frozen` and
-`not_frozen` (kernel 0.12), `large`, `uncut` and `existing_unnamed` (from `mail` 0.14), `uploads_deleted`,
+`not_frozen` (kernel 0.12) or `waiting` (`mail` 0.16), `large`, `uncut` and `existing_unnamed` (from `mail` 0.14), `uploads_deleted`,
 `orphan_uploads`, `bytes_uploaded`, `deviation`, `only`, `upload_all`, `archive_only`, `stopped`, and
 with the archive step `archive` (below).
 
@@ -446,12 +449,42 @@ mail-0.11`). On the ticket path the contract of kernel 0.12 applies, see below.
 
 `simulate` counts the archive PDFs of the mapped mails (`archive_pdf.present`, `bytes`, `missing`,
 `too_large`, and `excluded_folder`: files in lines of kind `trash`, `junk`, `drafts` that are
-imported). `results.archive` of `apply` holds `contract` (`mail-0.11` or `mail-0.12`), `stored`,
+imported). `results.archive` of `apply` holds `contract` (`mail-0.11`, `mail-0.12` or `mail-0.16`), `stored`,
 `existing`, `rejected` and `open` (per code), `too_large`, `missing`, `no_id`, `uploaded`,
 `bytes_uploaded`, `skipped_changed`, `uploads_deleted`, `orphan_uploads`, `stopped`; under
-`mail-0.12` also `skipped` (per reason below), `sha_omitted`, `lost_race` and `warnings`. Under
+`mail-0.12` and `mail-0.16` also `skipped` (per reason below), `sha_omitted`, `lost_race` and
+`warnings`, and under `mail-0.16` `with_import`. Under
 kernel 0.11 the account needs the `mail` module's `archiver` profile (or another profile that may
 write the mail); for kernel 0.12 see [../tenant-admin/setup.md](../tenant-admin/setup.md#mailboxes).
+
+#### Archive PDFs from mail 0.16 on
+
+When the `mail` module offers `attachArchivePdf` on the ticket path (`results.archive.contract:
+mail-0.16`), neither a frozen mail nor a task is needed, and the sections on kernel 0.12 and on
+freezing the holding below do not apply
+([decisions/0037](../decisions/0037-archive-pdf-with-the-import.md)):
+
+- **New mails:** the archive PDF is uploaded before the import and goes along in the call
+  (`archivePdf {ticket, sha256}`); counted in `stored` and in `with_import`.
+- **The archive PDF never keeps the mail out.** When the module refuses it (`mail.not_a_pdf`,
+  `mail.content_changed`, `mail.bad_params`), the mail is imported without it and the archive PDF is
+  rejected (exit 1). After `module.timeout`, or when one of the two uploads was gone, the mail is
+  imported alone and the archive PDF is handed over right after it.
+- **Mails stored earlier**, open or frozen: `--archive-only` hands their archive PDFs over with
+  `mail:attachArchivePdf`. The bound of the first run, `--retry-rejected` and the rules on variants
+  (`skipped.other_variant`, `skipped.variant_unknown`) are those of kernel 0.12. A mail that has an
+  archive PDF keeps it (`existing`); this is read before the upload. An archive PDF that is still open
+  (work of the archive worker at a mail frozen earlier) is filled. A mail found as a duplicate while
+  its archive PDF was already uploaded gets it in the same run.
+- **Every folder:** mails in trash, junk and drafts folders get archive PDFs too
+  (`archive_pdf.excluded_folder` is 0).
+- `mail.not_importer` and `mail.kernel_too_old` stop the archive step for this run; the mails go on.
+  `lock.held`, `version.changed` and a repeated `module.timeout` leave the entry open with its ticket:
+  the next run of any kind goes on. Not readable: `skipped.unreadable` (the mail) or
+  `skipped.task_unreadable` (its archive PDFs; three in a row end the step).
+- `source.archive_meta` is not sent: the module takes no such values from an importer.
+- The tool freezes nothing: `--freeze-stock` and `--freeze-preview` end with
+  `archive.freeze_unsupported` (context `mail-0.16`).
 
 #### Archive PDFs under kernel 0.12
 
@@ -513,6 +546,8 @@ than a tenth of the frozen mails looked at had no task, `results.archive.warning
 clear it up with the operator of the `mail` module.
 
 #### Freezing the holding: `--freeze-stock`
+
+Only with a `mail` module before 0.16; from 0.16 on the module freezes its mails itself.
 
 Mails imported before the upgrade to kernel 0.12 are not frozen and have no archive task, so no
 archive PDF can be carried over to them. Whether the kernel upgrade, the operator of the tenant, or

@@ -28,6 +28,9 @@ All notable changes to this project are documented in this file. The format foll
   the next run asks again under the same key.
 - Files whose content lies elsewhere in the tenant (`new:duplicate_elsewhere`) are stored as a second
   document by `dms` 0.7.
+- An import attempt without an answer counts as sent although its automatic repeat in the same call is
+  refused: no second document, and a document found then is looked up in a fresh snapshot. A refused
+  resend, `lock.held` and `version.changed` no longer count as sent.
 
 ### Mails without a date with mail 0.14
 
@@ -37,6 +40,17 @@ All notable changes to this project are documented in this file. The format foll
   time. A mail the module still stores with the time of the import is counted as `no_date_import_time`,
   except one stored uncut, for which the module gives no warning.
 - Building needs Rust 1.98.
+
+### Archive PDFs with mail 0.16
+
+- From `mail` 0.16 on a mail stays open after its import and the module freezes it last. An archive PDF
+  goes along with the import (`archivePdf`); mails stored earlier, open or frozen and in every folder,
+  get it with `mail:attachArchivePdf` (`--archive-only`). A refused archive PDF does not keep the mail out.
+- The import account needs neither the archiver profiles nor `mail:mailboxAdmin` for it, and
+  `source.archive_meta` is not sent any more.
+- `--freeze-stock` and `--freeze-preview` are refused there (`archive.freeze_unsupported`).
+- The report of `mail apply` holds `results.waiting` instead of `results.frozen` and
+  `results.not_frozen`, and `results.archive.with_import`. Older `mail` modules are served as before.
 
 ### Unused tickets are released
 

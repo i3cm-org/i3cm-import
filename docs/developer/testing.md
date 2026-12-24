@@ -48,7 +48,7 @@ with sessions and pickup tickets, their release (`release`), `dms:import` (dupli
 0.5 and 0.6: no `mdplain`, `contentHash` checked, `dms.content_changed`), mailboxes, mail attachments with
 the reference end `attachments` (paged by `limit`/`offset`), `mail:import` (duplicate keys
 per room computed by `fake_mail_key`, `duplicateOf`, `mail.no_date`, warnings), `mail:storeArchivePdf`
-(`mail.not_waiting`, `mail.content_changed`, `mail.not_a_pdf`, `mail.kernel_too_old` before 0.11.1),
+(`mail.not_waiting`, `mail.content_changed`, `mail.not_a_pdf`, `mail.kernel_too_old` before 0.11.1), `archivePdf` in `mail:import` and `mail:attachArchivePdf` as in `mail` 0.16,
 objects, ends, lists and batch reads, and
 the kernel's idempotency (stored answers with `Idempotent-Replay`, `idempotency.conflict`).
 
