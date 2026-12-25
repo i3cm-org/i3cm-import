@@ -14,8 +14,8 @@ instead.
 Status: the routes of the ticket path (`/v1/upload-tokens`, `/upload/<tenant>…`) have been run against
 live kernels (0.12.4 and 0.13 alpha versions), the kernel 0.11 routes only against the fake kernel of the tests
 ([README.md](../README.md#status)).
-`dms:render` chooses its form by the `dms` version and speaks the contracts of `dms` 0.4.x,
-0.5.x and 0.6.x, for the scan text step and for `mail texts` (see
+`dms:render` chooses its form by the `dms` version and speaks the contracts of `dms` 0.4.x
+to 0.7.x, for the scan text step and for `mail texts` (see
 [decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). What the live runs did not
 cover is built from the modules' stated contracts and tested against the fake kernel only.
 
@@ -338,7 +338,7 @@ follows the version `dms` names (the same choice as for [`mail texts`](#mail-tex
 
 - `dms` 0.4.x, and a kernel 0.11 that names no module version: with `mdplain`, without
   `contentHash`;
-- `dms` 0.5.x and 0.6.x: without `mdplain` (the module derives the plain text), with `contentHash`;
+- `dms` 0.5.x to 0.7.x: without `mdplain` (the module derives the plain text), with `contentHash`;
 - any other version, also one with a suffix (`0.5.0-rc1`), and no version on a later kernel: no
   form. With text sources configured, `scan check`, `scan simulate` and `scan apply` stop with
   `texts.render_contract_unknown` (exit 2) before anything is written; without text sources the form
@@ -351,7 +351,7 @@ follows the version `dms` names (the same choice as for [`mail texts`](#mail-tex
  "chars": 1234, "md": "<Markdown>", "mdplain": "<plain text>", "note": "imported; pdf_backend=<backend>"}
 ```
 
-`dms` 0.5.x and 0.6.x:
+`dms` 0.5.x to 0.7.x:
 
 ```json
 {"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<tool>", "toolVersion": "<version>",
@@ -384,7 +384,7 @@ out again with `--retry-rejected` under the same key.
 
 Before anything is read: `GET /v1/modules` must list `dms` active with `render`
 (`target.module_missing` at `dms`). The request form of `dms:render` is chosen by the version `dms`
-names: `0.4.x` → with `mdplain`, without `contentHash`; `0.5.x` and `0.6.x` → without `mdplain`, with
+names: `0.4.x` → with `mdplain`, without `contentHash`; `0.5.x` to `0.7.x` → without `mdplain`, with
 `contentHash`; no version on a kernel `0.11.x` → as `0.4.x`; anything else, also a version with a
 suffix (`0.5.0-rc1`) →
 `texts.render_contract_unknown` (exit 2). `mail texts` uploads nothing, so the ticket path needs no
@@ -418,7 +418,7 @@ document is read again with `GET /v1/objects/{id}` (same fields) before the text
 ```json
 {"id": "<document id>", "stage": "docling", "outcome": "ok", "tool": "<texts.attachments.tool>",
  "toolVersion": "<texts.attachments.tool_version, when set>", "chars": 1234, "md": "<Markdown>",
- "note": "imported", "mdplain": "<plain text, dms 0.4.x only>", "contentHash": "sha256:<hex, dms 0.5.x and 0.6.x>"}
+ "note": "imported", "mdplain": "<plain text, dms 0.4.x only>", "contentHash": "sha256:<hex, dms 0.5.x to 0.7.x>"}
 ```
 
 `contentHash` is the SHA-256 of the local file, which equals the document's `contentHash` (that is how

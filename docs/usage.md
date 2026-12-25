@@ -50,7 +50,7 @@ included; the kernel also limits the uploaded, not yet attached bytes per accoun
 These limits are kernel/module behaviour, see the [kernel docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs); not verified by this repository.
 The ticket path has been run against live kernels, the path of kernel 0.11 only against the fake kernel
 ([README.md](README.md#status)).
-Texts are taken over with the `dms:render` contracts of `dms` 0.4.x, 0.5.x and 0.6.x; with another
+Texts are taken over with the `dms:render` contracts of `dms` 0.4.x to 0.7.x; with another
 version either postpone `apply`, or import without text sources; a later run with
 text sources attaches texts to the documents this tool created, as long as they have no text (see
 [operator/running.md](operator/running.md#upgrading-the-target-kernel)).

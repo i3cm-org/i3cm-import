@@ -355,7 +355,7 @@ fn case_104_scan_apply_against_dms_05() {
 
 #[test]
 fn case_105_no_render_form() {
-    for v in [Some("0.7.0"), Some("0.6.0-alpha.5"), Some("0.5.0-rc1"), None] {
+    for v in [Some("0.8.0"), Some("0.8.0-alpha.1"), Some("0.6.0-alpha.5"), Some("0.5.0-rc1"), None] {
         let h = k012(v);
         with_param(&h, "ticket");
         h.file_with_text("a.pdf", &pdf("n-a"), "# A\n");

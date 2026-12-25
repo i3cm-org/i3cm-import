@@ -290,7 +290,7 @@ with the previous one.
 2. `delete: no` is expected: it speaks of the upload path of kernel 0.11. Unused pickup tickets are
    released from kernel 0.12.7 on (`uploads_deleted`); on older kernels they are counted as
    `orphan_uploads` and expire by themselves.
-3. `check` prints `render_form`: `dms-0.5` for `dms` 0.5.x and 0.6.x (the same contract). With text sources and a `dms` version
+3. `check` prints `render_form`: `dms-0.5` for `dms` 0.5.x to 0.7.x (the same contract). With text sources and a `dms` version
    this tool does not know a form for, `check` stops with `texts.render_contract_unknown`; then use
    a tool version that knows the contract, or remove `texts.sources` to import without texts (a
    later run with text sources attaches them to the documents this tool created, see
@@ -757,7 +757,7 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
   type (else `stage_unsupported`), only through `dms:render` with `outcome: ok`, `note: imported` and
   the configured `tool`/`tool_version`. The request form follows the `dms` version: `mdplain` for
   `dms` 0.4.x (also a kernel 0.11 that names no version), `contentHash` of the document for `dms`
-  0.5.x and 0.6.x; any other version stops the command with `texts.render_contract_unknown` before anything is
+  0.5.x to 0.7.x; any other version stops the command with `texts.render_contract_unknown` before anything is
   read.
 
 | Answer of `dms:render` | Result |
@@ -775,7 +775,8 @@ The idempotency key of a text is
 changed response is a new request, not an idempotency conflict.
 
 Only plain releases and release candidates `x.y.z-rc.N` count as known `dms` versions (`0.4.3`,
-`v0.5.0`, `0.6.0-rc.1`); a version with another suffix such as `0.6.0-alpha.1` stops the command with `texts.render_contract_unknown`.
+`v0.5.0`, `0.6.0-rc.1`), and the alpha and beta versions of 0.7 (`0.7.0-alpha.13`); a version with another
+suffix such as `0.6.0-alpha.1` stops the command with `texts.render_contract_unknown`.
 
 ### Report of `mail texts`
 

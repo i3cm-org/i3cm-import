@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semantic versioning.
 
+## 0.1.1 — unreleased
+
+- Texts are taken over with `dms` 0.7, for scans and for the attachments of mails; its alpha and beta versions
+  count as known too. The request is the one of `dms` 0.5 and 0.6. Documents this tool imported without
+  texts get them from a later run with text sources, as long as they have none.
+
 ## 0.1.0 — 2026-12-25
 
 ### Channels and content hashes with dms 0.6

@@ -512,7 +512,7 @@ fn dms_05_contract_and_configured_image_stage() {
 #[test]
 fn unknown_dms_version_is_not_guessed() {
     let h = DH::new();
-    h.mock.tickets(Some("0.7.0"));
+    h.mock.tickets(Some("0.8.0"));
     h.mail("bob/INBOX/2026-01-03_t", &eml("t"));
     assert_eq!(h.simulate(TextsOpts::default()), 2);
     assert!(h.err.text().contains("texts.render_contract_unknown"));

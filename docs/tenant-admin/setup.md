@@ -19,7 +19,7 @@ are described in full in the kernel's tenant administrator guide (in the `docs/`
 `dms` is a mandatory module and active in every tenant; on kernels with upload tickets the tenant
 needs a `dms` version that takes pickup tickets (0.5.0 or later, or the parameter name given to the
 operator for `target.ticket_param`). The tool's text step speaks the `dms:render` contract of
-`dms` 0.4.x, 0.5.x and 0.6.x ([../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender));
+`dms` 0.4.x to 0.7.x ([../developer/kernel-interface.md](../developer/kernel-interface.md#dmsrender));
 with another version the operator either postpones the import or imports without texts
 ([../operator/running.md](../operator/running.md#upgrading-the-target-kernel)).
 

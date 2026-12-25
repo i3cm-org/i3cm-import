@@ -24,7 +24,7 @@ A tool that always sent `mdplain` would see every text refused with `dms.bad_par
 
 1. The form of the `dms:render` request is chosen by the `dms` version that `GET /v1/modules` names,
    not guessed: with 0.4.x (and on a kernel 0.11 that names no version) the tool sends `mdplain`;
-   with 0.5.x and 0.6.x no `mdplain` and `contentHash` = `sha256:` and the hash of the file it uploaded.
+   with 0.5.x to 0.7.x no `mdplain` and `contentHash` = `sha256:` and the hash of the file it uploaded.
 2. `dms.content_changed` is a rejection of the text (counted, sent again only with
    `--retry-rejected`); a success with `done: "md_present"` is booked as `present`, any other `done`
    mark as `done:<mark>` and never retried. `dms.not_renderable` is `none:not_renderable` (no
@@ -33,6 +33,11 @@ A tool that always sent `mdplain` would see every text refused with `dms.bad_par
 3. When the kernel names no `dms` version, or a version the tool does not know, and text sources are
    configured, the commands stop before anything is written (`texts.render_contract_unknown`, fail
    closed, [0007](0007-fail-closed.md)). Without text sources no form is needed.
+
+4. The alpha and beta versions of `dms` 0.7 count as known: the code of `dms:render` is the same in
+   0.6.0-alpha.5 and 0.7.0-alpha.13, and the next change of the contract comes with a later line of the
+   module. Should one of them differ after all, the module refuses the request and nothing is
+   written. Pre-releases of other lines stay unknown.
 
 ## Alternatives considered
 

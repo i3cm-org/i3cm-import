@@ -170,8 +170,7 @@ fn a_lost_answer_from_before_the_upgrade() {
     assert!(e.object_id.is_some());
 }
 
-/// A harness against this version of `dms`, without texts (the contract of `dms:render` from 0.7 on is
-/// not known to the tool, which stops when texts are configured).
+/// A harness against this version of `dms`, without texts.
 fn without_texts(version: &str) -> H {
     let h = channel_kernel();
     h.mock.tickets(Some(version));
@@ -773,4 +772,21 @@ fn a_busy_answer_is_no_lost_one() {
     h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", (0..6).map(|_| busy()).collect()));
     assert_eq!(h.apply(), 3, "{}", h.err.text());
     assert!(h.entry(&b).first_sent_at.is_none());
+}
+
+/// `dms` 0.7 kept the `dms:render` contract of 0.5; its alpha versions take texts too.
+#[test]
+fn texts_are_taken_over_with_dms_07_and_its_alpha_versions() {
+    for version in ["0.7.0", "0.7.0-alpha.13"] {
+        let h = channel_kernel();
+        h.mock.tickets(Some(version));
+        let d = pdf("t7");
+        h.file_with_text("t.pdf", &d, "# T\n\nText.\n");
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        let r = h.renders();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["contentHash"], format!("sha256:{}", sha(&d)));
+        assert!(r[0].get("mdplain").is_none());
+    }
 }

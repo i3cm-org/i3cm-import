@@ -6,7 +6,7 @@ Import tools for i3cm: bring existing holdings into i3cm rooms.
 `dms` module, files the scan source already holds are skipped, and Markdown texts that already exist
 for a file (with a sidecar JSON naming the file's SHA-256) are taken over through `dms:render`
 instead of being computed again. The text step follows the `dms:render` contract of the `dms`
-version the kernel names (0.4.x, 0.5.x and 0.6.x; see below).
+version the kernel names (0.4.x to 0.7.x; see below).
 
 **Mails:** mails from mirror trees are imported into mailboxes of the `mail` module through
 `mail:import`, after the owner of the mail approved a folder → mailbox mapping. Duplicates are
@@ -84,9 +84,9 @@ neither path stops the tool with `upload.unsupported_kernel` before anything is 
 has been run against live kernels (0.12.4 and 0.13 alpha versions), the path of kernel 0.11 only against
 the fake kernel of the tests ([docs/README.md](docs/README.md#status)).
 
-Texts and the `dms` version: with `dms` 0.4.x `dms:render` gets `mdplain`; with `dms` 0.5.x and 0.6.x it gets
+Texts and the `dms` version: with `dms` 0.4.x `dms:render` gets `mdplain`; with `dms` 0.5.x to 0.7.x it gets
 `contentHash` instead, and the module derives the plain text itself. A `dms` version the tool knows
-no contract for (also a pre-release such as `0.6.0-alpha.1`) stops `check`, `simulate` and `apply`
+no contract for (also a pre-release such as `0.6.0-alpha.1`; those of 0.7 are known) stops `check`, `simulate` and `apply`
 with `texts.render_contract_unknown` when text sources are configured; without text sources the
 scans are imported, and a later run with text sources attaches the texts to the documents this tool
 created ([docs/decisions/0024](docs/decisions/0024-render-contract-follows-dms-version.md),

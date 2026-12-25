@@ -26,7 +26,7 @@ Where to start, by what you want to do:
 |---|---|
 | Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later), crash and resume, lost answers | run against live kernels: 0.12.4 with `dms` 0.5; 0.13 alpha versions with `dms` 0.6 and 0.7 alpha versions |
 | Scans on the kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads | tested against the fake kernel only |
-| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | run against a live kernel with `dms` 0.5; the forms for `dms` 0.4 and 0.6 tested against the fake kernel only; no form for `dms` 0.7 yet ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md)) |
+| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | run against live kernels with `dms` 0.5 and 0.7 alpha versions; the forms for `dms` 0.4 and 0.6 tested against the fake kernel only ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md)) |
 | `mail check`, `mail simulate`, `mail apply`: folder → mailbox mapping, import through `mail:import` | run against live kernels: 0.12.4 with `mail` 0.13; 0.13 alpha versions with `mail` 0.16 alpha versions; `mail` 0.14 and 0.15 tested against the fake kernel only |
 | Archive PDFs of mails | run live with `mail` 0.13 (`mail:storeArchivePdf`) and `mail` 0.16 (with the import and `mail:attachArchivePdf`) |
 | Freezing the mails already stored (`--freeze-stock`, only before `mail` 0.16) | run live with `mail` 0.13 |

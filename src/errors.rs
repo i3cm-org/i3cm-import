@@ -320,7 +320,7 @@ pub const CODES: &[Code] = &[
     Code {
         id: "texts.render_contract_unknown",
         severity: Exit2,
-        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x, 0.5.x and 0.6.x and their release candidates x.y.z-rc.N; other pre-releases such as 0.6.0-alpha.1 are refused, their contract may differ).",
+        explanation: "Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x to 0.7.x and their release candidates x.y.z-rc.N, and the alpha and beta versions of 0.7; other pre-releases such as 0.6.0-alpha.1 are refused, their contract may differ).",
         remedy: "Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract.",
     },
     Code {

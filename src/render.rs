@@ -1,6 +1,6 @@
 //! The form of a `dms:render` request, chosen by the `dms` version the kernel names.
 //!
-//! `dms` 0.4.x takes `md` and `mdplain`; `dms` 0.5.x and 0.6.x refuse `mdplain`, derives it itself and
+//! `dms` 0.4.x takes `md` and `mdplain`; `dms` 0.5.x to 0.7.x refuses `mdplain`, derives it itself and
 //! requires the `contentHash` of the document as read. Any other version is not guessed.
 
 use serde_json::{Map, Value, json};
@@ -13,7 +13,7 @@ use crate::common::KernelFound;
 pub enum Form {
     /// `dms` 0.4.x: `md` and `mdplain`, no `contentHash`.
     V04,
-    /// `dms` 0.5.x and 0.6.x: `md` and `contentHash`, no `mdplain`.
+    /// `dms` 0.5.x to 0.7.x: `md` and `contentHash`, no `mdplain`.
     V05,
 }
 
@@ -27,12 +27,12 @@ impl Form {
 }
 
 /// The form for the `dms` version the kernel names. A kernel 0.11 that names no module versions
-/// carries `dms` 0.4.x; otherwise only 0.4.x, 0.5.x and 0.6.x are known.
+/// carries `dms` 0.4.x; otherwise only 0.4.x to 0.7.x are known.
 pub(crate) fn form_of(found: &KernelFound) -> Option<Form> {
     let named = found.modules.iter().find(|m| m.name == "dms" && m.active).and_then(|m| m.version.clone());
     // a plain release `x.y.z` (optionally with a leading `v`) or a release candidate `x.y.z-rc.N` of
-    // it, which carries the contract of its release; other pre-releases and builds with a suffix are
-    // not guessed
+    // it, which carries the contract of its release; the alpha and beta versions of 0.7 are known to carry
+    // it as well. Other pre-releases and builds with a suffix are not guessed
     let digits = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
     let release = |v: &str| -> Option<String> {
         let core = v.strip_prefix('v').unwrap_or(v);
@@ -42,6 +42,7 @@ pub(crate) fn form_of(found: &KernelFound) -> Option<Form> {
         };
         if let Some(p) = pre
             && !p.strip_prefix("rc.").is_some_and(digits)
+            && !(core.starts_with("0.7.") && ["alpha.", "beta."].iter().any(|k| p.strip_prefix(k).is_some_and(digits)))
         {
             return None;
         }
@@ -54,7 +55,7 @@ pub(crate) fn form_of(found: &KernelFound) -> Option<Form> {
     };
     match named.as_deref().and_then(version_triple) {
         Some((0, 4, _)) => Some(Form::V04),
-        Some((0, 5 | 6, _)) => Some(Form::V05),
+        Some((0, 5..=7, _)) => Some(Form::V05),
         Some(_) => None,
         None if named.is_none() && matches!(found.kernel.triple(), Some((0, 11, _))) => Some(Form::V04),
         None => None,
@@ -126,7 +127,12 @@ mod tests {
         assert_eq!(form_of(&found("0.12.0", Some("0.4.3"))), Some(Form::V04));
         assert_eq!(form_of(&found("0.12.0", Some("0.5.0"))), Some(Form::V05));
         assert_eq!(form_of(&found("0.12.0", Some("0.6.0"))), Some(Form::V05));
-        assert_eq!(form_of(&found("0.12.0", Some("0.7.0"))), None);
+        for v in ["0.7.0", "0.7.3", "v0.7.0-alpha.13", "0.7.0-beta.1", "0.7.0-rc.1"] {
+            assert_eq!(form_of(&found("0.13.0", Some(v))), Some(Form::V05), "{v}");
+        }
+        for v in ["0.8.0", "0.8.0-alpha.1", "0.7.0-alpha", "0.7.0-alpha.1-dirty", "0.70.0-alpha.1", "0.7-alpha.1"] {
+            assert_eq!(form_of(&found("0.13.0", Some(v))), None, "{v}");
+        }
         assert_eq!(form_of(&found("0.12.0", Some("0.6.0-alpha.5"))), None);
         assert_eq!(form_of(&found("0.12.0", Some("x"))), None);
         assert_eq!(form_of(&found("0.12.0", Some("0.5.0-rc1"))), None);

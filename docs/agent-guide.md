@@ -8,8 +8,8 @@ classification of kernel errors in [developer/errors.md](developer/errors.md).
 
 Status: upload tickets (kernel 0.12 and later) and the mail commands have been run against live
 kernels, the upload path of kernel 0.11 only against the fake kernel ([README.md](README.md#status)); run
-`scan check` and a small `apply --max-files` first. The text step speaks the `dms:render` contracts of `dms` 0.4.x,
-0.5.x and 0.6.x; with another version the commands stop with `texts.render_contract_unknown`
+`scan check` and a small `apply --max-files` first. The text step speaks the `dms:render` contracts of `dms` 0.4.x
+to 0.7.x; with another version the commands stop with `texts.render_contract_unknown`
 (`check` prints `module dms:`). Against such a tenant, ask the operator whether to postpone `apply`
 or to import without texts; without text sources the entries are finished with `none:missing`, and
 a later run with text sources attaches texts to the documents this tool created that have no text
@@ -62,7 +62,7 @@ After every kernel update run `scan check` again before the next `apply`.
    `mail-texts-simulate-<time>`; nothing is written to the target. Then `mail texts apply --max-docs 20`
    (the first run needs a bound), then without the bound. It needs the approval of the mapping and a
    fresh report of the same configuration and `--only`; it never replaces a text and sends images only
-   with a configured `stages` entry. With a `dms` version other than 0.4.x, 0.5.x or 0.6.x it stops with
+   with a configured `stages` entry. With a `dms` version other than 0.4.x to 0.7.x it stops with
    `texts.render_contract_unknown`.
 
 ## Exit codes
@@ -143,7 +143,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `archive.freeze_not_approved` | 2 | approval.freeze_stock.by or .date is empty: the approval of the mapping does not cover freezing the holding. freezeStock acts on all mails of the tenant that the account can read, and cannot be undone: it freezes received and sent mails, also those of the IMAP drone and of other imports, with their attachments, embedded mails and deposits; it deletes deposits (mail:Deposit) in the state preview and confirmed and sets deposits in the state queued to failed; on received mails with a TNEF attachment waiting it sets waitsFor and moves the attachments to the work room mail-work/tnef (these mails freeze only after the TNEF worker reported), and on sent mails it sets tnefStatus of waiting attachments to skipped; it opens an archive task for every frozen mail without an archive PDF; mails in Junk, Trash and Drafts are left out. | After the owner of the mails decided that this account freezes the holding, set approval.freeze_stock.by and .date. |
 | `archive.freeze_denied` | 2 | freezeStock answered rights.denied to the preview: the account lacks the right to freeze the mails of the tenant. | Have mail:mailboxAdmin assigned to the account for a limited time, run the preview, then have it withdrawn. |
 | `archive.dry_run_unconfirmed` | 3 | An answer of the freezeStock preview did not confirm dryRun: true; it counts as a real run. The context names how many mails may have been frozen at most. | Repeat nothing; clear up the version of the mail module with its operator and report it. |
-| `texts.render_contract_unknown` | 2 | Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x, 0.5.x and 0.6.x and their release candidates x.y.z-rc.N; other pre-releases such as 0.6.0-alpha.1 are refused, their contract may differ). | Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract. |
+| `texts.render_contract_unknown` | 2 | Texts are configured, but the dms module names no version, or one whose dms:render contract this tool does not know (known: releases 0.4.x to 0.7.x and their release candidates x.y.z-rc.N, and the alpha and beta versions of 0.7; other pre-releases such as 0.6.0-alpha.1 are refused, their contract may differ). | Check the dms version with check. Import without texts: remove texts.sources and run simulate again; a later run with text sources attaches the texts to the documents this tool created. Or use a tool version that knows the contract. |
 | `texts.frozen_not_derivable` | 3 | dms:render answered object.frozen three times in a row: the text cannot be written to frozen documents (it is not declared derived in the target, or the account lacks derive). | Have a profile with derive on the room of the documents assigned to the account, and check the dms version; the texts stay open and the next run sends them again. |
 
 ## Kernel errors during apply
@@ -188,7 +188,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 - A rejected text (`skipped:<error_id>` in the text result) is counted the same way, separately from
   the import step, and is sent again only with `--retry-rejected`.
 - Texts follow the `dms` version: `dms` 0.4.x (and a kernel 0.11 naming no version) gets `mdplain`,
-  `dms` 0.5.x and 0.6.x get `contentHash` (`sha256:` and the hash of the uploaded file). Any other version with
+  `dms` 0.5.x to 0.7.x get `contentHash` (`sha256:` and the hash of the uploaded file). Any other version with
   text sources configured stops `check`, `simulate` and `apply` with `texts.render_contract_unknown`
   before anything is written.
 - Under `dms` 0.5 and later: a success with `done: "md_present"` is booked as `present`; another `done` mark as
