@@ -34,7 +34,9 @@ All notable changes to this project are documented in this file. The format foll
 - From `mail` 0.14 on the module takes a mail without `Date` and `Received` with the time of its import.
   The tool now looks for a valid date itself before the upload, with the parser the module uses, so
   `source.no_date` decides as before: `skip` leaves the mail out and counts it, `mtime` sends the file
-  time. A mail the module still stores with the time of the import is counted as `no_date_import_time`.
+  time. A mail the module still stores with the time of the import is counted as `no_date_import_time`,
+  except one stored uncut, for which the module gives no warning.
+- Building needs Rust 1.98.
 
 ### Unused tickets are released
 

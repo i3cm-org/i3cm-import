@@ -858,13 +858,18 @@ pub(crate) fn flags_of(meta: &Value, pointer: &str, t: &mut MetaTally) -> Vec<&'
 /// Bytes of an original [`undated`] reads at most; header blocks are far smaller.
 const HEADER_LIMIT: u64 = 4 << 20;
 
-/// Whether the `mail` module finds no time of receipt in an original: the topmost `Received` field
-/// and `Date` are missing or give no valid time. Read with the parser the module uses, so both
-/// judge alike. A file that cannot be read does not count as undated: the upload books it.
+/// Whether the `mail` module finds no time of receipt in an original: the last `Received` field (the
+/// oldest hop) and `Date` are missing or give no valid time. Read with the parser the module uses, so
+/// both judge alike. A file that cannot be read does not count as undated (the upload books it), nor
+/// does a header block over the bound (the module decides).
 pub(crate) fn undated(original: &Path) -> bool {
     use std::io::Read;
     let mut head = Vec::new();
     if open_read(original).and_then(|f| f.take(HEADER_LIMIT).read_to_end(&mut head)).is_err() {
+        return false;
+    }
+    let ends = |e: &[u8]| head.windows(e.len()).any(|w| w == e);
+    if head.len() as u64 == HEADER_LIMIT && !ends(b"\n\n") && !ends(b"\n\r\n") {
         return false;
     }
     let Some(message) = mail_parser::MessageParser::default().parse_headers(&head) else {
@@ -1713,5 +1718,12 @@ mod tests {
             assert_eq!(undated(&p), want, "{raw:?}");
         }
         assert!(!undated(&dir.path().join("missing")));
+        let mut long = b"Subject: a\r\n".to_vec();
+        long.resize(HEADER_LIMIT as usize + 1, b'x');
+        std::fs::write(&p, &long).unwrap();
+        assert!(!undated(&p), "a header block over the bound is left to the module");
+        long[10..14].copy_from_slice(b"\r\n\r\n");
+        std::fs::write(&p, &long).unwrap();
+        assert!(undated(&p));
     }
 }

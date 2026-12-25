@@ -408,7 +408,8 @@ Before `apply` on the ticket path the target folders must fit the kinds of their
 `results` of `mail apply` hold `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected`
 and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `no_date_import_time` (from
 `mail` 0.14: the module found no date where the tool did, stored with the time of the import; one
-`WARN no_date_import_time` line per mail), `warnings`, `frozen` and
+`WARN no_date_import_time` line per mail; not for mails stored uncut, for which the module gives no
+warning), `warnings`, `frozen` and
 `not_frozen` (kernel 0.12), `large`, `uncut` and `existing_unnamed` (from `mail` 0.14), `uploads_deleted`,
 `orphan_uploads`, `bytes_uploaded`, `deviation`, `only`, `upload_all`, `archive_only`, `stopped`, and
 with the archive step `archive` (below).

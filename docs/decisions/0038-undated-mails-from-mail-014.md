@@ -14,8 +14,8 @@ time that says nothing about the mail; the configuration would have no effect.
 ## Decision
 
 1. With `mail` 0.14 or later the tool looks for the time of receipt itself, before anything goes up, in
-   every original without a received time from the metadata. It counts as undated when neither the topmost
-   `Received` field nor `Date` gives a valid time, as in the module. Under `skip` the mail is rejected
+   every original without a received time from the metadata. It counts as undated when neither the last
+   `Received` field (the oldest hop) nor `Date` gives a valid time, as in the module. Under `skip` the mail is rejected
    with `mail.no_date` and counted as before (`no_date`, `limits.max_no_date`), without an upload; under
    `mtime` it is sent once, with the file time.
 2. The tool reads the header with `mail-parser`, in the version the module uses, so both judge alike.
@@ -23,7 +23,7 @@ time that says nothing about the mail; the configuration would have no effect.
    as `no_date_import_time` and logs a warning per mail. For a mail stored uncut the module gives no such
    warning.
 3. A request an earlier version of the tool sent and got no answer to is repeated as it was: the mail may
-   be stored already. If its upload is gone, the mail is not uploaded again under `skip`.
+   be stored already, or is stored by the repeat. If its upload is gone, the mail is not uploaded again under `skip`.
 
 ## Alternatives considered
 
@@ -35,4 +35,5 @@ time that says nothing about the mail; the configuration would have no effect.
 ## Consequences
 
 Undated mails stay out by default whatever the module version. Nothing changes below `mail` 0.14. The
-version of `mail-parser` is pinned and follows the module's.
+version of `mail-parser` is pinned; it must be compared with the module's lock file whenever a new
+`mail` version is taken up.

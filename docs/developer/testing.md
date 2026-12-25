@@ -6,7 +6,7 @@ kernel, with a mock clock so that no test actually waits.
 
 ## Prerequisites
 
-- Rust 1.88 or later (edition 2024; `rust-version` in `Cargo.toml`; let chains in `if let` need 1.88);
+- Rust 1.98 or later (edition 2024; `rust-version` in `Cargo.toml`; let chains in `if let` need 1.88);
 - a C compiler (SQLite is built from source through `rusqlite`'s `bundled` feature);
 - network access to github.com for the first build: `i3cm-text` comes from the public kernel
   repository [i3cm-org/i3cm-base](https://github.com/i3cm-org/i3cm-base) at a pinned revision.

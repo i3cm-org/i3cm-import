@@ -69,7 +69,7 @@ for every error code with explanation and remedy, and [examples/scan.yaml](examp
 
 Prerequisites:
 
-- Rust 1.88 or later (edition 2024; `rust-version` in `Cargo.toml`);
+- Rust 1.98 or later (edition 2024; `rust-version` in `Cargo.toml`);
 - a C compiler (SQLite is built from source through `rusqlite`'s `bundled` feature);
 - network access to github.com: the crate depends on `i3cm-text` from the public kernel repository
   [i3cm-org/i3cm-base](https://github.com/i3cm-org/i3cm-base) at a pinned revision.
