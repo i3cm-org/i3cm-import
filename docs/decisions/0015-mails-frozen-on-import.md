@@ -1,6 +1,6 @@
 # 0015 — Mails are frozen on import under kernel 0.12; the import is irreversible
 
-- Status: proposed (the mail import is planned, not built)
+- Status: proposed (built); from `mail` 0.16 on the module freezes later by itself ([0037](0037-archive-pdf-with-the-import.md))
 - Date: 2026-12-06
 
 ## Context

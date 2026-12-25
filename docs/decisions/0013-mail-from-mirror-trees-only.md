@@ -13,7 +13,7 @@ tool targets mirror trees; other forms have not been needed so far.
 
 ## Decision
 
-1. The planned mail commands (`mail check`, `mail simulate`, `mail apply`) read mirror trees only
+1. The mail commands (`mail check`, `mail simulate`, `mail apply`) read mirror trees only
    (`source.form: mirror`, the only allowed value).
 2. A mirror tree is read as `<mirror>/<account>/<folder>/…`: the directories of the first level
    below a mirror root are accounts, those of the second level folders; below a folder, every

@@ -768,7 +768,7 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
 | `version.changed` | the document is read again: with a text now → `present`; with other content → `skipped:changed` (counted as `results.changed`); unchanged → sent once more; a second `version.changed` → `skipped:conflict` (retried by the next run) |
 | `idempotency.in_progress` (after its repeats), `idempotency.conflict` | left open, retried by the next run; five in a row → `apply.open_in_a_row` |
 | `dms.content_changed`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, `room.unknown`, other 4xx | rejected (`skipped:<error_id>`); sent again only with `--retry-rejected`; ten rejections or three `rights.denied` or `room.unknown` in a row → `apply.rejected_in_a_row` |
-| network, 5xx, 401/403 without `rights.denied` | stop as for the other commands |
+| network, 5xx, 401/403 without `rights.denied` or `room.unknown` | stop as for the other commands |
 
 The idempotency key of a text is
 `op_key("mail-texts", tenant, document id, sha256, "render", "", <first 16 hex of sha256(md)>)`: a

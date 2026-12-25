@@ -28,7 +28,7 @@ documents rely on are marked there with a line starting "Open question:".
 | [0012](0012-synchronous-client-and-fake-kernel.md) | A small synchronous client of its own, tested against a scripted fake kernel | accepted |
 | [0013](0013-mail-from-mirror-trees-only.md) | Mail import reads mirror trees only; Maildir and mbox are not supported | proposed (built) |
 | [0014](0014-mapping-approval-bound-to-hash.md) | The folder → mailbox mapping needs an explicit approval bound to its hash; the first run per mailbox is bounded | proposed (built) |
-| [0015](0015-mails-frozen-on-import.md) | Mails are frozen on import under kernel 0.12; the import is irreversible | proposed (planned) |
+| [0015](0015-mails-frozen-on-import.md) | Mails are frozen on import under kernel 0.12; the import is irreversible | proposed (built); changed by 0037 from `mail` 0.16 on |
 | [0016](0016-folder-exclusions-and-spam.md) | Trash, junk and drafts folders; spam is kept and hidden, mechanism undecided | open question (switches built) |
 | [0017](0017-mail-metadata-flags-and-dates.md) | Mail flags only from boolean true; received time only from configured pointers; mails without a date skipped | proposed (built); date policy open question |
 | [0018](0018-texts-for-attachments-later-step.md) | Texts for mail attachments and for documents already in the target, and replacing texts, are a separate later step | proposed; the step for mail attachments is built by 0028 |
