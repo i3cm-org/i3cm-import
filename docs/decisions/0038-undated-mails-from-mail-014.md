@@ -15,7 +15,8 @@ time that says nothing about the mail; the configuration would have no effect.
 
 1. With `mail` 0.14 or later the tool looks for the time of receipt itself, before anything goes up, in
    every original without a received time from the metadata. It counts as undated when neither the last
-   `Received` field (the oldest hop) nor `Date` gives a valid time, as in the module. Under `skip` the mail is rejected
+   `Received` field (the oldest hop) nor `Date` gives a valid time, as in the module; from `mail` 0.16
+   on any `Received` field with a valid time counts. Under `skip` the mail is rejected
    with `mail.no_date` and counted as before (`no_date`, `limits.max_no_date`), without an upload; under
    `mtime` it is sent once, with the file time.
 2. The tool reads the header with `mail-parser`, in the version the module uses, so both judge alike.

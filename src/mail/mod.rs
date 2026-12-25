@@ -870,11 +870,12 @@ pub(crate) fn flags_of(meta: &Value, pointer: &str, t: &mut MetaTally) -> Vec<&'
 /// Bytes of an original [`undated`] reads at most; header blocks are far smaller.
 const HEADER_LIMIT: u64 = 4 << 20;
 
-/// Whether the `mail` module finds no time of receipt in an original: the last `Received` field (the
-/// oldest hop) and `Date` are missing or give no valid time. Read with the parser the module uses, so
+/// Whether the `mail` module finds no time of receipt in an original: `Received` and `Date` are
+/// missing or give no valid time. From `mail` 0.16 on (`any_hop`) any `Received` field with a valid
+/// time counts, before only the last one (the oldest hop). Read with the parser the module uses, so
 /// both judge alike. A file that cannot be read does not count as undated (the upload books it), nor
 /// does a header block over the bound (the module decides).
-pub(crate) fn undated(original: &Path) -> bool {
+pub(crate) fn undated(original: &Path, any_hop: bool) -> bool {
     use std::io::Read;
     let mut head = Vec::new();
     if open_read(original).and_then(|f| f.take(HEADER_LIMIT).read_to_end(&mut head)).is_err() {
@@ -889,7 +890,12 @@ pub(crate) fn undated(original: &Path) -> bool {
     };
     let valid = |d: mail_parser::DateTime| d.is_valid() && chrono::DateTime::from_timestamp(d.to_timestamp(), 0).is_some();
     let root = message.root();
-    !(root.received().and_then(|r| r.date()).is_some_and(valid) || root.date().is_some_and(valid))
+    let received = if any_hop {
+        root.all_received().any(|r| r.date().is_some_and(valid))
+    } else {
+        root.received().and_then(|r| r.date()).is_some_and(valid)
+    };
+    !(received || root.date().is_some_and(valid))
 }
 
 /// The received time from the metadata: the first value at the pointers, in order, that is an RFC
@@ -1726,15 +1732,23 @@ mod tests {
             ("", true),
         ] {
             std::fs::write(&p, raw).unwrap();
-            assert_eq!(undated(&p), want, "{raw:?}");
+            assert_eq!(undated(&p, false), want, "{raw:?}");
+            assert_eq!(undated(&p, true), want, "{raw:?}");
         }
-        assert!(!undated(&dir.path().join("missing")));
+        // only the newest hop names a time: enough from `mail` 0.16 on
+        std::fs::write(
+            &p,
+            "Received: from a by b; Sat, 31 Jan 2026 10:00:00 +0000\nReceived: from x\nSubject: a\n\nB\n",
+        )
+        .unwrap();
+        assert_eq!((undated(&p, false), undated(&p, true)), (true, false));
+        assert!(!undated(&dir.path().join("missing"), true));
         let mut long = b"Subject: a\r\n".to_vec();
         long.resize(HEADER_LIMIT as usize + 1, b'x');
         std::fs::write(&p, &long).unwrap();
-        assert!(!undated(&p), "a header block over the bound is left to the module");
+        assert!(!undated(&p, true), "a header block over the bound is left to the module");
         long[10..14].copy_from_slice(b"\r\n\r\n");
         std::fs::write(&p, &long).unwrap();
-        assert!(undated(&p));
+        assert!(undated(&p, true));
     }
 }

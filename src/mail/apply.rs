@@ -473,7 +473,7 @@ impl Run<'_> {
         };
         // from 0.14 on the module takes a mail without a date with the time of its import: the tool
         // looks itself, before anything goes up, so `source.no_date` still decides
-        let undated = self.remote.uncut && it.received_at.is_none() && super::undated(&it.dir.original);
+        let undated = self.remote.uncut && it.received_at.is_none() && super::undated(&it.dir.original, self.remote.pdf_with_import);
         let leave_out = undated && self.local.cfg.source.no_date == NoDate::Skip;
         let mut uploaded_now = false;
         let mut reuploads = 0;
