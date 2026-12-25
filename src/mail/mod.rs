@@ -855,33 +855,24 @@ pub(crate) fn flags_of(meta: &Value, pointer: &str, t: &mut MetaTally) -> Vec<&'
     FLAG_TABLE.iter().filter(|(n, _)| on.contains(n)).map(|(_, f)| *f).collect()
 }
 
-/// Bytes of the header block [`undated`] reads at most.
+/// Bytes of an original [`undated`] reads at most; header blocks are far smaller.
 const HEADER_LIMIT: u64 = 4 << 20;
 
-/// Whether the header block of an original has neither a `Date` nor a `Received` line. A file that
-/// cannot be read, or a header block over the bound, does not count as undated: the upload and the
-/// module decide then.
+/// Whether the `mail` module finds no time of receipt in an original: the topmost `Received` field
+/// and `Date` are missing or give no valid time. Read with the parser the module uses, so both
+/// judge alike. A file that cannot be read does not count as undated: the upload books it.
 pub(crate) fn undated(original: &Path) -> bool {
-    use std::io::{BufRead, BufReader, Read};
-    let Ok(f) = open_read(original) else { return false };
-    let mut r = BufReader::new(f.take(HEADER_LIMIT));
-    let mut read = 0;
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match r.read_until(b'\n', &mut line) {
-            Ok(0) => return read < HEADER_LIMIT,
-            Ok(n) => read += n as u64,
-            Err(_) => return false,
-        }
-        if line.iter().all(|b| matches!(b, b'\r' | b'\n')) {
-            return true;
-        }
-        let name = line.split(|b| *b == b':').next().unwrap_or_default().trim_ascii_end();
-        if name.len() < line.len() && (name.eq_ignore_ascii_case(b"date") || name.eq_ignore_ascii_case(b"received")) {
-            return false;
-        }
+    use std::io::Read;
+    let mut head = Vec::new();
+    if open_read(original).and_then(|f| f.take(HEADER_LIMIT).read_to_end(&mut head)).is_err() {
+        return false;
     }
+    let Some(message) = mail_parser::MessageParser::default().parse_headers(&head) else {
+        return true;
+    };
+    let valid = |d: mail_parser::DateTime| d.is_valid() && chrono::DateTime::from_timestamp(d.to_timestamp(), 0).is_some();
+    let root = message.root();
+    !(root.received().and_then(|r| r.date()).is_some_and(valid) || root.date().is_some_and(valid))
 }
 
 /// The received time from the metadata: the first value at the pointers, in order, that is an RFC
@@ -1703,7 +1694,15 @@ mod tests {
         let p = dir.path().join("original.eml");
         for (raw, want) in [
             ("Subject: a\r\nDate: Sat, 31 Jan 2026 10:00:00 +0000\r\n\r\nB\r\n", false),
-            ("Subject: a\nRECEIVED: from x\n\nB\n", false),
+            ("Subject: a\nRECEIVED: from x by y; Sat, 31 Jan 2026 10:00:00 +0000\n\nB\n", false),
+            ("Subject: a\nReceived: from x\n\nB\n", true),
+            (
+                "From x@mail.example Sat Jan 31 10:00:00 2026\nSubject: a\nDate: Sat, 31 Jan 2026 10:00:00 +0000\n\nB\n",
+                false,
+            ),
+            ("Subject: a\r\nDate: unreadable\r\n\r\nB\r\n", true),
+            ("Subject: a\r\nDate\r\n\r\nB\r\n", true),
+            (" Date: Sat, 31 Jan 2026 10:00:00 +0000\r\nSubject: a\r\n\r\nB\r\n", false),
             ("Subject: a\r\ndate :\r\n Sat, 31 Jan 2026 10:00:00 +0000\r\n\r\nB\r\n", false),
             ("Subject: a\r\n\r\nDate: in the body\r\n", true),
             ("Subject: a\r\n Date: folded\r\nX-Date: b\r\n\r\nB\r\n", true),

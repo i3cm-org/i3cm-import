@@ -452,12 +452,14 @@ impl Run<'_> {
         // from 0.14 on the module takes a mail without a date with the time of its import: the tool
         // looks itself, before anything goes up, so `source.no_date` still decides
         let undated = self.remote.uncut && it.received_at.is_none() && super::undated(&it.dir.original);
-        if undated && self.local.cfg.source.no_date == NoDate::Skip && (e.stage == "seen" || e.import_sent_at.is_none()) {
-            return self.no_date(&mut e, &ApiError::local("mail.no_date"));
-        }
+        let leave_out = undated && self.local.cfg.source.no_date == NoDate::Skip;
         let mut uploaded_now = false;
         let mut reuploads = 0;
         loop {
+            // also after a discarded upload; only a request an earlier run sent is repeated as it was
+            if leave_out && (e.stage == "seen" || (e.stage == "uploaded" && e.import_sent_at.is_none())) {
+                return self.no_date(&mut e, &ApiError::local("mail.no_date"));
+            }
             match e.stage.as_str() {
                 "seen" => match self.core.upload(&mut e, &it.dir.original, it.size, RFC822, &mut reuploads)? {
                     Uploaded::Now => uploaded_now = true,
@@ -732,7 +734,7 @@ impl Run<'_> {
                         self.r.uncut += 1;
                     }
                     self.r.warnings += warnings.len() as u64;
-                    // a date line the module cannot read: stored with the time of the import
+                    // the module found no date where the tool did: stored with the time of the import
                     if warnings.iter().any(|w| w["error_id"] == "mail.no_date") {
                         self.r.no_date_import_time += 1;
                         self.core.log("WARN", "no_date_import_time", e, None);

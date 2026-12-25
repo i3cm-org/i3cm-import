@@ -32,9 +32,9 @@ All notable changes to this project are documented in this file. The format foll
 ### Mails without a date with mail 0.14
 
 - From `mail` 0.14 on the module takes a mail without `Date` and `Received` with the time of its import.
-  The tool now looks for these lines itself before the upload, so `source.no_date` decides as before:
-  `skip` leaves the mail out and counts it, `mtime` sends the file time. A date line the module cannot
-  read is counted as `no_date_import_time`, with a warning per mail.
+  The tool now looks for a valid date itself before the upload, with the parser the module uses, so
+  `source.no_date` decides as before: `skip` leaves the mail out and counts it, `mtime` sends the file
+  time. A mail the module still stores with the time of the import is counted as `no_date_import_time`.
 
 ### Unused tickets are released
 

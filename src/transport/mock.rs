@@ -1068,8 +1068,8 @@ impl Fake {
         }
         let text = String::from_utf8_lossy(&data).into_owned();
         let has_date = text.lines().any(|l| l.starts_with("Date:") || l.starts_with("Received:"));
-        // from 0.14 on taken with the time of the import; a date nobody can read counts as none
-        let import_time = self.uncut_above.is_some() && (!has_date || text.contains("Date: unreadable")) && body.get("receivedAt").is_none();
+        // from 0.14 on taken with the time of the import; `X-Undated`: the module reads no date
+        let import_time = self.uncut_above.is_some() && (!has_date || text.contains("X-Undated:")) && body.get("receivedAt").is_none();
         if !has_date && !import_time && body.get("receivedAt").is_none() {
             return error_response(422, "mail.no_date", json!({}));
         }

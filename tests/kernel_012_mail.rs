@@ -2085,11 +2085,28 @@ fn mail_014_undated_mails_follow_the_configuration() {
         (json!(1), json!(0))
     );
 
-    // a date line the module cannot read: stored with the time of the import, reported loudly
+    // a date line without a valid time counts as none, also in a mail the module stores uncut
     let h = k014();
     config(&h, &line("INBOX", ""), "");
-    let odd = b"From: a@mail.example\r\nSubject: odd\r\nDate: unreadable\r\nMessage-ID: <odd@mail.example>\r\n\r\nBody\r\n".to_vec();
-    h.mail(&h.cur, "alice/INBOX/1", &odd, None);
+    let odd = |tag: &str, more: &str, n: usize| {
+        format!(
+            "From: a@mail.example\r\nSubject: {tag}\r\n{more}\r\nMessage-ID: <{tag}@mail.example>\r\n\r\n{}\r\n",
+            "x".repeat(n)
+        )
+        .into_bytes()
+    };
+    h.mail(&h.cur, "alice/INBOX/1", &odd("small", "Date: unreadable", 10), None);
+    h.mail(&h.cur, "alice/INBOX/2", &odd("large", "Date: unreadable", 2 << 20), None);
+    approved(&h);
+    assert_eq!(h.apply_n(100), 1, "{}", h.err.text());
+    assert_eq!(h.latest("mail-apply")["results"]["no_date"], 2);
+    assert!(h.imports().is_empty());
+
+    // the module finds no date where the tool does: stored with the time of the import, reported loudly
+    let h = k014();
+    config(&h, &line("INBOX", ""), "");
+    let raw = odd("other", "Date: Sat, 31 Jan 2026 10:00:00 +0000\r\nX-Undated: yes", 10);
+    h.mail(&h.cur, "alice/INBOX/1", &raw, None);
     approved(&h);
     assert_eq!(h.apply_n(100), 0, "{}", h.err.text());
     let r = h.latest("mail-apply");
@@ -2098,6 +2115,24 @@ fn mail_014_undated_mails_follow_the_configuration() {
         (json!(1), json!(1))
     );
     assert!(h.err.text().contains("WARN no_date_import_time"), "{}", h.err.text());
+
+    // an earlier version sent an undated mail and got no answer, and its ticket is gone by now: the
+    // mail is not uploaded again
+    let h = k014();
+    config(&h, &line("INBOX", ""), "");
+    let sent = eml_nodate("sent");
+    h.mail(&h.cur, "alice/INBOX/1", &sent, None);
+    approved(&h);
+    let mut e = h.entry(&sent, MB_A);
+    e.stage = "uploaded".into();
+    e.upload_id = Some("tk_gone".into());
+    e.uploaded_at = Some("2026-01-31T09:59:00Z".into());
+    e.import_sent_at = Some("2026-01-31T09:59:00Z".into());
+    h.state().put(&e).unwrap();
+    assert_eq!(h.apply_n(100), 1, "{}", h.err.text());
+    assert_eq!(h.latest("mail-apply")["results"]["no_date"], 1);
+    assert!(h.mock.created_docs().is_empty());
+    assert!(h.mock.fake.borrow().tickets.is_empty(), "nothing goes up again");
 }
 
 #[test]
