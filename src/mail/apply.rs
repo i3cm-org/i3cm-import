@@ -435,7 +435,9 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
 impl Run<'_> {
     fn item(&mut self, it: &Item) -> Result<(), Stop> {
         let Some(key) = it.state_key() else { return Ok(()) };
-        let Some(sha) = it.sha.clone() else { return Ok(()) };
+        if it.sha.is_none() {
+            return Ok(());
+        }
         let mut e = match self.core.state.get(&key)? {
             Some(e) => e,
             None => return Ok(()),
