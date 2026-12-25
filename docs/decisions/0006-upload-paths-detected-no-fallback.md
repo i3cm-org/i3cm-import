@@ -34,5 +34,5 @@ must not send files the wrong way or under a guessed parameter.
 
 `check` on a ticket kernel issues one upload token and drops it. A kernel with neither known path stops
 the tool with `upload.unsupported_kernel` before anything is written; a new tool version is needed for
-a new path. Both paths are built and tested against the fake kernel; neither has been run against a
-live kernel yet.
+a new path. The ticket path has been run against live kernels, the path of kernel 0.11 only
+against the fake kernel.

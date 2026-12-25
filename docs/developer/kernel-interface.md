@@ -11,14 +11,13 @@ A successful answer that is not JSON, lacks a field the tool reads, or is cut of
 `response.malformed` (exit 3); in the target snapshot it is the report error `snapshot.malformed`
 instead.
 
-Status: the kernel 0.11 routes and the routes of the ticket path (`/v1/upload-tokens`,
-`/upload/<tenant>…`) are built and tested against the fake kernel of the tests; **neither has been
-run against a live kernel yet**. The ticket path was built against the kernel's development line.
+Status: the routes of the ticket path (`/v1/upload-tokens`, `/upload/<tenant>…`) have been run against
+live kernels (0.12.4 and 0.13 alpha versions), the kernel 0.11 routes only against the fake kernel of the tests
+([README.md](../README.md#status)).
 `dms:render` chooses its form by the `dms` version and speaks the contracts of `dms` 0.4.x,
 0.5.x and 0.6.x, for the scan text step and for `mail texts` (see
-[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). The behaviour of kernel
-0.12, `dms` 0.5 and 0.6 and `mail` under kernel 0.12 is built from the modules' stated contracts and tested
-against the fake kernel only.
+[decisions/0024](../decisions/0024-render-contract-follows-dms-version.md)). What the live runs did not
+cover is built from the modules' stated contracts and tested against the fake kernel only.
 
 ## Kernel checks
 
@@ -140,7 +139,7 @@ The file name is never part of the address. Handled error ids: `upload.incomplet
 discarded and uploaded once more), `upload.completing` (repeated), `upload.too_many_open` (stop with
 `apply.open_uploads`).
 
-## Uploads with upload tokens and pickup tickets (`UploaderV012`; built, tested against the fake kernel, not yet run live)
+## Uploads with upload tokens and pickup tickets (`UploaderV012`)
 
 Handles are pickup tickets (`tk_…`); `dms:import` takes them under the ticket parameter.
 
@@ -304,7 +303,7 @@ module's maintainers, not verified by this repository):
 - `GET /v1/objects/{mail}/ends/archiveTask` (the open or failed archive task), then
   `GET /v1/objects/{task}` with the attribute `status` (`open`, `failed`) of a part; without a task
   `GET /v1/objects/{mail}/ends/archiveCopies` (stored archive PDFs). Read before every upload, and
-  again after `mail.not_waiting`, `version.changed` and `rights.denied`.
+  again after `mail.not_waiting`, `version.changed`, `object.not_found`, `rights.denied` and `room.unknown`.
 - `mail:storeArchivePdf` with `id` = the mail, `status: done`, the ticket under
   `target.ticket_param`, `mediaType`, `filename`, `sha256` only when the original is byte for byte
   the mail in the target, and `tool`, `toolVersion`, `pdfA` from `source.archive_meta`; no `pages`,
@@ -314,7 +313,7 @@ module's maintainers, not verified by this repository):
 | Answer (`mail-0.12`) | Result |
 |---|---|
 | success | `stored` |
-| `mail.not_waiting` (409), `version.changed` (409), `rights.denied` | never repeated; read the task again: a copy → `existing` (`lost_race` when the task was known as open), no task → `skipped.no_task`, `failed` → `skipped.task_failed`, still open → rejected (three `rights.denied` in a row end the step) |
+| `mail.not_waiting` (409), `version.changed` (409), `object.not_found`, `rights.denied`, `room.unknown` | never repeated; read the task again: a copy → `existing` (`lost_race` when the task was known as open), no task → `skipped.no_task`, `failed` → `skipped.task_failed`, still open → rejected (three `rights.denied` or `room.unknown` in a row end the step) |
 | `mail.not_frozen` (409) | `skipped.not_frozen` |
 | `module.timeout` | once more with the same key and body, then rejected |
 | `ticket.invalid` | one new upload (new ticket, new key), then rejected |
@@ -376,7 +375,7 @@ runs in the tool in both forms. The idempotency key does not depend on the form.
 | `object.frozen` (409, `dms` 0.5) | `skipped:object.frozen`: no rejected text, open; the next run tries again without a switch. Three in a row (any other answer resets) stop the run with `texts.frozen_not_derivable` (exit 3): `md` is not declared derived in the target, or the account lacks `derive` |
 | `dms.not_renderable` (409, `dms` 0.5) | `none:not_renderable`: the module keeps no text for this media type; no rejected text, in no stop rule, never sent again |
 | `dms.content_changed` (409, `dms` 0.5) | `skipped:dms.content_changed` (text rejected; nothing written) |
-| `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | `skipped:<error_id>` (text rejected; sent again only with `--retry-rejected`) |
+| `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, `room.unknown`, other 4xx | `skipped:<error_id>` (text rejected; sent again only with `--retry-rejected`) |
 
 The module stores only successes under an idempotency key: a text rejected under the old form goes
 out again with `--retry-rejected` under the same key.

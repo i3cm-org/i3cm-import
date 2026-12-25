@@ -53,7 +53,7 @@ Notes:
 - When the snapshot drawn again **during** `apply` has an error, the run stops with that code
   (`snapshot.*`) and exit 3, not as a report error.
 - `apply.rejected_in_a_row` carries a context: none (ten import rejections in a row), `rights.denied`
-  (three in a row), `text` or `text rights.denied` (the same counts in the text step).
+  (three in a row, `room.unknown` included), `text` or `text rights.denied` (the same counts in the text step).
 - `apply.open_uploads` carries the kernel code as context when the kernel refused
   (`upload.too_many_open`, `upload.staging_full`, `ticket.too_many`), none when the tool's own count
   reached `limits.max_open_uploads`.
@@ -76,7 +76,7 @@ Notes:
 | Wait for document | `lock.held`, `version.changed` | text step: a few tries, then `skipped:locked` / `skipped:conflict` |
 | Transient | no answer, 5xx, 408, 429, `order.retry`, `tenant.busy`, `tenant.syncing`, `upload.too_many` | repeated (2, 4, 8, 16, 32 s), then stop (exit 3) |
 | Open limit | `upload.too_many_open` (at once), `upload.staging_full`, `ticket.too_many` (after one repeat) | stop with `apply.open_uploads` (exit 3) |
-| Rejected | `rights.denied`, `room.unknown`, `dms.bad_params`, `mail.bad_params`, `dms.stage_mismatch`, `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.no_content`, `dms.too_many_duplicates`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.no_date`, `upload.too_large`, `module.content_too_large`, `module.timeout` (after one repeat; on `dms:import` the entry stays open with ticket and key and counts in the row), any other 4xx | the entry (or text) is rejected; ten in a row, or three `rights.denied` in a row, stop the run |
+| Rejected | `rights.denied`, `room.unknown`, `dms.bad_params`, `mail.bad_params`, `dms.stage_mismatch`, `dms.md_inline_image`, `dms.render_ok_without_texts`, `dms.no_content`, `dms.too_many_duplicates`, `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.no_date`, `upload.too_large`, `module.content_too_large`, `module.timeout` (after one repeat; on `dms:import` the entry stays open with ticket and key and counts in the row), any other 4xx | the entry (or text) is rejected; ten in a row, or three `rights.denied` or `room.unknown` in a row, stop the run |
 | Halt | 401, 403, `auth.*`, `upload.bad_token`, `upload.wrong_tenant`, `module.inactive`, `module.unknown_operation`, `module.upgrade_pending`, `dms.bad_source`, `dms.bad_channel`, `dms.channel_retired`, `dms.channel_paused` (the entry keeps its ticket and key), `mail.not_a_mailbox`, `upload.unsupported_kernel`, `upload.param_unknown`, `upload.bad_address`, any other status | stop at once (exit 3) |
 
 The mail commands handle some ids before this classification: `mail.duplicate` books `existing`;

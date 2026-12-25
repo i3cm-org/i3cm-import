@@ -95,9 +95,8 @@ odd form, and a second mail directory of the same mail.
 | 90 | mail: the first run into a mailbox needs a bound |
 | 80–87 | ticket path: detection, single upload, sessions, the ticket parameter, tokens (renewal, expiry, `upload.too_many`), `ticket.invalid`, no delete and orphans, wrong token or tenant |
 
-Not part of the test suite: runs against a live kernel. Behaviour that depends on a real kernel
-(both upload paths) is described as "built and tested against the fake kernel, not yet run against a
-live kernel" in the documentation until it has been checked against one.
+Not part of the test suite: runs against a live kernel. The table in [../README.md](../README.md#status)
+names what has been run live and with which versions; keep it up to date after such a run.
 
 ## Rules for new tests
 

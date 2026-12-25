@@ -24,19 +24,18 @@ Where to start, by what you want to do:
 
 | Part | Status |
 |---|---|
-| Scans into a scan source, kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads, crash and resume | built and tested against the fake kernel; not yet run against a live kernel |
-| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created, `dms` 0.4.x contract | built and tested against the fake kernel; not yet run against a live kernel |
-| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later) | built and tested against the fake kernel; not yet run against a live kernel |
-| Text step against `dms` 0.5.0 (no `mdplain`, `contentHash` required, `done` answer) | planned, not built: the text step of the ticket path is not yet adapted to `dms` 0.5 ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md)) |
-| `mail check` and `mail simulate`: read mail mirror trees, propose a folder → mailbox mapping, predict duplicates from an external key table | built and tested against the fake kernel; not yet run against a live kernel |
-| `mail apply`: import mails into mailboxes through `mail:import`, after an approved folder → mailbox mapping; carry archive PDFs over through `mail:storeArchivePdf` | built and tested against the fake kernel; not yet run against a live kernel |
+| Scans on kernels with upload tokens and pickup tickets (kernel 0.12 and later), crash and resume, lost answers | run against live kernels: 0.12.4 with `dms` 0.5; 0.13 alpha versions with `dms` 0.6 and 0.7 alpha versions |
+| Scans on the kernel 0.11 upload path (`POST /v1/uploads`), single and multipart uploads | tested against the fake kernel only |
+| Taking over existing texts through `dms:render` (`outcome: ok`) for documents the tool created | run against a live kernel with `dms` 0.5; the forms for `dms` 0.4 and 0.6 tested against the fake kernel only; no form for `dms` 0.7 yet ([decisions/0024](decisions/0024-render-contract-follows-dms-version.md)) |
+| `mail check`, `mail simulate`, `mail apply`: folder → mailbox mapping, import through `mail:import` | run against live kernels: 0.12.4 with `mail` 0.13; 0.13 alpha versions with `mail` 0.16 alpha versions; `mail` 0.14 and 0.15 tested against the fake kernel only |
+| Archive PDFs of mails | run live with `mail` 0.13 (`mail:storeArchivePdf`) and `mail` 0.16 (with the import and `mail:attachArchivePdf`) |
+| Freezing the mails already stored (`--freeze-stock`, only before `mail` 0.16) | run live with `mail` 0.13 |
 | Hash cache in the state (scan and mail) | built ([decisions/0025](decisions/0025-hash-cache-in-the-state.md)) |
-| `mail texts simulate` and `mail texts apply`: texts already made for mail attachments, attached to the attachment documents without a text, paired by content hash ([decisions/0028](decisions/0028-texts-for-mail-attachments.md)) | built and tested against the fake kernel; not yet run against a live kernel |
+| `mail texts simulate` and `mail texts apply`: texts already made for mail attachments, attached to the attachment documents without a text, paired by content hash ([decisions/0028](decisions/0028-texts-for-mail-attachments.md)) | run against a live kernel with `dms` 0.5; other forms as above |
 | Texts for other documents that are already in the target; replacing existing texts | planned for a later version; the tool only counts the candidates |
 
-**Neither upload path has been run against a live kernel yet.** Everything marked "built" is
-verified by the test suite against a fake kernel only; runs against live kernels (0.11 and a kernel
-with upload tokens) are planned before the tool is relied on.
+The live runs used invented data on test instances. Whatever is not named above is verified by the test
+suite against the fake kernel only; run `check` and a small bounded `apply` first.
 
 Open questions that the documentation relies on are marked with "Open question:" where they matter:
 room semantics under kernel 0.12 ([decisions/0003](decisions/0003-kernel-decides-duplicates.md),

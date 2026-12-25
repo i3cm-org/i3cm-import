@@ -166,7 +166,7 @@ pub(super) fn preview(env: &Env, client: &Client<'_>, local: &Local, remote: &Re
                 Err(e) if probe && (e.is("mail.bad_params") || e.is("mail.unknown_operation") || e.is("module.unknown_operation")) => {
                     return Err(Fail::new("archive.freeze_unsupported").at("dryRun"));
                 }
-                Err(e) if e.denied() => return Err(Fail::new("archive.freeze_denied")),
+                Err(e) if e.is("rights.denied") => return Err(Fail::new("archive.freeze_denied")),
                 Err(e) => return Err(stop(&e)),
             };
             let v = &reply.body;

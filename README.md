@@ -1,7 +1,5 @@
 # i3cm-import
 
-Due to limitations in my Claude plan, work on the next milestone is paused: this repo contains the current implementation plus the spec and decisions for the next milestone; its implementation will be delivered soon.
-
 Import tools for i3cm: bring existing holdings into i3cm rooms.
 
 **Version 0.1 covers scans:** files from directory trees are uploaded into a scan source of the
@@ -82,8 +80,9 @@ cargo test --locked --workspace --all-features
 The tool speaks two upload paths and picks the one the kernel offers: `POST /v1/uploads` (i3cm 0.11),
 or upload tokens with pickup tickets (`POST /v1/upload-tokens`, later kernels; the ticket goes to
 `dms:import` under `target.ticket_param`, default `ticket` for `dms` 0.5.0 and later). A kernel with
-neither path stops the tool with `upload.unsupported_kernel` before anything is written. Both paths
-are built and tested against the fake kernel; neither has been run against a live kernel yet.
+neither path stops the tool with `upload.unsupported_kernel` before anything is written. The ticket path
+has been run against live kernels (0.12.4 and 0.13 alpha versions), the path of kernel 0.11 only against
+the fake kernel of the tests ([docs/README.md](docs/README.md#status)).
 
 Texts and the `dms` version: with `dms` 0.4.x `dms:render` gets `mdplain`; with `dms` 0.5.x and 0.6.x it gets
 `contentHash` instead, and the module derives the plain text itself. A `dms` version the tool knows
@@ -102,7 +101,7 @@ serve an `apply` after it; mails are frozen on import, and archive PDFs are carr
 frozen mails with an open archive task. Freezing the mails imported before the upgrade
 (`--freeze-stock`, only before `mail` 0.16) is a separate step with its own consent and a dry run
 ([docs/operator/running.md](docs/operator/running.md#upgrading-the-target-kernel), decisions 0030 to
-0034). Built and tested against the fake kernel only.
+0034).
 
 The mail commands are described in [docs/operator/running.md](docs/operator/running.md#mail-import);
 their design is recorded in [docs/decisions/](docs/decisions/README.md) (0013 to 0018, 0026, 0028, 0029).

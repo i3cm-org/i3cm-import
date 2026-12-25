@@ -14,7 +14,7 @@ a broken setting) must not burn through the whole source either.
 1. A 4xx answer that is not otherwise classified rejects the entry: it is booked with its `error_id`,
    its upload is discarded, and the run goes on. Rejected entries are tried again only with
    `--retry-rejected`.
-2. Ten rejections in a row, or three `rights.denied` in a row, stop the run (`apply.rejected_in_a_row`,
+2. Ten rejections in a row, or three missing rights (`rights.denied`, `room.unknown`) in a row, stop the run (`apply.rejected_in_a_row`,
    exit 3); the same counts apply separately to the text step.
 3. `idempotency.conflict` and "still in progress" after the repeats leave the entry open for the next
    run; `upload.checksum_mismatch` means the file changed and is booked as `skipped:changed`, not as a

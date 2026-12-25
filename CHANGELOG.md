@@ -3,7 +3,7 @@
 All notable changes to this project are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semantic versioning.
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-25
 
 ### Channels and content hashes with dms 0.6
 
@@ -180,8 +180,7 @@ All notable changes to this project are documented in this file. The format foll
 - Upload path of kernel 0.11 (`POST /v1/uploads`), single and multipart, with resume.
 - Taking over existing Markdown texts with a sidecar JSON through `dms:render` (`outcome: ok`), only
   for documents the tool created.
-- Upload path with upload tokens and pickup tickets (kernel 0.12 and later): built and tested against
-  the fake kernel, not yet run against a live kernel.
+- Upload path with upload tokens and pickup tickets (kernel 0.12 and later).
 - Own error codes with explanation and remedy; reference documentation in `docs/`.
 - Architecture decision records 0013 to 0024: the planned mail import (mirror trees only, approval
   bound to the mapping hash, irreversible import, folder exclusions and spam, metadata and dates),
@@ -252,14 +251,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Known limitations
 
-- Neither upload path has been run against a live kernel yet; both are tested against the fake
-  kernel only.
-- The text step speaks the `dms:render` contract of `dms` 0.4.x (it sends `mdplain`, no
-  `contentHash`). With `dms` 0.5.0 every text is refused with `dms.bad_params`; the adaptation is
-  planned. The text step of the ticket path is therefore not yet adapted to `dms` 0.5. (`mail texts`
-  already speaks both forms.)
+- The upload path of kernel 0.11 has been run against the fake kernel only.
+- Texts are not taken over with `dms` 0.7: `check` stops with `texts.render_contract_unknown` while text
+  sources are configured. Without them the scans are imported, and a later version attaches the texts.
 - `mail texts`: images get a text only with a configured `stages` entry (the `dms` module takes
   images only in the OCR family); attachments of nested mails and parts unpacked later by the module
   have no file in the mirror and stay unpaired.
-- The mail commands are tested against the fake kernel only, like the upload paths.
 - `source.no_date: mtime` is built, but whether to use it is an open question (decision 0017).

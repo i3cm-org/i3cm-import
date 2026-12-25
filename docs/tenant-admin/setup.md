@@ -155,6 +155,6 @@ rest of this section applies to earlier versions.
 
 Which profiles the import account gets for the archive step is decided by the operator of the
 tenant. Without `mail:archiverRead` the archive step ends with `archive.task_unreadable`; without
-`mail:archiverWrite` archive PDFs are rejected with `rights.denied` and three in a row end the step.
+`mail:archiverWrite` archive PDFs are rejected with `rights.denied` or `room.unknown` and three in a row end the step.
 Stop the module's archive worker on the tenant while archive PDFs are carried over; otherwise it
 computes what this tool would take over (`archive.worker_race`).

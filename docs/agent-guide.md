@@ -6,9 +6,9 @@ The configuration keys are in [operator/configuration.md](operator/configuration
 state in [operator/running.md](operator/running.md), the error codes grouped by occasion and the
 classification of kernel errors in [developer/errors.md](developer/errors.md).
 
-Status: both upload paths (kernel 0.11, and upload tickets on kernel 0.12 and later) are built and
-tested against the fake kernel, not yet run against a live kernel; run `scan check` and a small
-`apply --max-files` first. The mail commands are built and tested against the fake kernel only. The text step speaks the `dms:render` contracts of `dms` 0.4.x,
+Status: upload tickets (kernel 0.12 and later) and the mail commands have been run against live
+kernels, the upload path of kernel 0.11 only against the fake kernel ([README.md](README.md#status)); run
+`scan check` and a small `apply --max-files` first. The text step speaks the `dms:render` contracts of `dms` 0.4.x,
 0.5.x and 0.6.x; with another version the commands stop with `texts.render_contract_unknown`
 (`check` prints `module dms:`). Against such a tenant, ask the operator whether to postpone `apply`
 or to import without texts; without text sources the entries are finished with `none:missing`, and
@@ -183,7 +183,7 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
   exit 3.
 - 401, 403, `auth.*`, inactive modules or unknown operations: exit 3 at once.
 - Any other 4xx: the entry is rejected (`rejected` in the report with its `error_id`); rejected entries
-  are tried again only with `--retry-rejected`. Ten rejections in a row, or three `rights.denied` in a
+  are tried again only with `--retry-rejected`. Ten rejections in a row, or three missing rights (`rights.denied`, `room.unknown`) in a
   row, stop the run (exit 3).
 - A rejected text (`skipped:<error_id>` in the text result) is counted the same way, separately from
   the import step, and is sent again only with `--retry-rejected`.

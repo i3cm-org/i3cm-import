@@ -278,8 +278,7 @@ i3cm-import scan apply    --config "$CFG"
 After every kernel or module update, run `scan check` before the next `apply` and compare its output
 with the previous one.
 
-**From kernel 0.11 to a kernel with upload tokens (0.12 and later).** This path is built and tested
-against the fake kernel, not yet run against a live kernel.
+**From kernel 0.11 to a kernel with upload tokens (0.12 and later).**
 
 1. `scan check` must print `upload_path: v0.12` and a `ticket_param`. If it stops with
    `upload.param_unknown`, the kernel does not name a `dms` version from 0.5.0 on: ask the module
@@ -521,11 +520,11 @@ the import:
    `skipped.task_unreadable` in a row end the archive step with `archive.task_unreadable` (the
    account probably lacks `mail:archiverRead`).
 5. **Upload and `mail:storeArchivePdf`** with the ID of the mail. `mail.not_waiting`,
-   `version.changed` and `rights.denied` are never repeated: the task is read again; an archive copy
+   `version.changed`, `object.not_found`, `rights.denied` and `room.unknown` are never repeated: the task is read again; an archive copy
    now → `existing` (a lost race when the tool had known the task as open, unless a
    `ticket.invalid` or a repeat after `module.timeout` came first for the entry), task `failed` or
    gone → `skipped.task_failed` or `skipped.no_task`, task still open → rejected with the code. Only
-   rejections with `rights.denied` at an open task count, three in a row end the step (the account
+   rejections with `rights.denied` or `room.unknown` at an open task count, three in a row end the step (the account
    probably lacks `mail:archiverWrite` on the work room). `mail.not_frozen` → `skipped.not_frozen`.
    `module.timeout` is repeated once with the same key and body, then rejected. Five lost races in a
    row (a `stored` resets) end the step with `archive.worker_race`: an archive worker runs on the
@@ -540,7 +539,7 @@ upload for an earlier mail goes through the bounded `--archive-only`. Rejected a
 tried again only with `--archive-only --retry-rejected`. They never
 lead to exit code 1 and count in no stop rule, except `task_unreadable`. Every stop of the archive
 step (`results.archive.stopped`: `archive.task_unreadable`, `archive.worker_race`,
-`response.malformed`, `mail.not_archiver`, three `rights.denied` in a row, …) and every stop of
+`response.malformed`, `mail.not_archiver`, three missing rights in a row, …) and every stop of
 `freezeStock` (`results.archive.freeze_stock.stopped`) ends the run with exit code 1; only a stop
 known before the step starts (see above) does not. When at least 20 and more
 than a tenth of the frozen mails looked at had no task, `results.archive.warnings` names
@@ -768,7 +767,7 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
 | `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (retried by the next run); five documents in a row → `apply.locked_in_a_row` |
 | `version.changed` | the document is read again: with a text now → `present`; with other content → `skipped:changed` (counted as `results.changed`); unchanged → sent once more; a second `version.changed` → `skipped:conflict` (retried by the next run) |
 | `idempotency.in_progress` (after its repeats), `idempotency.conflict` | left open, retried by the next run; five in a row → `apply.open_in_a_row` |
-| `dms.content_changed`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, other 4xx | rejected (`skipped:<error_id>`); sent again only with `--retry-rejected`; ten rejections or three `rights.denied` in a row → `apply.rejected_in_a_row` |
+| `dms.content_changed`, `dms.stage_mismatch`, `dms.bad_params`, `rights.denied`, `room.unknown`, other 4xx | rejected (`skipped:<error_id>`); sent again only with `--retry-rejected`; ten rejections or three `rights.denied` or `room.unknown` in a row → `apply.rejected_in_a_row` |
 | network, 5xx, 401/403 without `rights.denied` | stop as for the other commands |
 
 The idempotency key of a text is
