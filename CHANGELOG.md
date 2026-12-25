@@ -7,7 +7,15 @@ All notable changes to this project are documented in this file. The format foll
 
 - Texts are taken over with `dms` 0.7, for scans and for the attachments of mails; its alpha and beta versions
   count as known too. The request is the one of `dms` 0.5 and 0.6. Documents this tool imported without
-  texts get them from a later run with text sources, as long as they have none.
+  texts get them from a later run with text sources (run `simulate` again after the change of the
+  configuration), as long as they have none and still lie in the room of the source.
+- With `dms` 0.7 several documents in the source room may have the same content. A late text now goes to
+  the document this tool created, whatever the order of the list; before, it could be left out
+  without notice. After an import without an answer the tool no longer picks one of several documents:
+  the text is rejected with the new code `texts.ambiguous_document`.
+- `done: "document_gone"` is now a rejected text (`texts.document_gone`, exit code 1) and can be sent
+  again with `--retry-rejected`: from `dms` 0.7 on it also means that the account cannot read the
+  document. `scan apply --retry-rejected` also sends those booked as `done:document_gone` before.
 
 ## 0.1.0 — 2026-12-25
 

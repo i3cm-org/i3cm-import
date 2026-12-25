@@ -8,6 +8,10 @@ use serde_json::{Map, Value, json};
 use crate::api::version_triple;
 use crate::common::KernelFound;
 
+/// `dms:render` answered `done: "document_gone"`: from `dms` 0.7 on also for a document the account
+/// cannot read, so it is a rejected text and not an end.
+pub(crate) const DOCUMENT_GONE: &str = "texts.document_gone";
+
 /// The request form of `dms:render`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {

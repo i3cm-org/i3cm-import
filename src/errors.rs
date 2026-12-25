@@ -150,6 +150,18 @@ pub const CODES: &[Code] = &[
         remedy: "Look for the document in the target. If the file is missing there, send it with --retry-rejected.",
     },
     Code {
+        id: "texts.document_gone",
+        severity: Warning,
+        explanation: "A dms:render request succeeded with the mark document_gone: the document was deleted, or (from dms 0.7 on) lies where this account cannot read it. No text was stored.",
+        remedy: "Check whether the document still exists and the account may read it, then send the text with --retry-rejected.",
+    },
+    Code {
+        id: "texts.ambiguous_document",
+        severity: Warning,
+        explanation: "An earlier import of this file ended without an answer, and several documents in the source room have its content. Which one this tool created cannot be told, so no text is sent.",
+        remedy: "Look at the documents in the target. Delete the surplus ones or add the text by hand; when one is left, --retry-rejected sends the text to it.",
+    },
+    Code {
         id: "target.source_room_unknown",
         severity: Exit2,
         explanation: "The room of the channel or scan source cannot be determined unambiguously.",

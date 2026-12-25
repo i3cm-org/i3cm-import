@@ -402,13 +402,28 @@ fn case_106_answers_of_dms_render() {
     );
     assert_eq!(h.apply(), 1, "{}", h.err.text());
     let results: Vec<String> = files.iter().map(|f| text_of(&h, f).unwrap()).collect();
-    assert_eq!(results, ["present", "done:document_gone", "skipped:dms.content_changed", "none:not_renderable"]);
+    assert_eq!(
+        results,
+        ["present", "skipped:texts.document_gone", "skipped:dms.content_changed", "none:not_renderable"]
+    );
     let r = h.latest("scan-apply");
     assert_eq!(r["results"]["text"]["present"], 1);
-    assert_eq!(r["results"]["text"]["done"]["document_gone"], 1);
-    assert_eq!(r["results"]["text"]["rejected"], 1);
+    assert_eq!(r["results"]["text"]["rejected"], 2);
     assert_eq!(r["results"]["text"]["none"]["not_renderable"], 1);
-    // done and not_renderable are never sent again, not even with --retry-rejected
+    // present and not_renderable are never sent again, not even with --retry-rejected; the text of
+    // the document that was gone goes under a new key
+    let key = |h: &H, i: usize| {
+        h.mock
+            .requests()
+            .iter()
+            .filter(|r| r.path.ends_with("/ops/render"))
+            .nth(i)
+            .unwrap()
+            .header("idempotency-key")
+            .unwrap()
+            .to_string()
+    };
+    let first = key(&h, 1);
     h.mock.clear_log();
     h.advance(60);
     assert_eq!(h.simulate(), 0);
@@ -422,7 +437,9 @@ fn case_106_answers_of_dms_render() {
         h.err.text()
     );
     let sent: Vec<String> = h.renders().iter().map(|r| r["contentHash"].as_str().unwrap().to_string()).collect();
-    assert_eq!(sent, [format!("sha256:{}", sha(&files[2]))], "only the rejected text");
+    assert_eq!(sent, [1, 2].map(|i| format!("sha256:{}", sha(&files[i]))), "only the rejected texts");
+    assert_ne!(key(&h, 0), first);
+    assert_eq!(text_of(&h, &files[1]).as_deref(), Some("ok"));
 
     // done: "md_present" on fresh documents counts for apply.text_race
     let h = k012(Some("0.5.0"));

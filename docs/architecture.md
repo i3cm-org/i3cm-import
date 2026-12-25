@@ -176,7 +176,9 @@ hash by a later run).
 replaced); `none:<reason>` (no usable text, see [usage.md](usage.md#texts)); `skipped:locked` and
 `skipped:conflict` (`lock.held`, `version.changed`; retried by the next run); `skipped:no_id`
 (the document id is unknown); `skipped:not_ours` (the document existed before this tool sent an
-import for this file: texts go only to documents the tool created); `skipped:<error_id>` (the kernel
+import for this file: texts go only to documents the tool created);
+`skipped:texts.ambiguous_document` (an import ended without an answer and several documents in the
+source room have the content: nothing is guessed); `skipped:<error_id>` (the kernel
 rejected the text; sent again only with `--retry-rejected`).
 
 **Entries left open** (`idempotency.in_progress` after its repeats, `upload.completing`,

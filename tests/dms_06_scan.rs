@@ -790,3 +790,61 @@ fn texts_are_taken_over_with_dms_07_and_its_alpha_versions() {
         assert!(r[0].get("mdplain").is_none());
     }
 }
+
+/// Documents of another origin with the same content, listed before and after the tool's own.
+const TWINS: [&str; 2] = ["00000000-0000-4000-0000-000000000001", "ffffffff-0000-4000-9000-000000000001"];
+
+#[test]
+fn a_late_text_finds_its_document_among_several_with_the_same_content() {
+    for twin in TWINS {
+        let h = channel_kernel();
+        h.mock.tickets(Some("0.7.0"));
+        let d = pdf("late");
+        h.file("t.pdf", &d);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        let own = h.entry(&d).object_id.unwrap();
+        h.mock.add_doc(twin, Some(ROOM), &sha(&d), true, false);
+        h.file_with_text("t.pdf", &d, "# T\n\nText.\n");
+        h.advance(60);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        let r = h.renders();
+        assert_eq!(r.len(), 1, "{twin}");
+        assert_eq!(r[0]["id"], own);
+        assert_eq!(h.latest("scan-apply")["results"]["text"]["late"], 1);
+    }
+}
+
+#[test]
+fn a_lost_answer_among_several_documents_is_not_guessed() {
+    for twin in TWINS {
+        let h = channel_kernel();
+        h.mock.tickets(Some("0.7.0"));
+        let d = pdf("lost");
+        h.file_with_text("t.pdf", &d, "# T\n\nText.\n");
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::ForwardThenPanic]));
+        h.apply_crash();
+        let own = h.mock.created_docs()[0].clone();
+        h.mock.add_doc(twin, Some(ROOM), &sha(&d), false, false);
+        h.advance(25 * 3600);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 1, "{}", h.err.text());
+        assert!(h.renders().is_empty());
+        assert_eq!(h.entry(&d).text_result.as_deref(), Some("skipped:texts.ambiguous_document"));
+        assert_eq!(h.latest("scan-apply")["results"]["text"]["rejected"], 1);
+        // one is left: sent on request
+        h.mock.fake.borrow_mut().objects.remove(twin);
+        h.advance(60);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        let retry = ApplyOpts {
+            retry_rejected: true,
+            ..Default::default()
+        };
+        assert_eq!(h.apply_with(retry), 0, "{}", h.err.text());
+        assert_eq!(h.renders().len(), 1);
+        assert_eq!(h.renders()[0]["id"], own);
+        assert_eq!(h.entry(&d).text_result.as_deref(), Some("ok"));
+    }
+}

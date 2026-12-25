@@ -29,7 +29,7 @@ use crate::errors::Fail;
 use crate::keys::Keys;
 use crate::log::{Event, Progress, rfc3339};
 use crate::paths::path_hash;
-use crate::render::{self, Form};
+use crate::render::{self, DOCUMENT_GONE, Form};
 use crate::source::open_read;
 use crate::state::{Entry, State};
 use crate::textindex::has_data_uri;
@@ -537,7 +537,12 @@ impl Writer<'_> {
         );
         // the Markdown is part of the key: a changed response is a new request, not a conflict
         let md_hash = hex(&Sha256::digest(md.as_bytes()));
-        let key = op_key("mail-texts", self.tenant, &doc.id, &sha, "render", "", &md_hash[..16]);
+        let mut variant = md_hash[..16].to_string();
+        // `document_gone` is a success, which the module repeats under the same key
+        if e.text_result.as_deref().and_then(|r| r.strip_prefix("skipped:")) == Some(DOCUMENT_GONE) {
+            variant.push_str(&self.now());
+        }
+        let key = op_key("mail-texts", self.tenant, &doc.id, &sha, "render", "", &variant);
         let (mut locks, mut conflicts) = (0, 0);
         loop {
             let answer = self.api.module_op("dms", "render", &body, &key);
@@ -568,6 +573,13 @@ impl Writer<'_> {
                     self.denied_row = 0;
                     // `done`: nothing stored, and not to be repeated (dms 0.5)
                     let done = reply.body.get("done").is_some_and(|d| !d.is_null() && *d != Value::Bool(false));
+                    // from `dms` 0.7 on also a document the account cannot read: no end, a rejected text
+                    if reply.body.get("done").and_then(Value::as_str) == Some("document_gone") {
+                        self.log("WARN", "text_rejected", e, Some(&ApiError::local(DOCUMENT_GONE)));
+                        self.finish(e, &format!("skipped:{DOCUMENT_GONE}"))?;
+                        bump(&mut self.r.rejected, DOCUMENT_GONE);
+                        return Ok(());
+                    }
                     if done {
                         self.r.done += 1;
                         return self.finish(e, "done");

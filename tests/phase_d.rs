@@ -14,7 +14,7 @@ use i3cm_import::log::{Log, MockClock};
 use i3cm_import::mail::{ApplyOpts, Command, SimulateOpts, TextsOpts, run};
 use i3cm_import::state::{Owner, State};
 use i3cm_import::transport::Transport;
-use i3cm_import::transport::mock::{Action, Logged, Mock, Rule, fake_mail_key};
+use i3cm_import::transport::mock::{Action, Logged, Mock, Rule, fake_mail_key, json_response};
 use serde_json::{Value, json};
 
 const TENANT: &str = "example-mail";
@@ -1061,4 +1061,31 @@ fn object_frozen_on_attachment_texts() {
     assert_eq!(apply_keys(&h, &keys), 3);
     assert!(h.err.text().contains("texts.frozen_not_derivable"));
     assert_eq!(h.renders().len(), 3);
+}
+
+/// From `dms` 0.7 on the mark also stands for a document the account cannot read.
+#[test]
+fn a_document_gone_is_a_rejected_text_and_goes_again_under_a_new_key() {
+    let s = scene();
+    let h = &s.h;
+    assert_eq!(h.simulate(with_keys(&s.keys)), 0);
+    let gone = Action::Respond(json_response(200, json!({"id": "x", "done": "document_gone"})));
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/render", vec![gone]));
+    let o = TextsOpts {
+        max_docs: Some(10),
+        ..with_keys(&s.keys)
+    };
+    assert_eq!(h.apply(o.clone()), 1, "{}", h.err.text());
+    assert_eq!(h.latest("mail-texts-apply")["results"]["rejected"]["texts.document_gone"], 1);
+    let keys = || -> Vec<String> {
+        let all = h.mock.requests();
+        let sent = all.iter().filter(|r| r.path.ends_with("/ops/render"));
+        sent.map(|r| r.header("idempotency-key").unwrap().to_string()).collect()
+    };
+    let first = keys();
+    h.clock.advance(std::time::Duration::from_secs(60));
+    assert_eq!(h.apply(TextsOpts { retry_rejected: true, ..o }), 0, "{}", h.err.text());
+    let all = keys();
+    assert_eq!(all.len(), first.len() + 1);
+    assert!(!first.contains(all.last().unwrap()));
 }

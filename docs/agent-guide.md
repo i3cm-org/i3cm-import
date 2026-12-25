@@ -103,6 +103,8 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
 | `target.source_not_readable` | 2 | The object at target.source cannot be read by this account, or takes no documents of dms:import: it is neither an inbound channel (dms:Channel) nor, with dms before 0.6, a scan source (dms:ScanSource). | Have the account entered as a reader of the channel or scan source; check target.source. |
 | `target.channel_closed` | 2 | The inbound channel is paused or retired and takes no documents. | Have a paused channel activated again in the target and repeat the command; for a retired channel set target.source to the channel that replaces it. |
 | `import.maybe_stored` | warning | An earlier import of this file ended without an answer, and a document with the same content now lies in another room: it may be the imported one, moved since. The file is not sent, the entry is rejected. | Look for the document in the target. If the file is missing there, send it with --retry-rejected. |
+| `texts.document_gone` | warning | A dms:render request succeeded with the mark document_gone: the document was deleted, or (from dms 0.7 on) lies where this account cannot read it. No text was stored. | Check whether the document still exists and the account may read it, then send the text with --retry-rejected. |
+| `texts.ambiguous_document` | warning | An earlier import of this file ended without an answer, and several documents in the source room have its content. Which one this tool created cannot be told, so no text is sent. | Look at the documents in the target. Delete the surplus ones or add the text by hand; when one is left, --retry-rejected sends the text to it. |
 | `target.source_room_unknown` | 2 | The room of the channel or scan source cannot be determined unambiguously. | Set target.source_room. |
 | `target.mailbox_not_readable` | 2 | A mailbox cannot be read by this account or is not a mailbox. | Have the account entered as a reader of the mailbox. |
 | `upload.unsupported_kernel` | 3 | The kernel offers no upload path this version of the tool knows. | Upgrade the tool to a version that supports the kernel's upload path. |
@@ -191,7 +193,8 @@ that occurs while `apply` draws the snapshot a second time stops the run with ex
   `dms` 0.5.x to 0.7.x get `contentHash` (`sha256:` and the hash of the uploaded file). Any other version with
   text sources configured stops `check`, `simulate` and `apply` with `texts.render_contract_unknown`
   before anything is written.
-- Under `dms` 0.5 and later: a success with `done: "md_present"` is booked as `present`; another `done` mark as
+- Under `dms` 0.5 and later: a success with `done: "md_present"` is booked as `present`; `document_gone`
+  is a rejected text (`skipped:texts.document_gone`); another `done` mark as
   `done:<mark>` (nothing stored, never sent again, not even with `--retry-rejected`);
   `dms.content_changed` is a rejected text; `dms.not_renderable` is `none:not_renderable` (no text
   for that media type, no rejection, never sent again); `object.frozen` leaves the text open

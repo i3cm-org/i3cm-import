@@ -762,7 +762,7 @@ On the ticket path `mail texts` needs no `target.ticket_param`.
 
 | Answer of `dms:render` | Result |
 |---|---|
-| success | `ok`; with a `done` mark `done` (nothing stored, not repeated) |
+| success | `ok`; with the mark `document_gone` rejected (`skipped:texts.document_gone`: deleted or, from `dms` 0.7 on, not readable by the account); with another `done` mark `done` (nothing stored, not repeated) |
 | `dms.md_present` | `present` (never replaced); five in a row → `apply.text_race` |
 | `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (retried by the next run); five documents in a row → `apply.locked_in_a_row` |
 | `version.changed` | the document is read again: with a text now → `present`; with other content → `skipped:changed` (counted as `results.changed`); unchanged → sent once more; a second `version.changed` → `skipped:conflict` (retried by the next run) |

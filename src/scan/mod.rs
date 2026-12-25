@@ -246,9 +246,9 @@ fn run_inner(env: &Env, cmd: &Command, config: &Path) -> Result<i32, Fail> {
 /// The target snapshot.
 #[derive(Default)]
 pub(crate) struct Snapshot {
-    /// content hash (hex) → (document id, has `dms:md`), for documents in the room of the scan source
-    /// without `archiveId`.
-    pub in_source: HashMap<String, (String, bool)>,
+    /// content hash (hex) → (document id, has `dms:md`) of every document in the room of the scan
+    /// source without `archiveId`; from `dms` 0.7 on several may have the same content.
+    pub in_source: HashMap<String, Vec<(String, bool)>>,
     pub elsewhere: HashSet<String>,
     /// Documents outside the room of the scan source without a content hash (not comparable).
     pub unhashed: u64,
@@ -359,7 +359,7 @@ pub(crate) fn pull(env: &Env, api: &dyn Api, room: &str) -> Result<Snapshot, Fai
             };
             let has_md = texts.iter().any(|x| x.as_str() == Some("dms:md"));
             if in_room {
-                snap.in_source.entry(hash).or_insert((id, has_md));
+                snap.in_source.entry(hash).or_default().push((id, has_md));
             } else {
                 snap.elsewhere.insert(hash);
             }
@@ -525,8 +525,8 @@ pub(crate) fn scan(env: &Env, api: &dyn Api, local: &Local, remote: &Remote, sta
                     })?;
                 }
                 Status::DuplicateTarget => {
-                    if let (Lookup::Usable(_), Some((_, has_md))) = (index.lookup(h, size), snapshot.in_source.get(h)) {
-                        if *has_md {
+                    if let (Lookup::Usable(_), Some(docs)) = (index.lookup(h, size), snapshot.in_source.get(h)) {
+                        if docs.iter().all(|(_, has_md)| *has_md) {
                             candidates.0 += 1;
                         } else {
                             candidates.1 += 1;
@@ -570,7 +570,7 @@ fn late_text_due(e: &Entry, snapshot: &Snapshot, index: &TextIndex, size: u64) -
         && snapshot
             .in_source
             .get(&e.sha256)
-            .is_some_and(|(id, has_md)| Some(id) == e.object_id.as_ref() && !has_md)
+            .is_some_and(|docs| docs.iter().any(|(id, has_md)| Some(id) == e.object_id.as_ref() && !has_md))
         && matches!(index.lookup(&e.sha256, size), Lookup::Usable(_))
 }
 

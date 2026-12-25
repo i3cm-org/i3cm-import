@@ -11,6 +11,7 @@ use crate::common::{min_limit, same_kernel, uploader};
 use crate::engine::{Core, Limits, Stop, Uploaded, bump};
 use crate::errors::Fail;
 use crate::log::rfc3339;
+use crate::render::DOCUMENT_GONE;
 use crate::state::Entry;
 use crate::textindex::Lookup;
 
@@ -54,8 +55,15 @@ fn text_rejected(r: &str) -> bool {
     r != OBJECT_FROZEN && r.strip_prefix("skipped:").is_some_and(|x| x.contains('.'))
 }
 
+/// How versions before 0.1.1 booked `done: "document_gone"`.
+const GONE_BEFORE: &str = "done:document_gone";
+
 /// An import was sent before, its outcome is unknown, and the content lies in another room.
 const MAYBE_STORED: &str = "import.maybe_stored";
+
+/// An import was sent before without an answer, and several documents in the source have the content:
+/// which one is this tool's cannot be told, so no text is sent.
+const AMBIGUOUS: &str = "texts.ambiguous_document";
 
 /// The text result of an `object.frozen` answer.
 const OBJECT_FROZEN: &str = "skipped:object.frozen";
@@ -238,7 +246,8 @@ impl Run<'_> {
             // open texts: tried again by every run without a switch
             Status::Known if e.stage == "text" && matches!(e.text_result.as_deref(), Some("skipped:locked" | "skipped:conflict" | OBJECT_FROZEN)) => {}
             // a rejected text (`skipped:<error_id>`) is sent again on request
-            Status::Known if e.stage == "text" && self.opts.retry_rejected && e.text_result.as_deref().is_some_and(text_rejected) => {}
+            Status::Known
+                if e.stage == "text" && self.opts.retry_rejected && e.text_result.as_deref().is_some_and(|r| text_rejected(r) || r == GONE_BEFORE) => {}
             _ => return Ok(()),
         }
         let found = it.found.clone();
@@ -259,7 +268,7 @@ impl Run<'_> {
                 // the content lies in the target already: from `dms` 0.7 on a second import would be
                 // stored as a second document, no `dms.duplicate` guards against it any more
                 "seen" if self.scan.snapshot.in_source.contains_key(&sha) => {
-                    let id = self.scan.snapshot.in_source.get(&sha).map(|(id, _)| id.clone());
+                    let id = self.first_in_source(&sha);
                     return self.existing(&mut e, id, sent_before);
                 }
                 // sent before, and a document with this content lies in another room: ours, moved
@@ -429,7 +438,44 @@ impl Run<'_> {
             self.scan.snapshot = snap;
             self.repulled = true;
         }
-        Ok(self.scan.snapshot.in_source.get(sha).map(|(id, _)| id.clone()))
+        Ok(self.first_in_source(sha))
+    }
+
+    fn first_in_source(&self, sha: &str) -> Option<String> {
+        self.scan.snapshot.in_source.get(sha).and_then(|d| d.first()).map(|(id, _)| id.clone())
+    }
+
+    /// The text step of an entry whose document is one of several with the same content: nothing is
+    /// guessed. A run with `--retry-rejected` looks again and goes on when one document is left.
+    fn text_ambiguous(&mut self, e: &mut Entry, size: u64) -> Result<(), Stop> {
+        let docs = self.scan.snapshot.in_source.get(&e.sha256).cloned().unwrap_or_default();
+        if let [(id, _)] = docs.as_slice() {
+            e.object_id = Some(id.clone());
+            self.save(e)?;
+            return self.text(e, size, false);
+        }
+        e.object_id = None;
+        let none = match self.scan.index.lookup(&e.sha256, size) {
+            _ if self.remote.render_form.is_none() => Some("missing".to_string()),
+            Lookup::Missing => Some("missing".to_string()),
+            Lookup::Unusable(r) => Some(r.to_string()),
+            Lookup::Usable(_) => None,
+        };
+        if let Some(r) = none {
+            return self.finish_text(e, &format!("none:{r}"));
+        }
+        if !docs.is_empty() && docs.iter().all(|(_, has_md)| *has_md) {
+            return self.finish_text(e, "present");
+        }
+        self.reject_text(e, AMBIGUOUS)
+    }
+
+    /// A text this tool itself books as rejected: logged, counted, sent again only on request.
+    fn reject_text(&mut self, e: &mut Entry, code: &str) -> Result<(), Stop> {
+        self.core.log("WARN", "text_rejected", e, Some(&ApiError::local(code)));
+        self.finish_text(e, &format!("skipped:{code}"))?;
+        self.r.text_rejected += 1;
+        Ok(())
     }
 
     /// The document existed already (`dms.duplicate`, or found in the target).
@@ -448,8 +494,11 @@ impl Run<'_> {
         if !sent_before {
             return self.finish_text(e, "skipped:not_ours");
         }
-        self.save(e)?;
         let size = e.size;
+        if self.scan.snapshot.in_source.get(&e.sha256).is_some_and(|d| d.len() > 1) {
+            return self.text_ambiguous(e, size);
+        }
+        self.save(e)?;
         self.text(e, size, false)
     }
 
@@ -470,7 +519,16 @@ impl Run<'_> {
     /// The text step: only `dms:render` with `outcome: ok`, only for usable texts. `fresh`: the
     /// document was created by this run's own import request (only those count for `text_race`).
     fn text(&mut self, e: &mut Entry, size: u64, fresh: bool) -> Result<(), Stop> {
+        let before = e
+            .text_result
+            .as_deref()
+            .map(|r| r.strip_prefix("skipped:").unwrap_or(r))
+            .unwrap_or_default()
+            .to_string();
         let Some(doc) = e.object_id.clone() else {
+            if before == AMBIGUOUS {
+                return self.text_ambiguous(e, size);
+            }
             return self.finish_text(e, "skipped:no_id");
         };
         let t = match self.scan.index.lookup(&e.sha256, size) {
@@ -486,7 +544,7 @@ impl Run<'_> {
             Some(b) => format!("imported; pdf_backend={b}"),
             None => "imported".to_string(),
         };
-        // `dms` 0.4.x: with `mdplain`; `dms` 0.5.x: with `contentHash` of the file this tool uploaded
+        // `dms` 0.4.x: with `mdplain`; from `dms` 0.5 on: with `contentHash` of the file this tool uploaded
         let body = crate::render::body(
             form,
             &crate::render::Text {
@@ -499,6 +557,12 @@ impl Run<'_> {
                 content_sha256: &e.sha256,
             },
         );
+        // `document_gone` is a success, which the module repeats under the same key
+        let again = if before == DOCUMENT_GONE || before == GONE_BEFORE {
+            self.now()
+        } else {
+            String::new()
+        };
         let key = op_key(
             "scan",
             &self.local.cfg.target.tenant,
@@ -506,7 +570,7 @@ impl Run<'_> {
             &e.sha256,
             "render",
             "",
-            "",
+            &again,
         );
         let (mut locks, mut conflicts) = (0, 0);
         loop {
@@ -525,6 +589,7 @@ impl Run<'_> {
                         return self.finish_text(e, "ok");
                     }
                     Some(m) if m == "md_present" => true,
+                    Some(m) if m == "document_gone" => return self.reject_text(e, DOCUMENT_GONE),
                     Some(m) => {
                         self.text_rejected_row = 0;
                         self.text_denied_row = 0;
