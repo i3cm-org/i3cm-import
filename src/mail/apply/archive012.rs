@@ -538,7 +538,7 @@ impl Run<'_> {
                             }
                             return Ok(());
                         }
-                        Err(err) if err.is("mail.not_waiting") || err.is("version.changed") || err.is("rights.denied") => {
+                        Err(err) if err.is("mail.not_waiting") || err.is("version.changed") || err.denied() => {
                             // never repeated: read again what happened to the task
                             return match self.read_task(mail_id)? {
                                 Task::None { copies: true } => self.arc_existing_012(e, true),

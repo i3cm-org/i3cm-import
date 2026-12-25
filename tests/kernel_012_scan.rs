@@ -519,6 +519,24 @@ fn case_128_rights_denied_from_dms_import() {
     assert_eq!(h.imports().len(), 3);
 }
 
+/// Kernels from 0.13 on answer `room.unknown` for a room the account cannot read: a missing right as
+/// well, so three in a row (of either kind) stop the run, whatever the status.
+#[test]
+fn a_room_the_account_cannot_read_counts_as_a_missing_right() {
+    let h = k012(Some("0.5.0"));
+    without_texts(&h);
+    for i in 0..5 {
+        h.file(&format!("{i}.pdf"), &pdf(&format!("z-{i}")));
+    }
+    assert_eq!(h.simulate(), 0);
+    let answers = [(404, "room.unknown"), (403, "room.unknown"), (404, "rights.denied")];
+    let answers = answers.map(|(s, id)| Action::Respond(err(s, id))).into();
+    h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", answers));
+    assert_eq!(h.apply(), 3);
+    assert!(h.err.text().contains("at=rights.denied"), "{}", h.err.text());
+    assert_eq!(h.imports().len(), 3);
+}
+
 // ---------------------------------------------------------------- 129
 
 #[test]

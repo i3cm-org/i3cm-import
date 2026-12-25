@@ -54,6 +54,11 @@ All notable changes to this project are documented in this file. The format foll
 - The report of `mail apply` holds `results.waiting` instead of `results.frozen` and
   `results.not_frozen`, and `results.archive.with_import`. Older `mail` modules are served as before.
 
+### Missing rights with kernel 0.13
+
+- `room.unknown` (a room the account cannot read) counts as a missing right like `rights.denied`: the entry
+  is rejected, and three in a row stop the run.
+
 ### Unused tickets are released
 
 - On kernels from 0.12.7 on, a pickup ticket that is not needed any more (a duplicate, a rejection, a

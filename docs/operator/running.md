@@ -198,7 +198,7 @@ open the state.
 | Kernel answer | at most 64 MiB |
 | HTTP time limits | connect 20 s, read and write 600 s |
 | Repeats | transient errors 5 times (2–32 s), "in progress" 5 times (5–120 s), staging limits once after 30 s |
-| Run stops | 10 rejections in a row, 3 `rights.denied` in a row (separately for imports and texts), 5 `dms.md_present` in a row on documents just created |
+| Run stops | 10 rejections in a row, 3 `rights.denied` or `room.unknown` in a row (separately for imports and texts), 5 `dms.md_present` in a row on documents just created |
 | Simulate report | valid `limits.report_max_age_h` hours (default 12) |
 
 On kernels with upload tickets the kernel adds its own limits: one upload token runs at most 8 uploads

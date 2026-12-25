@@ -653,7 +653,7 @@ impl Writer<'_> {
                     self.save(e)?;
                     bump(&mut self.r.rejected, &code);
                     self.rejected_row += 1;
-                    if err.is("rights.denied") {
+                    if err.denied() {
                         self.denied_row += 1;
                     } else {
                         self.denied_row = 0;

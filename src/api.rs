@@ -104,6 +104,12 @@ impl ApiError {
         self.error_id.as_deref() == Some(id)
     }
 
+    /// Whether the account lacks a right. From kernel 0.13 on a refusal at a room the account cannot
+    /// read is `room.unknown`, before `rights.denied`.
+    pub fn denied(&self) -> bool {
+        self.is("rights.denied") || self.is("room.unknown")
+    }
+
     /// Whether the request may have been carried out although this answer says nothing about it: no
     /// answer, 408, a 5xx or `module.timeout`. The codes for a busy or closed module refuse before anything is done.
     pub fn may_have_run(&self) -> bool {
@@ -198,6 +204,7 @@ pub fn classify(error_id: Option<&str>, status: Option<u16>) -> Class {
             | "upload.param_unknown"
             | "upload.bad_address" => return Halt,
             "rights.denied"
+            | "room.unknown"
             | "dms.bad_params"
             | "mail.bad_params"
             | "dms.stage_mismatch"

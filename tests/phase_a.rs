@@ -921,6 +921,9 @@ fn case_26_error_classes() {
         assert_eq!(classify(Some(id), Some(409)), *want, "{id}");
     }
     assert_eq!(classify(Some("rights.denied"), Some(404)), Rejected, "rights.denied is not a missing object");
+    for s in [403, 404] {
+        assert_eq!(classify(Some("room.unknown"), Some(s)), Rejected, "a room the account cannot read, {s}");
+    }
     assert_eq!(classify(None, None), Transient);
     for s in [500, 502, 503, 504, 408, 429] {
         assert_eq!(classify(None, Some(s)), Transient, "{s}");

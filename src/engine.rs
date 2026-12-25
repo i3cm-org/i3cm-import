@@ -168,7 +168,7 @@ impl<'a> Core<'a> {
     pub fn reject(&mut self, e: &mut Entry, err: &ApiError) -> Result<(), Stop> {
         self.book_rejected(e, err)?;
         self.rejected_row += 1;
-        if err.is("rights.denied") {
+        if err.denied() {
             self.denied_row += 1;
         } else {
             self.denied_row = 0;

@@ -582,7 +582,7 @@ impl Run<'_> {
                 self.finish_text(e, &format!("skipped:{}", err.code()))?;
                 self.r.text_rejected += 1;
                 self.text_rejected_row += 1;
-                if err.is("rights.denied") {
+                if err.denied() {
                     self.text_denied_row += 1;
                 } else {
                     self.text_denied_row = 0;
