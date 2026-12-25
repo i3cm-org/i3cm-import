@@ -855,6 +855,35 @@ pub(crate) fn flags_of(meta: &Value, pointer: &str, t: &mut MetaTally) -> Vec<&'
     FLAG_TABLE.iter().filter(|(n, _)| on.contains(n)).map(|(_, f)| *f).collect()
 }
 
+/// Bytes of the header block [`undated`] reads at most.
+const HEADER_LIMIT: u64 = 4 << 20;
+
+/// Whether the header block of an original has neither a `Date` nor a `Received` line. A file that
+/// cannot be read, or a header block over the bound, does not count as undated: the upload and the
+/// module decide then.
+pub(crate) fn undated(original: &Path) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(f) = open_read(original) else { return false };
+    let mut r = BufReader::new(f.take(HEADER_LIMIT));
+    let mut read = 0;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match r.read_until(b'\n', &mut line) {
+            Ok(0) => return read < HEADER_LIMIT,
+            Ok(n) => read += n as u64,
+            Err(_) => return false,
+        }
+        if line.iter().all(|b| matches!(b, b'\r' | b'\n')) {
+            return true;
+        }
+        let name = line.split(|b| *b == b':').next().unwrap_or_default().trim_ascii_end();
+        if name.len() < line.len() && (name.eq_ignore_ascii_case(b"date") || name.eq_ignore_ascii_case(b"received")) {
+            return false;
+        }
+    }
+}
+
 /// The received time from the metadata: the first value at the pointers, in order, that is an RFC
 /// 3339 time, in UTC (`2026-01-31T10:00:00Z`). The second value says whether a present value could
 /// not be read.
@@ -1666,5 +1695,24 @@ mod tests {
         let m = json!({"a": "not a time", "b": "2026-01-31T11:00:00+01:00"});
         assert_eq!(received_at_of(&m, &["/a".into(), "/b".into()]), (Some("2026-01-31T10:00:00Z".into()), true));
         assert_eq!(received_at_of(&m, &["/x".into()]), (None, false));
+    }
+
+    #[test]
+    fn undated_reads_the_header_block_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("original.eml");
+        for (raw, want) in [
+            ("Subject: a\r\nDate: Sat, 31 Jan 2026 10:00:00 +0000\r\n\r\nB\r\n", false),
+            ("Subject: a\nRECEIVED: from x\n\nB\n", false),
+            ("Subject: a\r\ndate :\r\n Sat, 31 Jan 2026 10:00:00 +0000\r\n\r\nB\r\n", false),
+            ("Subject: a\r\n\r\nDate: in the body\r\n", true),
+            ("Subject: a\r\n Date: folded\r\nX-Date: b\r\n\r\nB\r\n", true),
+            ("Subject: a", true),
+            ("", true),
+        ] {
+            std::fs::write(&p, raw).unwrap();
+            assert_eq!(undated(&p), want, "{raw:?}");
+        }
+        assert!(!undated(&dir.path().join("missing")));
     }
 }

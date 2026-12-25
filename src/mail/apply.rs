@@ -27,6 +27,8 @@ struct Results {
     duplicate_elsewhere: u64,
     no_date: u64,
     no_date_mtime: u64,
+    /// Mails the module stored with the time of their import, for want of a date it can read.
+    no_date_import_time: u64,
     warnings: u64,
     /// Answers of `mail:import` that named `frozen` (kernel 0.12): frozen, and not frozen per reason.
     frozen: Option<u64>,
@@ -335,7 +337,7 @@ pub(super) fn apply(env: &Env, client: &Client<'_>, local: &Local, remote: &Remo
     report["results"] = json!({
         "uploaded": t.uploaded, "created": r.created, "existing": r.existing, "duplicate_elsewhere": r.duplicate_elsewhere,
         "rejected": t.rejected, "open": t.open, "skipped_changed": t.skipped_changed,
-        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "warnings": r.warnings, "large": r.large, "uncut": r.uncut, "existing_unnamed": r.existing_unnamed,
+        "no_date": r.no_date, "no_date_mtime": r.no_date_mtime, "no_date_import_time": r.no_date_import_time, "warnings": r.warnings, "large": r.large, "uncut": r.uncut, "existing_unnamed": r.existing_unnamed,
         "uploads_deleted": t.uploads_deleted, "orphan_uploads": t.orphan_uploads, "bytes_uploaded": t.bytes_uploaded,
         "deviation": {"new_predicted": new_report, "new_actual": new_now},
         "only": opts.only.is_some(),
@@ -447,6 +449,12 @@ impl Run<'_> {
         } else {
             None
         };
+        // from 0.14 on the module takes a mail without a date with the time of its import: the tool
+        // looks itself, before anything goes up, so `source.no_date` still decides
+        let undated = self.remote.uncut && it.received_at.is_none() && super::undated(&it.dir.original);
+        if undated && self.local.cfg.source.no_date == NoDate::Skip && (e.stage == "seen" || e.import_sent_at.is_none()) {
+            return self.no_date(&mut e, &ApiError::local("mail.no_date"));
+        }
         let mut uploaded_now = false;
         let mut reuploads = 0;
         loop {
@@ -475,7 +483,7 @@ impl Run<'_> {
                         },
                         None => None,
                     };
-                    let next = self.import(it, &mut e, &sha, &filename, large.as_ref());
+                    let next = self.import(it, &mut e, &sha, &filename, large.as_ref(), undated);
                     if let Some(l) = &large {
                         // only a mail this import created holds the parts; an existing one does not
                         let created = e.stage == "imported" && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere"));
@@ -511,8 +519,18 @@ impl Run<'_> {
         }
     }
 
-    /// `mail:import` with the handle of the entry; with `no_date: mtime` once more with the
-    /// modification time of the original after `mail.no_date`.
+    /// Books a mail without a date as rejected and counts it, outside the row of rejections (such
+    /// mails come in clusters); a bound of its own catches the systematic case.
+    fn no_date(&mut self, e: &mut Entry, err: &ApiError) -> Result<(), Stop> {
+        self.r.no_date += 1;
+        self.core.book_rejected(e, err)?;
+        let max = self.local.cfg.limits.max_no_date;
+        if max > 0 && self.r.no_date >= max {
+            return Err(Stop::Fail(Fail::new("apply.no_date_limit")));
+        }
+        Ok(())
+    }
+
     /// Reads and cuts a large mail; `None` when the entry was booked instead: unreadable, changed
     /// since the walk, nothing to cut, more parts than the module takes, or a `stripped` copy still
     /// over its bound. These rejections do not count in the row of rejections.
@@ -639,10 +657,12 @@ impl Run<'_> {
         }
     }
 
-    fn import(&mut self, it: &Item, e: &mut Entry, sha: &str, filename: &str, large: Option<&Large>) -> Result<Next, Stop> {
+    /// `mail:import` with the handle of the entry; with `no_date: mtime` and a mail without a date
+    /// (`undated`, or the module says so) with the modification time of the original.
+    fn import(&mut self, it: &Item, e: &mut Entry, sha: &str, filename: &str, large: Option<&Large>, undated: bool) -> Result<Next, Stop> {
         let cfg = &self.local.cfg;
         let handle = e.upload_id.clone().unwrap_or_default();
-        let mut variant = "";
+        let mut variant = if undated && cfg.source.no_date == NoDate::Mtime { "mtime" } else { "" };
         loop {
             let mut body = Map::new();
             body.insert("mailbox".into(), json!(it.mailbox));
@@ -712,6 +732,11 @@ impl Run<'_> {
                         self.r.uncut += 1;
                     }
                     self.r.warnings += warnings.len() as u64;
+                    // a date line the module cannot read: stored with the time of the import
+                    if warnings.iter().any(|w| w["error_id"] == "mail.no_date") {
+                        self.r.no_date_import_time += 1;
+                        self.core.log("WARN", "no_date_import_time", e, None);
+                    }
                     self.core.rejected_row = 0;
                     self.core.denied_row = 0;
                     self.core.log("INFO", "imported", e, None);
@@ -746,14 +771,7 @@ impl Run<'_> {
                         variant = "mtime";
                         continue;
                     }
-                    // rejected and counted, but outside the row of rejections (mails without a date
-                    // come in clusters); a bound of its own catches the systematic case
-                    self.r.no_date += 1;
-                    self.core.book_rejected(e, &err)?;
-                    let max = cfg.limits.max_no_date;
-                    if max > 0 && self.r.no_date >= max {
-                        return Err(Stop::Fail(Fail::new("apply.no_date_limit")));
-                    }
+                    self.no_date(e, &err)?;
                     return Ok(Next::Done);
                 }
                 // nothing was created; the ticket is still valid and not needed: released, else an orphan

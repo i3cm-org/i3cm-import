@@ -2030,6 +2030,76 @@ fn big_eml(n: usize) -> Vec<u8> {
     body
 }
 
+/// `mail` 0.14 takes a mail without a date with the time of its import: the tool still decides by
+/// `source.no_date`, before anything goes up.
+#[test]
+fn mail_014_undated_mails_follow_the_configuration() {
+    // skip: left out and counted, no upload, no import; the bound of its own holds
+    let h = k014();
+    config(&h, &line("INBOX", ""), "");
+    for i in 0..3 {
+        h.mail(&h.cur, &format!("alice/INBOX/{i}"), &eml_nodate(&i.to_string()), None);
+    }
+    h.mail(&h.cur, "alice/INBOX/9", &eml("dated"), None);
+    approved(&h);
+    assert_eq!(h.apply_n(100), 1, "{}", h.err.text());
+    let r = h.latest("mail-apply");
+    assert_eq!((r["results"]["no_date"].clone(), r["results"]["created"].clone()), (json!(3), json!(1)));
+    assert_eq!(r["results"]["rejected"], json!({"mail.no_date": 3}));
+    assert_eq!(h.imports().len(), 1);
+    assert_eq!(h.mock.fake.borrow().tickets.len(), 1, "nothing undated goes up");
+    h.advance(60);
+    assert_eq!(h.simulate(), 0);
+    let retry = i3cm_import::mail::ApplyOpts {
+        retry_rejected: true,
+        max_mails: Some(100),
+        ..Default::default()
+    };
+    assert_eq!(h.apply(retry), 1, "a retry leaves them out as well: {}", h.err.text());
+    assert_eq!(h.imports().len(), 1);
+
+    let h = k014();
+    config(&h, &line("INBOX", ""), "  max_no_date: 2\n");
+    for i in 0..3 {
+        h.mail(&h.cur, &format!("alice/INBOX/{i}"), &eml_nodate(&i.to_string()), None);
+    }
+    approved(&h);
+    assert_eq!(h.apply_n(100), 3);
+    assert!(h.err.text().contains("apply.no_date_limit"));
+
+    // mtime: sent once, with the file time
+    let h = k014();
+    let y = h
+        .yaml(&line("INBOX", ""), "")
+        .replace("  received_at_pointers: [/received]", "  received_at_pointers: [/received]\n  no_date: mtime");
+    h.write(&with_ticket_param(&y, "upload"));
+    h.mail(&h.cur, "alice/INBOX/1", &eml_nodate("m"), None);
+    approved(&h);
+    assert_eq!(h.apply_n(100), 0, "{}", h.err.text());
+    let imports = h.imports();
+    assert_eq!(imports.len(), 1);
+    assert!(imports[0]["receivedAt"].is_string());
+    let r = h.latest("mail-apply");
+    assert_eq!(
+        (r["results"]["no_date_mtime"].clone(), r["results"]["no_date_import_time"].clone()),
+        (json!(1), json!(0))
+    );
+
+    // a date line the module cannot read: stored with the time of the import, reported loudly
+    let h = k014();
+    config(&h, &line("INBOX", ""), "");
+    let odd = b"From: a@mail.example\r\nSubject: odd\r\nDate: unreadable\r\nMessage-ID: <odd@mail.example>\r\n\r\nBody\r\n".to_vec();
+    h.mail(&h.cur, "alice/INBOX/1", &odd, None);
+    approved(&h);
+    assert_eq!(h.apply_n(100), 0, "{}", h.err.text());
+    let r = h.latest("mail-apply");
+    assert_eq!(
+        (r["results"]["no_date_import_time"].clone(), r["results"]["created"].clone()),
+        (json!(1), json!(1))
+    );
+    assert!(h.err.text().contains("WARN no_date_import_time"), "{}", h.err.text());
+}
+
 #[test]
 fn mail_014_takes_a_large_mail_as_one_upload() {
     let h = k014();

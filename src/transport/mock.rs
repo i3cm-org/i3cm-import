@@ -410,7 +410,8 @@ impl Mock {
     }
 
     /// The `mail` module in version 0.14 under kernel 0.12: as [`Mock::mail_012`], and originals
-    /// larger than `above` bytes are stored uncut (see [`Fake::uncut_above`]).
+    /// larger than `above` bytes are stored uncut (see [`Fake::uncut_above`]); a mail without a
+    /// date is taken with the time of its import (warning `mail.no_date`).
     pub fn mail_014(&self, above: usize) {
         self.mail_012();
         let mut f = self.fake.borrow_mut();
@@ -1067,7 +1068,9 @@ impl Fake {
         }
         let text = String::from_utf8_lossy(&data).into_owned();
         let has_date = text.lines().any(|l| l.starts_with("Date:") || l.starts_with("Received:"));
-        if !has_date && body.get("receivedAt").is_none() {
+        // from 0.14 on taken with the time of the import; a date nobody can read counts as none
+        let import_time = self.uncut_above.is_some() && (!has_date || text.contains("Date: unreadable")) && body.get("receivedAt").is_none();
+        if !has_date && !import_time && body.get("receivedAt").is_none() {
             return error_response(422, "mail.no_date", json!({}));
         }
         if !text.contains("Subject:") {
@@ -1113,7 +1116,9 @@ impl Fake {
         } else if let Some(x) = self.uploads.get_mut(&handle) {
             x.state = "consumed".into();
         }
-        let warnings = if text.contains("X-Warn:") {
+        let warnings = if import_time {
+            json!([{"error_id": "mail.no_date", "params": {"detail": "the time of the import counts"}}])
+        } else if text.contains("X-Warn:") {
             json!([{"error_id": "mail.address_dropped", "params": {"address": "MARKER-PARAM"}}])
         } else {
             json!([])

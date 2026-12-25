@@ -29,6 +29,13 @@ All notable changes to this project are documented in this file. The format foll
 - Files whose content lies elsewhere in the tenant (`new:duplicate_elsewhere`) are stored as a second
   document by `dms` 0.7.
 
+### Mails without a date with mail 0.14
+
+- From `mail` 0.14 on the module takes a mail without `Date` and `Received` with the time of its import.
+  The tool now looks for these lines itself before the upload, so `source.no_date` decides as before:
+  `skip` leaves the mail out and counts it, `mtime` sends the file time. A date line the module cannot
+  read is counted as `no_date_import_time`, with a warning per mail.
+
 ### Unused tickets are released
 
 - On kernels from 0.12.7 on, a pickup ticket that is not needed any more (a duplicate, a rejection, a

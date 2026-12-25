@@ -391,7 +391,7 @@ module takes it from the headers.
 | success | `created`, or `duplicate_elsewhere` when the module names `duplicateOf`; warnings are counted, their texts stay in the state |
 | `mail.duplicate` | `existing` with the id of the mail; the upload is discarded |
 | `integrity.not_unique` | another import of the same mail won at the same time: with a key the mail is looked up in the mailbox's room and booked `existing` with its id; otherwise (or not found) the upload is discarded and the mail stays open for the next run, which then gets `mail.duplicate`. From `mail` 0.14 (an uncut mail has no key yet): an answer naming `params.existing` is booked `existing` with that id; one without it (the caller may not read that mail) is booked `existing` without an id and counted in `results.existing_unnamed` as well |
-| `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`, **outside the row of ten rejections** (neither counted nor resetting it); `limits.max_no_date` (default 100, `0` none) of them end the run with `apply.no_date_limit` (exit 3). `mtime`: sent once more with the file time of the original as `receivedAt`; when that succeeds only `no_date_mtime` counts; when it fails with another error it is an ordinary rejection, with `mail.no_date` again it counts as under `skip` ([decisions/0032](../decisions/0032-no-date-outside-the-row.md)) |
+| `mail.no_date` | `source.no_date: skip`: rejected, counted as `no_date`, **outside the row of ten rejections** (neither counted nor resetting it); `limits.max_no_date` (default 100, `0` none) of them end the run with `apply.no_date_limit` (exit 3). `mtime`: sent once more with the file time of the original as `receivedAt`; when that succeeds only `no_date_mtime` counts; when it fails with another error it is an ordinary rejection, with `mail.no_date` again it counts as under `skip` ([decisions/0032](../decisions/0032-no-date-outside-the-row.md)). From `mail` 0.14 on the module takes such mails with the time of their import; the tool then looks for the date lines itself, before the upload, with the same outcome ([decisions/0038](../decisions/0038-undated-mails-from-mail-014.md)) |
 | `mail.cannot_freeze` (kernel 0.12) | the account may not freeze in the room of the mailbox; nothing was created: the ticket is released (before kernel 0.12.7 counted as an orphan with its size) and the run stops (exit 3) |
 | `mail.too_large`, `mail.too_many_parts`, `mail.unparsable`, `mail.bad_params` | rejected |
 | `mail.not_a_mailbox` | the run stops (exit 3) |
@@ -406,7 +406,9 @@ Before `apply` on the ticket path the target folders must fit the kinds of their
 ([configuration.md](configuration.md#target-folder-and-kind)).
 
 `results` of `mail apply` hold `uploaded`, `created`, `existing`, `duplicate_elsewhere`, `rejected`
-and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `warnings`, `frozen` and
+and `open` (per code), `skipped_changed`, `no_date`, `no_date_mtime`, `no_date_import_time` (from
+`mail` 0.14: a date line the module could not read, stored with the time of the import; one
+`WARN no_date_import_time` line per mail), `warnings`, `frozen` and
 `not_frozen` (kernel 0.12), `large`, `uncut` and `existing_unnamed` (from `mail` 0.14), `uploads_deleted`,
 `orphan_uploads`, `bytes_uploaded`, `deviation`, `only`, `upload_all`, `archive_only`, `stopped`, and
 with the archive step `archive` (below).
