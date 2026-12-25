@@ -39,6 +39,8 @@ All notable changes to this project are documented in this file. The format foll
   `source.no_date` decides as before: `skip` leaves the mail out and counts it, `mtime` sends the file
   time. A mail the module still stores with the time of the import is counted as `no_date_import_time`,
   except one stored uncut, for which the module gives no warning.
+- From `mail` 0.16 on any `Received` field with a valid time counts as a date, before only the last one.
+  Mails left out for that reason earlier come in with `--retry-rejected`.
 - Building needs Rust 1.98.
 
 ### Archive PDFs with mail 0.16

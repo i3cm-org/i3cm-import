@@ -433,3 +433,42 @@ fn freezing_is_left_to_the_module() {
     );
     assert!(calls(&h, "/v1/modules/mail/ops/freezeStock").is_empty());
 }
+
+/// A mail without a date is left out under `no_date: skip`: its archive PDF does not go up, and one an
+/// earlier run uploaded (under another configuration) gives its ticket back.
+#[test]
+fn an_undated_mail_leaves_no_ticket_of_its_pdf() {
+    let undated = b"From: a@mail.example\r\nSubject: undated\r\nMessage-ID: <u@mail.example>\r\n\r\nBody\r\n".to_vec();
+    let h = k016();
+    let p = h.mail(&h.cur, "alice/INBOX/u", &undated, None);
+    put_pdf(&p, &pdf("u"));
+    assert_eq!(approved_run(&h, 10), 1, "{}", h.err.text());
+    assert_eq!((results(&h)["no_date"].clone(), h.imports().len(), pdf_uploads(&h)), (json!(1), 0, 0));
+
+    // a run with `mtime` stops after the uploads; then the configuration changes to `skip`
+    let h = k016();
+    let skip = h.text();
+    h.write(&skip.replace("  archive_pdf: archive.pdf", "  archive_pdf: archive.pdf\n  no_date: mtime"));
+    let p = h.mail(&h.cur, "alice/INBOX/u", &undated, None);
+    put_pdf(&p, &pdf("u"));
+    let refused = error_response(409, "dms.channel_paused", json!({}));
+    h.mock.rule(Rule::new("POST", IMPORT, vec![Action::Respond(refused)]));
+    assert_eq!(approved_run(&h, 10), 3, "{}", h.err.text());
+    assert_eq!(arc_entry(&h, &undated).unwrap().stage, "uploaded");
+    // the ticket of the mail is gone by now, the one of its archive PDF is not
+    let mut e = h.entry(&undated, MB_A);
+    assert_eq!(e.stage, "uploaded");
+    e.upload_id = Some("tk_gone".into());
+    h.state().put(&e).unwrap();
+    h.write(&skip);
+    h.approve();
+    let o = ApplyOpts {
+        max_mails: Some(10),
+        ..Default::default()
+    };
+    assert_eq!(again(&h, o), 1, "{}", h.err.text());
+    assert_eq!((results(&h)["no_date"].clone(), pdf_uploads(&h)), (json!(1), 0));
+    assert_eq!(arc_entry(&h, &undated).unwrap().stage, "seen");
+    assert!(released(&h) >= 1, "the ticket of the archive PDF is given back");
+    assert!(h.mock.created_docs().is_empty());
+}

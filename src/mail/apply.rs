@@ -478,11 +478,18 @@ impl Run<'_> {
         let mut uploaded_now = false;
         let mut reuploads = 0;
         // an archive PDF goes along in the same call (`mail` 0.16)
-        let mut with_pdf = true;
+        // but not with an undated mail an earlier run sent: that request is repeated as it was
+        let mut with_pdf = !leave_out;
         let mut pdf: Option<Entry> = None;
         loop {
             // also after a discarded upload; only a request an earlier run sent is repeated as it was
             if leave_out && (e.stage == "seen" || (e.stage == "uploaded" && e.import_sent_at.is_none())) {
+                // an archive PDF an earlier run uploaded for it has no use any more
+                if let Some(arc) = self.arc.as_mut()
+                    && let Some(mut p) = self.core.state.get(&format!("{key}|archive"))?.filter(|p| p.stage == "uploaded")
+                {
+                    arc.discard(&mut p, "mail_not_imported")?;
+                }
                 return self.no_date(&mut e, &ApiError::local("mail.no_date"));
             }
             match e.stage.as_str() {

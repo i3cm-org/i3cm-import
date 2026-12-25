@@ -471,6 +471,7 @@ freezing the holding below do not apply
   rejected (exit 1). After `module.timeout`, or when one of the two uploads was gone, the mail is
   imported alone and the archive PDF is handed over right after it. When the import had run through
   all the same, the mail is `existing` and its archive PDF is counted in `stored` and `with_import`.
+  A mail left out for want of a date takes its archive PDF with it (`source.no_date: skip`).
 - **Mails stored earlier**, open or frozen: `--archive-only` hands their archive PDFs over with
   `mail:attachArchivePdf`. The bound of the first run, `--retry-rejected` and the rules on variants
   (`skipped.other_variant`, `skipped.variant_unknown`) are those of kernel 0.12. A mail that has an
