@@ -368,7 +368,7 @@ runs in the tool in both forms. The idempotency key does not depend on the form.
 |---|---|
 | success without `done` | `ok` |
 | success with `done: "md_present"` (`dms` 0.5) | `present`, counted for `apply.text_race` like `dms.md_present` |
-| success with `done: "document_gone"` | `skipped:texts.document_gone` (text rejected): the document was deleted or, from `dms` 0.7 on, cannot be read by the account. `--retry-rejected` sends the text again under a new idempotency key, because the module repeats a success under the old one |
+| success with `done: "document_gone"` | `skipped:texts.document_gone` (text rejected): the document was deleted or, from `dms` 0.7 on, cannot be read by the account (without rights on the record the module answers `object.not_found`). `--retry-rejected` sends every rejected text under a new idempotency key, because the module repeats a success under the old one |
 | success with another `done` mark | `done:<mark>` (letters, digits, `_`, at most 64; else `done:other`), counted under `results.text.done`; nothing stored; never sent again, not even with `--retry-rejected` |
 | `dms.md_present` | `present` (never replaced); five in a row on documents just created → `apply.text_race` |
 | `lock.held` | pause 20 s, at most three tries, then `skipped:locked` (open; the next run tries again) |

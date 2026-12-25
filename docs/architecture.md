@@ -178,7 +178,7 @@ replaced); `none:<reason>` (no usable text, see [usage.md](usage.md#texts)); `sk
 (the document id is unknown); `skipped:not_ours` (the document existed before this tool sent an
 import for this file: texts go only to documents the tool created);
 `skipped:texts.ambiguous_document` (an import ended without an answer and several documents in the
-source room have the content: nothing is guessed); `skipped:<error_id>` (the kernel
+source room have the content: nothing is guessed; while no usable text exists the result is `none:<reason>`); `skipped:<error_id>` (the kernel
 rejected the text; sent again only with `--retry-rejected`).
 
 **Entries left open** (`idempotency.in_progress` after its repeats, `upload.completing`,

@@ -451,10 +451,12 @@ impl Run<'_> {
         let docs = self.scan.snapshot.in_source.get(&e.sha256).cloned().unwrap_or_default();
         if let [(id, _)] = docs.as_slice() {
             e.object_id = Some(id.clone());
-            self.save(e)?;
             return self.text(e, size, false);
         }
         e.object_id = None;
+        if docs.is_empty() {
+            return self.finish_text(e, "skipped:no_id");
+        }
         let none = match self.scan.index.lookup(&e.sha256, size) {
             _ if self.remote.render_form.is_none() => Some("missing".to_string()),
             Lookup::Missing => Some("missing".to_string()),
@@ -464,7 +466,7 @@ impl Run<'_> {
         if let Some(r) = none {
             return self.finish_text(e, &format!("none:{r}"));
         }
-        if !docs.is_empty() && docs.iter().all(|(_, has_md)| *has_md) {
+        if docs.iter().all(|(_, has_md)| *has_md) {
             return self.finish_text(e, "present");
         }
         self.reject_text(e, AMBIGUOUS)
@@ -525,8 +527,9 @@ impl Run<'_> {
             .map(|r| r.strip_prefix("skipped:").unwrap_or(r))
             .unwrap_or_default()
             .to_string();
+        let again = e.text_result.as_deref().is_some_and(|r| text_rejected(r) || r == GONE_BEFORE);
         let Some(doc) = e.object_id.clone() else {
-            if before == AMBIGUOUS {
+            if before == AMBIGUOUS || before.starts_with("none:") {
                 return self.text_ambiguous(e, size);
             }
             return self.finish_text(e, "skipped:no_id");
@@ -557,12 +560,9 @@ impl Run<'_> {
                 content_sha256: &e.sha256,
             },
         );
-        // `document_gone` is a success, which the module repeats under the same key
-        let again = if before == DOCUMENT_GONE || before == GONE_BEFORE {
-            self.now()
-        } else {
-            String::new()
-        };
+        // `document_gone` is a success, which the module repeats under the same key; a rejected text
+        // therefore always goes under a new one
+        let again = if again { self.now() } else { String::new() };
         let key = op_key(
             "scan",
             &self.local.cfg.target.tenant,
@@ -589,7 +589,15 @@ impl Run<'_> {
                         return self.finish_text(e, "ok");
                     }
                     Some(m) if m == "md_present" => true,
-                    Some(m) if m == "document_gone" => return self.reject_text(e, DOCUMENT_GONE),
+                    Some(m) if m == "document_gone" => {
+                        self.reject_text(e, DOCUMENT_GONE)?;
+                        self.text_denied_row = 0;
+                        self.text_rejected_row += 1;
+                        if self.text_rejected_row >= 10 {
+                            return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text")));
+                        }
+                        return Ok(());
+                    }
                     Some(m) => {
                         self.text_rejected_row = 0;
                         self.text_denied_row = 0;

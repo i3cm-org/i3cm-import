@@ -848,3 +848,34 @@ fn a_lost_answer_among_several_documents_is_not_guessed() {
         assert_eq!(h.entry(&d).text_result.as_deref(), Some("ok"));
     }
 }
+
+/// The import answer was lost, and a text turns up only later.
+#[test]
+fn a_late_text_after_a_lost_answer_is_not_left_out_silently() {
+    for twin in [None, Some(TWINS[0]), Some(TWINS[1])] {
+        let h = channel_kernel();
+        h.mock.tickets(Some("0.7.0"));
+        let d = pdf("lost-late");
+        h.file("t.pdf", &d);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        h.mock.rule(Rule::new("POST", "/v1/modules/dms/ops/import", vec![Action::ForwardThenPanic]));
+        h.apply_crash();
+        if let Some(t) = twin {
+            h.mock.add_doc(t, Some(ROOM), &sha(&d), false, false);
+        }
+        h.advance(25 * 3600);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        assert_eq!(h.apply(), 0, "{}", h.err.text());
+        assert_eq!(h.entry(&d).text_result.as_deref(), Some("none:missing"));
+        h.file_with_text("t.pdf", &d, "# T\n\nText.\n");
+        h.advance(60);
+        assert_eq!(h.simulate(), 0, "{}", h.err.text());
+        let (code, result, sent) = match twin {
+            None => (0, "ok", 1),
+            Some(_) => (1, "skipped:texts.ambiguous_document", 0),
+        };
+        assert_eq!(h.apply(), code, "{}", h.err.text());
+        assert_eq!(h.entry(&d).text_result.as_deref(), Some(result));
+        assert_eq!(h.renders().len(), sent);
+    }
+}

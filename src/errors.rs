@@ -159,7 +159,7 @@ pub const CODES: &[Code] = &[
         id: "texts.ambiguous_document",
         severity: Warning,
         explanation: "An earlier import of this file ended without an answer, and several documents in the source room have its content. Which one this tool created cannot be told, so no text is sent.",
-        remedy: "Look at the documents in the target. Delete the surplus ones or add the text by hand; when one is left, --retry-rejected sends the text to it.",
+        remedy: "Look at the documents in the target and delete the surplus ones. When one is left, --retry-rejected sends the text to it.",
     },
     Code {
         id: "target.source_room_unknown",

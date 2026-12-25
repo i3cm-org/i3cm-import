@@ -244,7 +244,9 @@ wrong `sidecar_suffix`) gets its text in a later run once one exists: when this 
 document, the document is still in the scan source and has no text there
 ([decisions/0027](../decisions/0027-late-texts-for-own-documents.md)). `simulate` counts these as
 `texts.late`, `apply` the texts attached as `results.text.late`. Documents that existed before
-(`existing`) get no text from this tool.
+get no text from this tool. A document found in the target after an import without an answer counts as
+this tool's; when several there have the content, the text is rejected with
+`texts.ambiguous_document` until one is left.
 
 ## Repeated runs
 

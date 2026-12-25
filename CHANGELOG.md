@@ -3,7 +3,7 @@
 All notable changes to this project are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semantic versioning.
 
-## 0.1.1 — unreleased
+## 0.1.1 — 2026-12-25
 
 - Texts are taken over with `dms` 0.7, for scans and for the attachments of mails; its alpha and beta versions
   count as known too. The request is the one of `dms` 0.5 and 0.6. Documents this tool imported without
@@ -12,9 +12,10 @@ All notable changes to this project are documented in this file. The format foll
 - With `dms` 0.7 several documents in the source room may have the same content. A late text now goes to
   the document this tool created, whatever the order of the list; before, it could be left out
   without notice. After an import without an answer the tool no longer picks one of several documents:
-  the text is rejected with the new code `texts.ambiguous_document`.
+  the text is rejected with the new code `texts.ambiguous_document`. A document found after such an
+  import also gets a text that turns up later.
 - `done: "document_gone"` is now a rejected text (`texts.document_gone`, exit code 1) and can be sent
-  again with `--retry-rejected`: from `dms` 0.7 on it also means that the account cannot read the
+  again with `--retry-rejected`, which now uses a new idempotency key for every rejected text: from `dms` 0.7 on it also means that the account cannot read the
   document. `scan apply --retry-rejected` also sends those booked as `done:document_gone` before.
 
 ## 0.1.0 — 2026-12-25

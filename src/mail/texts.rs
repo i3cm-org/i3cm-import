@@ -538,8 +538,9 @@ impl Writer<'_> {
         // the Markdown is part of the key: a changed response is a new request, not a conflict
         let md_hash = hex(&Sha256::digest(md.as_bytes()));
         let mut variant = md_hash[..16].to_string();
-        // `document_gone` is a success, which the module repeats under the same key
-        if e.text_result.as_deref().and_then(|r| r.strip_prefix("skipped:")) == Some(DOCUMENT_GONE) {
+        // `document_gone` is a success, which the module repeats under the same key; a rejected text
+        // therefore always goes under a new one
+        if e.text_result.as_deref().is_some_and(text_rejected) {
             variant.push_str(&self.now());
         }
         let key = op_key("mail-texts", self.tenant, &doc.id, &sha, "render", "", &variant);
@@ -568,18 +569,24 @@ impl Writer<'_> {
                     return Ok(());
                 }
                 Ok(reply) => {
-                    self.present_row = 0;
-                    self.rejected_row = 0;
-                    self.denied_row = 0;
-                    // `done`: nothing stored, and not to be repeated (dms 0.5)
-                    let done = reply.body.get("done").is_some_and(|d| !d.is_null() && *d != Value::Bool(false));
                     // from `dms` 0.7 on also a document the account cannot read: no end, a rejected text
                     if reply.body.get("done").and_then(Value::as_str) == Some("document_gone") {
                         self.log("WARN", "text_rejected", e, Some(&ApiError::local(DOCUMENT_GONE)));
                         self.finish(e, &format!("skipped:{DOCUMENT_GONE}"))?;
                         bump(&mut self.r.rejected, DOCUMENT_GONE);
+                        self.present_row = 0;
+                        self.denied_row = 0;
+                        self.rejected_row += 1;
+                        if self.rejected_row >= 10 {
+                            return Err(Stop::Fail(Fail::new("apply.rejected_in_a_row").at("text")));
+                        }
                         return Ok(());
                     }
+                    self.present_row = 0;
+                    self.rejected_row = 0;
+                    self.denied_row = 0;
+                    // `done`: nothing stored, and not to be repeated (dms 0.5)
+                    let done = reply.body.get("done").is_some_and(|d| !d.is_null() && *d != Value::Bool(false));
                     if done {
                         self.r.done += 1;
                         return self.finish(e, "done");

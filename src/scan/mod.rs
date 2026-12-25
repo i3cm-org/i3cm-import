@@ -565,12 +565,12 @@ fn late_text_due(e: &Entry, snapshot: &Snapshot, index: &TextIndex, size: u64) -
     e.stage == "text"
         // a media type the module keeps no text for stays without one
         && e.text_result.as_deref().is_some_and(|t| t.starts_with("none:") && t != "none:not_renderable")
-        && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere"))
-        && e.object_id.is_some()
+        // `existing` gets as far as `none:` only after an import without an answer: perhaps ours
+        && matches!(e.import_result.as_deref(), Some("created" | "duplicate_elsewhere" | "existing"))
         && snapshot
             .in_source
             .get(&e.sha256)
-            .is_some_and(|docs| docs.iter().any(|(id, has_md)| Some(id) == e.object_id.as_ref() && !has_md))
+            .is_some_and(|docs| docs.iter().any(|(id, has_md)| !has_md && e.object_id.as_ref().is_none_or(|own| own == id)))
         && matches!(index.lookup(&e.sha256, size), Lookup::Usable(_))
 }
 
